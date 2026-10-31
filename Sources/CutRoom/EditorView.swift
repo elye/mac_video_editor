@@ -163,12 +163,20 @@ struct EditorView: View {
                 Spacer(minLength: 0)
                 ToolButton(title: "Add \(media.name) to timeline", symbol: "plus.circle.fill") { editor.add(media) }
                     .foregroundStyle(studioAccent)
+                if media.kind == .video {
+                    ToolButton(title: "Add \(media.name) as video overlay", symbol: "rectangle.on.rectangle") { editor.addOverlay(media) }
+                        .disabled(editor.project.clips.isEmpty || editor.project.overlays.count >= 8)
+                }
             }
         }
         .draggable("media:\(media.id.uuidString)")
         .contextMenu {
             Button("Preview") { editor.preview(media) }
             Button("Add to Timeline") { editor.add(media) }
+            if media.kind == .video {
+                Button { editor.addOverlay(media) } label: { Label("Add as Video Overlay", systemImage: "rectangle.on.rectangle") }
+                    .disabled(editor.project.clips.isEmpty || editor.project.overlays.count >= 8)
+            }
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: media.path)]) }
         }
     }

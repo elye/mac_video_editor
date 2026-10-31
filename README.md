@@ -39,15 +39,26 @@ The app also keeps local recovery state under `~/Library/Application Support/Cut
 
 1. Put at least two video clips on the timeline.
 2. Click the **+ marker between clips**, or select the first clip and choose **Transition to Next Clip** in the Inspector.
-3. Choose **Cross Dissolve**, **Dip to Black**, or **Dip to White** from the transition Style picker.
+3. Choose a style from the transition Style picker. There are **19 styles**: cross dissolve; black/white dips; left/right/top/bottom wipes, slides, and pushes; iris open/close; blur dissolve; pixel dissolve.
 4. Adjust the frame duration and source-audio mode, then click **Preview Transition** or play across the boundary.
 5. To return to a cut, choose **None (Cut)** or **Remove Transition**. Changes support undo/redo and are saved with the project.
 
 Transitions overlap the selected clip ranges and shorten the movie: two five-second clips with a one-second transition produce nine seconds. The default request is 0.5 seconds, capped at half the shorter clip; very short clips cannot accept an overlap. Independent music keeps its existing timeline start. A trim/speed/split that would invalidate an existing transition is rejected: shorten or remove that transition first. Splitting inside an overlap is also blocked.
 
-Source audio supports equal-power crossfade, linear crossfade, or a switch at the overlap midpoint. Equal-power mixing can increase peaks for correlated loud signals; it is not a limiter. Clip titles and existing fades participate in the rendered transition. This release offers a single-pass preview; looping, batch application, favorites, and other transition families remain planned.
+Source audio supports equal-power crossfade, linear crossfade, or a switch at the overlap midpoint. Equal-power mixing can increase peaks for correlated loud signals; it is not a limiter. Clip titles and existing fades participate in the rendered transition. Preview is single-pass; looping, batch application, favorites, and additional transition families remain planned.
 
-Existing version-1, version-2, and version-3 projects open automatically; saved projects now use version 4 to preserve video and music automation and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
+Existing version-1 through version-4 projects open automatically; saved projects now use **version 5** to preserve overlays and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
+
+## Video Over Video
+
+1. Add at least one main video to the timeline. On a library video, click the **overlapping rectangles** button beside the plus, or right-click and choose **Add as Video Overlay**. In timeline mode, insertion starts at the playhead; from source preview, it starts at zero.
+2. Select the new **Layer** row. Choose **Layout** in the Inspector or its right-click menu: four picture-in-picture corners, full frame, or left/right/top/bottom split screen.
+3. Adjust independent start, source In/Out, speed, horizontal/vertical position, width, height, rotation, fit/fill, opacity, and color. Position and size use canvas fractions: `0.5x` is half the canvas, and vertical position is measured from the top. Content outside the canvas is cropped.
+4. Choose **Normal**, **Screen**, **Multiply**, or **Add** blending. Set fade in/out for transparency fades; these also fade that overlay's source audio. Split-screen presets fit the underlying composite into the other half without stretching it. **Restore Full-Frame Background** leaves the overlay placement in place but restores the background.
+5. Overlay audio starts **muted**. Unmute or adjust Volume, then edit its timeline volume line/points just like other clips. Drag the upper name area to move the overlay; double-click it for settings. Right-click for layout, split, mute, layer order, duplicate, or delete. Precise overlay trimming is in the Inspector.
+6. Use **Move Layer Forward/Backward** to change stacking. Higher layer numbers render over lower ones; the highest layer row is shown first. Split, duplicate, deletion, settings, and ordering support undo/redo and portable save/reopen.
+
+Up to **eight overlay clips per project** are supported, including split pieces and duplicates. Overlays do not extend the main movie; content after its end is excluded. Layout, opacity, and blend settings are static; only the endpoint fades animate. Split-screen layout changes take effect for the overlay's active interval. All decoding, compositing, mixing, preview, and export run locally using Apple's media frameworks. No network service or downloaded model is used.
 
 ## Edit Directly On Timeline Clips
 
@@ -70,19 +81,20 @@ Existing version-1, version-2, and version-3 projects open automatically; saved 
 ## Included
 
 - Native media library, search, source preview, and timeline playback.
-- One logical video sequence with pairwise transitions and multiple independently positioned audio layers.
+- One logical video sequence with pairwise transitions, independently timed video overlays, and multiple audio layers.
 - Non-destructive trim, split, reorder, duplicate, delete, undo, and redo.
 - Constant clip speed from 0.25x to 4x, including pitch-preserving audio processing.
 - Original, monochrome, warm, cool, and cinematic looks; exposure and saturation.
 - Source orientation, fit-to-canvas framing, and centered zoom/crop.
 - Static centered or lower-third titles; fades to/from black and audio fades.
-- Cross-dissolve, dip-to-black, and dip-to-white transitions with frame-based duration and audio crossfade controls.
-- Video and music volume envelopes with on-clip draggable lines/points, linear ramps, numeric adjustments, and undo/redo.
+- Nineteen transitions with frame-based duration and audio crossfade controls.
+- Picture-in-picture, split-screen, rotation, opacity, four blend modes, transparent fades, and layer ordering.
+- Main video, overlay video, and music volume envelopes with on-clip draggable lines/points, linear ramps, numeric adjustments, and undo/redo.
 - Portable projects, local recovery, and MP4 rendering.
 
 ## Scope And Roadmap
 
-This is the working core plus the first transition release. **It does not implement all iMovie features.** Transition styles beyond the three listed above, still-photo clips/Ken Burns, picture-in-picture, green screen, stabilization, voiceover recording, automatic ducking, captions, keyframes, trailers, 4K/HDR output, and iMovie project import are not included.
+This is a working core with an expanded transition catalog and layered video. **It does not implement all iMovie features.** Still-photo clips/Ken Burns, masks, green screen, stabilization, voiceover recording, automatic ducking, captions, motion keyframes, trailers, 4K/HDR output, and iMovie project import are not included. Overlay placement uses Inspector controls, not on-viewer drag/resize handles.
 
 See the [evidence and feature roadmap](docs/reverse-engineering.md) for precise implementation boundaries. Media compatibility is determined by the installed AVFoundation decoders. Protected media is not supported. Large-project performance, broad codec coverage, and audio pitch quality still need testing with representative real footage.
 
@@ -112,6 +124,6 @@ Check `.build/native-smoke.log` for `NATIVE SMOKE PASS`; `open` itself does not 
 
 Automated checks cover source-aware split timing, invalid state, JSON round trips, portable save/reopen, failed-save preservation, path traversal rejection, real video/audio export, visible titles, monochrome pixels, portrait orientation, preview/export agreement, and short-clip fades. The native smoke checks import, editing history, duplicate/reorder/delete, save/reopen, actual advancing playback, a nonblank player frame, and window snapshots at standard and minimum sizes.
 
-Transition checks additionally cover version-1 migration, overlap timing and limits, invalid boundaries, consecutive portrait transitions with track reuse, decoded midpoint pixels for all three styles, preview/export agreement, mixed PCM crossfade levels, and multiplying clip/transition audio envelopes. The native smoke also exercises transition add/replace/remove/duration, undo/redo, persistence, and playback through an overlap. See the [first-release implementation record](docs/transitions-first-release.md).
+Transition checks cover migration, overlap timing/limits, invalid boundaries, consecutive portrait transitions, exact endpoints/directions, all 19 styles' preview/export agreement, and PCM crossfade levels. Overlay checks cover presets, transparency, activity intervals, layer ordering, rotation/blend rendering, transition continuity, exported pixels, and exported source-audio automation. The native smoke additionally exercises overlay insertion, layout, ordering, split/undo, save/reopen, real point-insertion/move gestures, playback, and desktop/compact layouts. The [first-release implementation record](docs/transitions-first-release.md) is historical.
 
-Native cached-view screenshots omit the AVPlayer video layer. The smoke test saves a separate `preview.png` from the actual player's video output and validates its pixels. The smoke calls editor actions directly; it is not automated mouse/keyboard testing of every control or file dialog. See [validation limitations](docs/reverse-engineering.md#validation) before relying on broader parity claims.
+Native cached-view screenshots omit the AVPlayer video layer. The smoke saves separate `preview.png` and `overlay-preview.png` files from the actual player's video output. It mixes direct controller calls with selected real mouse gestures, not exhaustive mouse/keyboard testing of every control or file dialog. See [validation limitations](docs/reverse-engineering.md#validation) before relying on broader parity claims.

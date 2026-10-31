@@ -202,6 +202,9 @@ final class MediaTests: XCTestCase {
                 let afterMean = stride(from: 0, to: after.count, by: 4).reduce(0.0) { $0 + Double(after[$1]) } / Double(after.count / 4)
                 XCTAssertGreaterThan(mean, afterMean + 10)
                 XCTAssertLessThan(mean, beforeMean - 10)
+            default:
+                XCTAssertGreaterThan(mean, 10, "\(style.name) must retain visible source content")
+                XCTAssertLessThan(mean, 245)
             }
         }
     }
@@ -294,6 +297,24 @@ final class MediaTests: XCTestCase {
         project.audio[0].fadeIn = 0.5
         let trimmed = try await CompositionBuilder.build(project, renderScale: 1.0 / 6)
         XCTAssertEqual(try audioRMS(trimmed, from: 0.49, to: 0.51), 0.0707 * 0.75 * 0.5, accuracy: 0.004)
+        project.audio = []
+        var overlay = OverlayClip(mediaID: media.id, sourceOut: 2)
+        overlay.start = 0.5
+        overlay.clip.speed = 2
+        overlay.clip.volume = 0.5
+        overlay.clip.volumePoints = [VolumePoint(time: 0, gain: 0), VolumePoint(time: 2, gain: 1)]
+        project.overlays = [overlay]
+        let layeredAudio = try await CompositionBuilder.build(project, renderScale: 1.0 / 6)
+        XCTAssertEqual(try audioRMS(layeredAudio, from: 0.2, to: 0.3), 0, accuracy: 0.001)
+        XCTAssertEqual(try audioRMS(layeredAudio, from: 0.98, to: 1.02), 0.017675, accuracy: 0.004)
+        XCTAssertEqual(try audioRMS(layeredAudio, from: 1.7, to: 1.8), 0, accuracy: 0.001)
+        let overlayExport = directory.appendingPathComponent("overlay-audio.mp4")
+        let overlayExporter = try layeredAudio.exporter(to: overlayExport)
+        await overlayExporter.export()
+        XCTAssertEqual(overlayExporter.status, .completed)
+        let overlayAsset = AVURLAsset(url: overlayExport)
+        let overlayTracks = try await overlayAsset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(try audioRMS(asset: overlayAsset, tracks: overlayTracks, mix: nil, from: 0.98, to: 1.02), 0.017675, accuracy: 0.005)
     }
 
     @MainActor
@@ -326,6 +347,134 @@ final class MediaTests: XCTestCase {
             XCTAssertEqual(frame.height, 320)
             XCTAssertGreaterThan(Set(rgba(frame)).count, 15, "Missing source content at \(seconds)")
         }
+    }
+
+    func testTransitionDirectionsAndEndpoints() {
+        let context = CIContext()
+        let bounds = CGRect(x: 0, y: 0, width: 160, height: 90)
+        let outgoing = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: bounds)
+        let incoming = CIImage(color: CIColor(red: 0, green: 0, blue: 1)).cropped(to: bounds)
+        func pixel(_ image: CIImage, x: Double, y: Double) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1), format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return bytes
+        }
+        for style in TransitionStyle.allCases {
+            let start = TransitionRenderer.render(style, from: outgoing, to: incoming, progress: 0, bounds: bounds)
+            let end = TransitionRenderer.render(style, from: outgoing, to: incoming, progress: 1, bounds: bounds)
+            XCTAssertEqual(pixel(start, x: 20, y: 20), [255, 0, 0, 255], style.name)
+            XCTAssertEqual(pixel(end, x: 20, y: 20), [0, 0, 255, 255], style.name)
+        }
+        let directions: [(TransitionStyle, Double, Double, Double, Double)] = [
+            (.wipeLeft, 20, 45, 140, 45), (.wipeRight, 140, 45, 20, 45), (.wipeUp, 80, 10, 80, 80), (.wipeDown, 80, 80, 80, 10),
+            (.slideLeft, 20, 45, 140, 45), (.slideRight, 140, 45, 20, 45), (.slideUp, 80, 10, 80, 80), (.slideDown, 80, 80, 80, 10),
+            (.pushLeft, 20, 45, 140, 45), (.pushRight, 140, 45, 20, 45), (.pushUp, 80, 10, 80, 80), (.pushDown, 80, 80, 80, 10),
+            (.irisOpen, 80, 45, 2, 2), (.irisClose, 2, 2, 80, 45)
+        ]
+        for (style, incomingX, incomingY, outgoingX, outgoingY) in directions {
+            let middle = TransitionRenderer.render(style, from: outgoing, to: incoming, progress: 0.5, bounds: bounds)
+            XCTAssertEqual(pixel(middle, x: incomingX, y: incomingY), [0, 0, 255, 255], style.name)
+            XCTAssertEqual(pixel(middle, x: outgoingX, y: outgoingY), [255, 0, 0, 255], style.name)
+        }
+    }
+
+    @MainActor
+    func testOverlayRenderingAndTransitionContinuity() async throws {
+        let directory = try temporaryDirectory()
+        let source = directory.appendingPathComponent("layers.mov")
+        try await DemoMedia.create(at: source, seconds: 2, width: 320, height: 180)
+        var project = Project()
+        let media = MediaItem(name: "Layers", path: source.path, duration: 2, kind: .video)
+        project.media = [media]
+        var base = Clip(mediaID: media.id, sourceOut: 2)
+        base.exposure = -2
+        project.clips = [base, Clip(mediaID: media.id, sourceOut: 2)]
+        project.clips[1].exposure = -2
+        project.transitions = [ClipTransition(from: base.id, to: project.clips[1].id, style: .pushLeft, durationFrames: 18)]
+        func generator(_ bundle: RenderBundle) -> AVAssetImageGenerator {
+            let result = AVAssetImageGenerator(asset: bundle.composition)
+            result.videoComposition = bundle.videoComposition
+            result.requestedTimeToleranceBefore = .zero
+            result.requestedTimeToleranceAfter = .zero
+            return result
+        }
+        let time = CMTime(seconds: 1.7, preferredTimescale: 600)
+        let baseline = generator(try await CompositionBuilder.build(project, renderScale: 1.0 / 6))
+        let baselinePixels = rgba(try await baseline.image(at: time).image)
+        var overlay = OverlayClip(mediaID: media.id, sourceOut: 1)
+        overlay.start = 1.6
+        overlay.clip.exposure = 2
+        overlay.fill = true
+        overlay.opacity = 0
+        project.overlays = [overlay]
+        let transparent = generator(try await CompositionBuilder.build(project, renderScale: 1.0 / 6))
+        let transparentPixels = rgba(try await transparent.image(at: time).image)
+        let transparentError = zip(baselinePixels, transparentPixels).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(baselinePixels.count)
+        XCTAssertLessThan(transparentError, 1, "Overlay interval must not restart underlying transition")
+        project.overlays[0].opacity = 1
+        let visible = generator(try await CompositionBuilder.build(project, renderScale: 1.0 / 6))
+        for seconds in [1.5, 2.7] {
+            let outside = CMTime(seconds: seconds, preferredTimescale: 600)
+            let expected = rgba(try await baseline.image(at: outside).image)
+            let actual = rgba(try await visible.image(at: outside).image)
+            XCTAssertEqual(actual, expected, "Overlay must be absent outside its time range")
+        }
+        project.overlays[0].clip.fadeIn = 0.3
+        let fading = generator(try await CompositionBuilder.build(project, renderScale: 1.0 / 6))
+        let fadeStart = CMTime(seconds: 1.6, preferredTimescale: 600)
+        let unfadedBase = rgba(try await baseline.image(at: fadeStart).image)
+        let fadedOverlay = rgba(try await fading.image(at: fadeStart).image)
+        XCTAssertEqual(fadedOverlay, unfadedBase, "Overlay must fade from transparent, not black")
+        project.overlays[0].clip.fadeIn = 0
+        for preset in OverlayPreset.allCases {
+            project.overlays[0].apply(preset)
+            project.overlays[0].opacity = 0.8
+            let bundle = try await CompositionBuilder.build(project, renderScale: 1.0 / 6)
+            XCTAssertEqual(bundle.composition.duration.seconds, 3.4, accuracy: 0.001)
+            let preview = generator(bundle)
+            let expected = rgba(try await preview.image(at: time).image)
+            XCTAssertNotEqual(expected, baselinePixels, "Overlay \(preset.rawValue) must be visible")
+            let export = directory.appendingPathComponent("\(preset.rawValue).mp4")
+            let session = try bundle.exporter(to: export)
+            await session.export()
+            XCTAssertEqual(session.status, .completed, session.error?.localizedDescription ?? "Overlay export failed")
+            let rendered = AVAssetImageGenerator(asset: AVURLAsset(url: export))
+            rendered.requestedTimeToleranceBefore = .zero
+            rendered.requestedTimeToleranceAfter = .zero
+            let actual = rgba(try await rendered.image(at: time).image)
+            let difference = zip(expected, actual).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(expected.count)
+            XCTAssertLessThan(difference, 8, "\(preset.rawValue) preview/export mismatch")
+        }
+        project.overlays[0].apply(.topRight)
+        project.overlays[0].rotation = 25
+        project.overlays[0].clip.speed = 2
+        project.overlays[0].clip.fadeIn = 0.2
+        for mode in OverlayBlend.allCases {
+            project.overlays[0].blend = mode
+            let preview = generator(try await CompositionBuilder.build(project, renderScale: 1.0 / 6))
+            let pixels = rgba(try await preview.image(at: time).image)
+            XCTAssertGreaterThan(Set(pixels).count, 25)
+        }
+        var upper = project.overlays[0]
+        upper.clip.id = UUID()
+        upper.apply(.bottomLeft)
+        project.overlays.append(upper)
+        let stacked = generator(try await CompositionBuilder.build(project, renderScale: 1.0 / 6))
+        let stackedPixels = rgba(try await stacked.image(at: time).image)
+        XCTAssertGreaterThan(Set(stackedPixels).count, 25)
+        project.overlays[0] = overlay
+        project.overlays[0].opacity = 1
+        upper = project.overlays[0]
+        upper.clip.id = UUID()
+        upper.clip.exposure = -2
+        project.overlays[1] = upper
+        let darkOnTop = generator(try await CompositionBuilder.build(project, renderScale: 1.0 / 6))
+        let darkPixels = rgba(try await darkOnTop.image(at: time).image)
+        project.overlays.reverse()
+        let brightOnTop = generator(try await CompositionBuilder.build(project, renderScale: 1.0 / 6))
+        let brightPixels = rgba(try await brightOnTop.image(at: time).image)
+        let orderDifference = zip(darkPixels, brightPixels).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(darkPixels.count)
+        XCTAssertGreaterThan(orderDifference, 2, "Layer order must determine the visible foreground")
     }
 
     private func audioRMS(_ bundle: RenderBundle, from start: Double, to end: Double) throws -> Double {

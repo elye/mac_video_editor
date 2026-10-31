@@ -13,6 +13,7 @@ final class EditorStore: ObservableObject {
     @Published private(set) var project = Project()
     @Published var selectedClipID: UUID?
     @Published var selectedAudioID: UUID?
+    @Published var selectedOverlayID: UUID?
     @Published var selectedBoundaryFrom: UUID?
     @Published var thumbnails: [UUID: NSImage] = [:]
     @Published var playhead = 0.0
@@ -46,6 +47,7 @@ final class EditorStore: ObservableObject {
 
     var selectedClip: Clip? { project.clips.first { $0.id == selectedClipID } }
     var selectedAudio: AudioClip? { project.audio.first { $0.id == selectedAudioID } }
+    var selectedOverlay: OverlayClip? { project.overlays.first { $0.id == selectedOverlayID } }
     var selectedTransition: ClipTransition? { project.transitions.first { $0.from == selectedBoundaryFrom } }
 
     func nextClip(after id: UUID) -> Clip? {
@@ -56,6 +58,7 @@ final class EditorStore: ObservableObject {
     func selectBoundary(after id: UUID) {
         guard let next = nextClip(after: id) else { return }
         selectedBoundaryFrom = id
+        selectedOverlayID = nil
         selectedClipID = nil
         selectedAudioID = nil
         lastEdit = ""
@@ -172,6 +175,49 @@ final class EditorStore: ObservableObject {
         }
     }
 
+    func selectOverlay(_ id: UUID) {
+        selectedOverlayID = id
+        selectedClipID = nil
+        selectedAudioID = nil
+        selectedBoundaryFrom = nil
+        if sourceName != nil {
+            playhead = selectedOverlay?.start ?? 0
+            rebuild()
+        }
+    }
+
+    func addOverlay(_ media: MediaItem) {
+        guard media.kind == .video, !project.clips.isEmpty else { error = "Add a main timeline video first."; return }
+        var overlay = OverlayClip(mediaID: media.id, sourceOut: media.duration)
+        overlay.start = sourceName == nil ? min(playhead, max(0, project.duration - 1.0 / 30)) : 0
+        lastEdit = ""
+        edit("Add overlay") { $0.overlays.append(overlay) }
+        if project.overlays.contains(where: { $0.id == overlay.id }) { selectOverlay(overlay.id) }
+    }
+
+    func updateOverlay<Value>(_ key: WritableKeyPath<OverlayClip, Value>, _ value: Value, label: String) {
+        guard let id = selectedOverlayID else { return }
+        edit(label) { project in
+            guard let index = project.overlays.firstIndex(where: { $0.id == id }) else { return }
+            project.overlays[index][keyPath: key] = value
+        }
+    }
+
+    func setOverlayPreset(_ preset: OverlayPreset) {
+        guard let id = selectedOverlayID else { return }
+        lastEdit = ""
+        edit("Overlay preset") { project in
+            guard let index = project.overlays.firstIndex(where: { $0.id == id }) else { return }
+            project.overlays[index].apply(preset)
+        }
+    }
+
+    func moveOverlay(_ offset: Int) {
+        guard let index = project.overlays.firstIndex(where: { $0.id == selectedOverlayID }), project.overlays.indices.contains(index + offset) else { return }
+        lastEdit = ""
+        edit("Overlay layer order") { $0.overlays.swapAt(index, index + offset) }
+    }
+
     func undo() {
         guard !locked, let previous = undoStack.popLast() else { return }
         redoStack.append(project)
@@ -194,6 +240,7 @@ final class EditorStore: ObservableObject {
         canRedo = !redoStack.isEmpty
         if !project.clips.contains(where: { $0.id == selectedClipID }) { selectedClipID = nil }
         if !project.audio.contains(where: { $0.id == selectedAudioID }) { selectedAudioID = nil }
+        if !project.overlays.contains(where: { $0.id == selectedOverlayID }) { selectedOverlayID = nil }
         if let from = selectedBoundaryFrom, nextClip(after: from) == nil { selectedBoundaryFrom = nil }
         do {
             try JSONEncoder().encode(Recovery(project: project, savedURL: projectURL)).write(to: recoveryURL, options: .atomic)
@@ -202,6 +249,7 @@ final class EditorStore: ObservableObject {
     }
 
     func selectClip(_ id: UUID) {
+        selectedOverlayID = nil
         selectedBoundaryFrom = nil
         selectedClipID = id
         selectedAudioID = nil
@@ -212,12 +260,14 @@ final class EditorStore: ObservableObject {
     }
 
     func selectAudio(_ id: UUID) {
+        selectedOverlayID = nil
         selectedBoundaryFrom = nil
         selectedAudioID = id
         selectedClipID = nil
     }
 
     func add(_ media: MediaItem) {
+        selectedOverlayID = nil
         selectedBoundaryFrom = nil
         if media.kind == .video {
             let clip = Clip(mediaID: media.id, sourceOut: media.duration)
@@ -262,17 +312,19 @@ final class EditorStore: ObservableObject {
         return selectedEnvelope?.volumePoints?.contains(where: { $0.id == pointID }) == true ? pointID : nil
     }
 
-    var selectedEnvelope: AudioClip? { selectedAudio ?? selectedClip?.audioEnvelope }
+    var selectedEnvelope: AudioClip? { selectedAudio ?? selectedClip?.audioEnvelope ?? selectedOverlay?.clip.audioEnvelope }
 
     func beginVolumeGesture() { lastEdit = "" }
 
     func setSelectedVolume(_ value: Double) {
         if selectedAudio != nil { updateAudio(\.volume, value, label: "Audio volume") }
+        else if selectedOverlay != nil { updateOverlay(\.clip.volume, value, label: "Overlay volume") }
         else { updateClip(\.volume, value, label: "Volume") }
     }
 
     private func updateEnvelopePoints(_ points: [VolumePoint]?, label: String) {
         if selectedAudio != nil { updateAudio(\.volumePoints, points, label: label) }
+        else if selectedOverlay != nil { updateOverlay(\.clip.volumePoints, points, label: label) }
         else { updateClip(\.volumePoints, points, label: label) }
     }
 
@@ -290,10 +342,22 @@ final class EditorStore: ObservableObject {
         guard sourceName == nil else { return }
         var candidate = project
         do {
-            if let selectedAudioID { try candidate.splitAudio(selectedAudioID, at: playhead) }
+            if let overlay = selectedOverlay, let index = candidate.overlays.firstIndex(where: { $0.id == overlay.id }) {
+                let offset = playhead - overlay.start
+                guard offset > 0.05, offset < overlay.duration - 0.05 else { throw ProjectError.invalid("Place the playhead inside the overlay to split it.") }
+                var right = overlay
+                right.clip.id = UUID()
+                right.start = playhead
+                right.clip.sourceIn += offset * overlay.clip.speed
+                right.clip.fadeIn = 0
+                candidate.overlays[index].clip.sourceOut = right.clip.sourceIn
+                candidate.overlays[index].clip.fadeOut = 0
+                candidate.overlays.insert(right, at: index + 1)
+            }
+            else if let selectedAudioID { try candidate.splitAudio(selectedAudioID, at: playhead) }
             else { try candidate.split(at: playhead) }
             edit("Split") { $0 = candidate }
-            if selectedAudioID == nil { selectedClipID = project.clip(at: playhead)?.id }
+            if selectedAudioID == nil && selectedOverlayID == nil { selectedClipID = project.clip(at: playhead)?.id }
             selectedBoundaryFrom = nil
         } catch { self.error = error.localizedDescription }
     }
@@ -303,11 +367,18 @@ final class EditorStore: ObservableObject {
         edit("Delete") { project in
             project.clips.removeAll { $0.id == selectedClipID }
             project.audio.removeAll { $0.id == selectedAudioID }
+            project.overlays.removeAll { $0.id == selectedOverlayID }
         }
     }
 
     func duplicate() {
-        if let clip = selectedClip, let index = project.clips.firstIndex(where: { $0.id == clip.id }) {
+        if let overlay = selectedOverlay {
+            var copy = overlay
+            copy.clip.id = UUID()
+            lastEdit = ""
+            edit("Duplicate overlay") { $0.overlays.append(copy) }
+            if project.overlays.contains(where: { $0.id == copy.id }) { selectOverlay(copy.id) }
+        } else if let clip = selectedClip, let index = project.clips.firstIndex(where: { $0.id == clip.id }) {
             var copy = clip
             copy.id = UUID()
             edit("Duplicate") { $0.clips.insert(copy, at: index + 1) }
@@ -536,6 +607,7 @@ final class EditorStore: ObservableObject {
 
     private func reset(_ value: Project, url: URL?) {
         selectedBoundaryFrom = nil
+        selectedOverlayID = nil
         project = value
         projectURL = url
         selectedClipID = nil

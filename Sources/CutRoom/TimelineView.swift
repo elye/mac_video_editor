@@ -13,7 +13,7 @@ struct TimelineView: View {
                 ToolButton(title: "Redo", symbol: "arrow.uturn.forward", action: editor.redo).disabled(!editor.canRedo)
                 Divider().frame(height: 18)
                 ToolButton(title: "Split at playhead", symbol: "scissors", action: editor.split).disabled(editor.sourceName != nil || editor.project.clips.isEmpty)
-                ToolButton(title: "Duplicate selection", symbol: "plus.square.on.square", action: editor.duplicate).disabled(editor.selectedClip == nil && editor.selectedAudio == nil)
+                ToolButton(title: "Duplicate selection", symbol: "plus.square.on.square", action: editor.duplicate).disabled(editor.selectedClip == nil && editor.selectedAudio == nil && editor.selectedOverlay == nil)
                 ToolButton(title: "Transition after selected clip", symbol: "rectangle.on.rectangle") {
                     if let id = editor.selectedClipID { editor.selectBoundary(after: id) }
                 }.disabled(editor.selectedClipID.flatMap { editor.nextClip(after: $0) } == nil)
@@ -34,6 +34,9 @@ struct TimelineView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             Color.clear.frame(height: 30)
                             Label("Video", systemImage: "film").frame(height: 110)
+                            ForEach(Array(editor.project.overlays.reversed())) { overlay in
+                                Label("Layer \((editor.project.overlays.firstIndex(where: { $0.id == overlay.id }) ?? 0) + 1)", systemImage: "rectangle.on.rectangle").frame(height: 80)
+                            }
                             ForEach(editor.project.audio) { _ in Label("Audio", systemImage: "waveform").frame(height: 80) }
                             if editor.project.audio.isEmpty { Label("Audio", systemImage: "waveform").frame(height: 40) }
                         }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.leading, 14).frame(width: 84, alignment: .leading)
@@ -53,12 +56,20 @@ struct TimelineView: View {
                                     ForEach(Array(editor.project.clips.dropLast())) { clip in boundaryControl(after: clip) }
                                 }.frame(width: width, height: 110, alignment: .leading)
                                     .background(Color.white.opacity(0.025))
+                                ForEach(Array(editor.project.overlays.reversed())) { overlay in
+                                    HStack(spacing: 0) {
+                                        Color.clear.frame(width: min(overlay.start * pixelsPerSecond, width - 24))
+                                        OverlayTimelineStrip(editor: editor, overlay: overlay, pixelsPerSecond: pixelsPerSecond)
+                                            .frame(width: max(24, min(overlay.duration, max(0, editor.project.duration - overlay.start)) * pixelsPerSecond), height: 72)
+                                        Spacer(minLength: 0)
+                                    }.frame(width: width, height: 80, alignment: .leading).clipped()
+                                }
                                 ForEach(editor.project.audio) { clip in audioStrip(clip, width: width) }
                                 if editor.project.audio.isEmpty { Color.white.opacity(0.015).frame(height: 40) }
                                 Color.clear.frame(height: 28)
                             }
                             if editor.sourceName == nil && !editor.project.clips.isEmpty {
-                                Rectangle().fill(Color.white.opacity(0.85)).frame(width: 1, height: CGFloat(140 + max(1, editor.project.audio.count) * 80))
+                                Rectangle().fill(Color.white.opacity(0.85)).frame(width: 1, height: CGFloat(140 + (editor.project.overlays.count + max(1, editor.project.audio.count)) * 80))
                                     .overlay(alignment: .top) { Image(systemName: "arrowtriangle.down.fill").font(.system(size: 10)).offset(y: -2) }
                                     .offset(x: min(editor.playhead, editor.project.duration) * pixelsPerSecond)
                                     .allowsHitTesting(false)
@@ -76,7 +87,7 @@ struct TimelineView: View {
         }.disabled(editor.locked)
     }
 
-    private var hasSelection: Bool { editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedTransition != nil }
+    private var hasSelection: Bool { editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedOverlay != nil || editor.selectedTransition != nil }
 
     private func boundaryControl(after clip: Clip) -> some View {
         let transition = editor.project.transitions.first { $0.from == clip.id }
@@ -205,6 +216,75 @@ struct ClipStrip: View {
                         editor.updateClip(\.sourceOut, max(clip.sourceIn + 0.05, min(position, editor.media(clip.mediaID)?.duration ?? clip.sourceOut)), label: "Trim end")
                     }
                 }.onEnded { _ in trimOrigin = nil })
+    }
+}
+
+private struct OverlayTimelineStrip: View {
+    @ObservedObject var editor: EditorStore
+    let overlay: OverlayClip
+    let pixelsPerSecond: Double
+    @State private var dragStart: Double?
+    @State private var showSettings = false
+
+    private var visibleEnvelope: AudioClip {
+        var result = overlay.clip.audioEnvelope
+        result.sourceOut = result.sourceIn + min(overlay.duration, max(0.001, editor.project.duration - overlay.start)) * overlay.clip.speed
+        return result
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Image(systemName: "rectangle.on.rectangle")
+                Text(editor.media(overlay.clip.mediaID)?.name ?? "Overlay").lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: overlay.clip.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2")
+                Text("\(Int(overlay.opacity * 100))%").monospacedDigit()
+            }.font(.system(size: 10)).padding(.horizontal, 8).frame(height: 26)
+                .background(alignment: .leading) {
+                    if let image = editor.thumbnails[overlay.clip.mediaID] {
+                        Image(nsImage: image).resizable().scaledToFill().frame(height: 26).clipped().opacity(0.2)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { editor.selectOverlay(overlay.id); showSettings = true }
+                .onTapGesture { editor.selectOverlay(overlay.id) }
+                .gesture(DragGesture(minimumDistance: 5, coordinateSpace: .named("timeline"))
+                    .onChanged { value in
+                        if dragStart == nil { dragStart = overlay.start; editor.selectOverlay(overlay.id); editor.beginVolumeGesture() }
+                        editor.updateOverlay(\.start, max(0, min(editor.project.duration, (dragStart ?? 0) + value.translation.width / pixelsPerSecond)), label: "Move overlay")
+                    }.onEnded { _ in dragStart = nil })
+            TimelineVolumeView(editor: editor, clip: visibleEnvelope) { editor.selectOverlay(overlay.id) }
+                .frame(height: 44).padding(.horizontal, 3)
+        }.background(Color.cyan.opacity(0.22), in: RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedOverlayID == overlay.id ? Color.yellow : Color.cyan.opacity(0.65)))
+            .contextMenu {
+                Button { selected { showSettings = true } } label: { Label("Overlay Settings", systemImage: "slider.horizontal.3") }
+                Menu("Layout") {
+                    ForEach(OverlayPreset.allCases, id: \.self) { preset in Button(preset.rawValue) { selected { editor.setOverlayPreset(preset) } } }
+                }
+                Button { selected { editor.split() } } label: { Label("Split at Playhead", systemImage: "scissors") }
+                Button { selected { editor.updateOverlay(\.clip.volume, overlay.clip.volume == 0 ? 1 : 0, label: "Mute overlay") } } label: {
+                    Label(overlay.clip.volume == 0 ? "Unmute" : "Mute", systemImage: overlay.clip.volume == 0 ? "speaker.wave.2" : "speaker.slash")
+                }
+                Button("Add Volume Point at Playhead") {
+                    selected { editor.setVolumePoint(time: overlay.clip.sourceIn + (editor.playhead - overlay.start) * overlay.clip.speed, gain: 1) }
+                }
+                Divider()
+                Button("Move Layer Forward") { selected { editor.moveOverlay(1) } }
+                    .disabled(editor.project.overlays.last?.id == overlay.id)
+                Button("Move Layer Backward") { selected { editor.moveOverlay(-1) } }
+                    .disabled(editor.project.overlays.first?.id == overlay.id)
+                Button { selected { editor.duplicate() } } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+                Button(role: .destructive) { selected { editor.deleteSelection() } } label: { Label("Delete", systemImage: "trash") }
+            }
+            .popover(isPresented: $showSettings) { InspectorView(editor: editor).frame(width: 310, height: 540) }
+    }
+
+    private func selected(_ action: () -> Void) {
+        editor.selectOverlay(overlay.id)
+        action()
     }
 }
 

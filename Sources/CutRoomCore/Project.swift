@@ -121,25 +121,26 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public var version = 4
+    public var version = 5
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape
     public var media: [MediaItem] = []
     public var clips: [Clip] = []
     public var audio: [AudioClip] = []
     public var transitions: [ClipTransition] = []
+    public var overlays: [OverlayClip] = []
 
     public init() {}
     public var duration: Double { schedule.last?.end ?? 0 }
 
     private enum CodingKeys: String, CodingKey {
-        case version, name, format, media, clips, audio, transitions
+        case version, name, format, media, clips, audio, transitions, overlays
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let storedVersion = try values.decode(Int.self, forKey: .version)
-        guard (1...4).contains(storedVersion) else {
+        guard (1...5).contains(storedVersion) else {
             throw ProjectError.invalid("This project version is not supported.")
         }
         name = try values.decode(String.self, forKey: .name)
@@ -147,6 +148,7 @@ public struct Project: Codable, Equatable, Sendable {
         media = try values.decode([MediaItem].self, forKey: .media)
         clips = try values.decode([Clip].self, forKey: .clips)
         audio = try values.decode([AudioClip].self, forKey: .audio)
+        if storedVersion >= 5 { overlays = try values.decode([OverlayClip].self, forKey: .overlays) }
         if storedVersion >= 2 {
             transitions = try values.decode([ClipTransition].self, forKey: .transitions)
         } else if values.contains(.transitions) {
@@ -213,7 +215,7 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public func validate() throws {
-        guard version == 4 else { throw ProjectError.invalid("This project version is not supported.") }
+        guard version == 5 else { throw ProjectError.invalid("This project version is not supported.") }
         guard Set(media.map(\.id)).count == media.count,
               Set(clips.map(\.id)).count == clips.count,
               Set(audio.map(\.id)).count == audio.count else {
@@ -224,7 +226,19 @@ public struct Project: Codable, Equatable, Sendable {
                 throw ProjectError.invalid("Invalid media: \(item.name).")
             }
         }
-        for clip in clips {
+                guard overlays.count <= 8,
+                            Set((clips + overlays.map(\.clip)).map(\.id)).count == clips.count + overlays.count else {
+                        throw ProjectError.invalid("Use at most eight overlay clips with unique identifiers.")
+                }
+                for overlay in overlays {
+                        guard [overlay.start, overlay.x, overlay.y, overlay.width, overlay.height, overlay.opacity, overlay.rotation].allSatisfy(\.isFinite),
+                                    overlay.start >= 0, (0...1).contains(overlay.x), (0...1).contains(overlay.y),
+                                    (0.05...1).contains(overlay.width), (0.05...1).contains(overlay.height),
+                                    (0...1).contains(overlay.opacity), (-180...180).contains(overlay.rotation) else {
+                                throw ProjectError.invalid("An overlay has invalid timing or layout settings.")
+                        }
+                }
+                for clip in clips + overlays.map(\.clip) {
             guard let item = media.first(where: { $0.id == clip.mediaID }), item.kind == .video,
                   [clip.sourceIn, clip.sourceOut, clip.speed, clip.volume, clip.exposure,
                    clip.saturation, clip.zoom, clip.fadeIn, clip.fadeOut].allSatisfy(\.isFinite),

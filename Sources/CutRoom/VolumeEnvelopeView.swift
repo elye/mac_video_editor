@@ -99,8 +99,8 @@ struct VolumeEnvelopeView: View {
             }.font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
             HStack {
                 Button {
-                    let start = editor.selectedClip.map { editor.project.start(of: $0.id) } ?? clip.start
-                    let speed = editor.selectedClip?.speed ?? 1
+                    let start = editor.selectedClip.map { editor.project.start(of: $0.id) } ?? editor.selectedOverlay?.start ?? clip.start
+                    let speed = editor.selectedClip?.speed ?? editor.selectedOverlay?.clip.speed ?? 1
                     let sourceTime = clip.sourceIn + min(clip.duration, max(0, (editor.playhead - start) * speed))
                     selectedID = editor.setVolumePoint(time: sourceTime, gain: clip.envelopeGain(at: sourceTime))
                 } label: { Label("Add Point", systemImage: "plus") }

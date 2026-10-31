@@ -4,6 +4,8 @@ Status: proposal only, 2026-10-31. No transition implementation is included in t
 
 Implementation update, 2026-10-31: the user subsequently requested implementation. The [first-release record](transitions-first-release.md) describes the delivered three-style slice and its validated behavior. This catalog remains the broader proposal; unchecked tasks below are not claims of implemented functionality. Current differences: incompatible trims reject rather than showing a shorten-or-cancel dialog; preview is single-pass; clip scheduling uses the existing 600-tick timebase while transition lengths use whole output frames.
 
+Later update: the catalog now includes four-direction wipes, slides and pushes, iris open/close, blur dissolve and pixel dissolve (19 total styles). Independently timed video overlays, PiP, split-screen, opacity, blends and layer ordering also ship. See the [current feature guide](../README.md); the broader milestones below are not all complete.
+
 ## Recommendation
 
 Build one deterministic, two-source transition engine first. Ship cross-dissolve and dips to black/white as the first vertical slice, then expand through standard, motion, stylized, and advanced transition families. Keep the existing shared preview/export pipeline.

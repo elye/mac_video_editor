@@ -34,7 +34,8 @@ Discriminating checks: splitting a trimmed 2x clip must preserve duration and ad
 | Framing | Honor source orientation, aspect-fit, centered zoom, three canvas formats | Implemented; rotated portrait footage tested. No free-position crop, rotate tool, or animated framing. |
 | Sound | Source volume/mute; added audio start, trim, gain, fades | D1 confirms background music. Rendered audio samples verified. UI mixing and subjective quality need more real-media coverage. |
 | Fades | Clip fades to/from black, accompanying source audio fades, independent audio fades | Implemented. Effective fade durations clamp to half a clip. Not cross-dissolves or overlap transitions. |
-| Between-clip transitions | Cross-dissolve, dip to black/white; frame duration; source-audio crossfade | Implemented in the first transition release. Two-track overlap, decoded midpoint pixels, preview/export agreement, consecutive portrait transitions, PCM audio gains, and native editing/persistence checked. |
+| Between-clip transitions | 19 styles: dissolve, black/white dips, four-direction wipes/slides/pushes, iris open/close, blur/pixel dissolve | Shared preview/export renderer; endpoints, directions, exported pixels, timing and PCM mixing checked. Looping, batch application and favorites remain planned. |
+| Video overlays | Up to eight independently timed clips; PiP and split-screen; position/size/rotation; opacity, blends, fades, source audio, layer ordering | Implemented locally. Portable save/reopen, frame/export comparisons, audio automation, native editing/playback and selected mouse gestures checked. No motion keyframes, masks or chroma key. |
 | Save/open | Portable version-2 package with copied media and transactional replacement; version-1 migration | Implemented; round trip, source removal, overwrite, failed-save preservation, and legacy migration tested. Unknown versions and escaping/missing media rejected. |
 | Recovery | Persist editing state locally and restore it on next launch | Implemented; not crash-injection tested. Unsaved media is still referenced externally. |
 | Export | Render shared composition to MP4, 30 fps, selected 1080-class canvas | Implemented; duration, orientation, titles, monochrome, decodable audio, and preview agreement tested. |
@@ -62,10 +63,10 @@ The core target does not depend on the app target. UI snapshots are not the sour
 
 ## Prioritized Roadmap
 
-The [video transition proposal](transitions-plan.md) expands the roadmap into 18 families. The [first-release record](transitions-first-release.md) identifies the now-implemented cross-dissolve and black/white dips; the remaining catalog and advanced workflows are still planned.
+The [video transition proposal](transitions-plan.md) expands the roadmap into 18 families. The [first-release record](transitions-first-release.md) is historical; the current catalog has 19 styles, documented in the [README](../README.md#add-a-transition). Unlisted styles and advanced workflows remain planned.
 
 1. **Editing depth:** overlapping cross-dissolves with two video tracks and two-source instructions; free-position crop and rotation; still images and Ken Burns; timeline thumbnails sampled across time; snapping, ripple/roll tools, and waveform generation. Add source-boundary and transition timing fixtures before implementing each operation.
-2. **Layered video:** explicit video lanes, picture-in-picture, split-screen, opacity, masks, and chroma key. Extend the project schema and composition instructions rather than adding preview-only overlays.
+2. **Advanced layered video:** video overlays, picture-in-picture, split-screen, opacity and layer ordering are implemented. Next extensions are masks, chroma key, motion keyframes, and on-viewer manipulation; extend the shared compositor rather than adding preview-only effects.
 3. **Audio production:** detach audio, voiceover capture with microphone permissions and level monitoring, waveform display, ducking, EQ, denoise, and measured loudness. Verify capture errors, interruptions, clipping, and actual recorded samples.
 4. **Motion and finishing:** keyframed properties, stabilization, speed ramps, reverse, freeze frames, animated title templates, captions/SRT, and accessible caption editing. Establish deterministic frame/time mapping and approved model dependencies where applicable.
 5. **Export and scale:** configurable fps/bitrate, codec/4K/HDR profiles, color management, background export queue, proxy media, source relinking, deduplication, incremental package saving, and long-project stress testing.
@@ -75,7 +76,7 @@ These are not hidden working features. Their controls are intentionally absent f
 
 ## Validation
 
-The core and transition XCTest suites pass on the development Mac. The native smoke includes transition editing and overlap playback, and writes standard/minimum window snapshots plus a separately decoded player frame. The build script produces an ad-hoc-signed `.app` with valid property-list metadata. Current counts and boundaries are recorded in the first-release implementation record.
+Core, transition and overlay XCTest suites run on the development Mac. The native smoke includes transition editing, overlay workflows, selected mouse gestures and actual playback, with standard/minimum window snapshots and separate player frames. The build script produces an ad-hoc-signed `.app`; current capabilities and limits are in the README, while the first-release record preserves historical results.
 
 The test fixtures are original generated H.264 MOV files and PCM WAV audio. MP4 output is decoded and inspected; preview and output are compared with compression tolerance. Exact frame extraction sets both requested tolerances to zero so a fade-in keyframe cannot masquerade as an arbitrary later frame.
 

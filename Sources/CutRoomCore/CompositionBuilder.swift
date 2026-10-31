@@ -79,6 +79,47 @@ public enum CompositionBuilder {
                                                      sources: [sources[index], sources[index + 1]], transition: boundary))
             }
         }
+        var overlayFrames: [OverlayFrame] = []
+        for overlay in project.overlays where overlay.start < project.duration {
+            try Task.checkCancellation()
+            let clip = overlay.clip
+            guard let media = project.media.first(where: { $0.id == clip.mediaID }) else { continue }
+            let asset = AVURLAsset(url: URL(fileURLWithPath: media.path))
+            guard let source = try await asset.loadTracks(withMediaType: .video).first,
+                  let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                throw ProjectError.invalid("Cannot load overlay video: \(media.name)")
+            }
+            let duration = time(min(overlay.duration, project.duration - overlay.start))
+            let start = time(overlay.start)
+            let range = CMTimeRange(start: time(clip.sourceIn), duration: time(duration.seconds * clip.speed))
+            try track.insertTimeRange(range, of: source, at: start)
+            track.scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: duration)
+            let targetSize = CGSize(width: size.width * overlay.width, height: size.height * overlay.height)
+            let frame = FrameSource(trackID: track.trackID, transform: try await source.load(.preferredTransform), clip: clip,
+                                    timeRange: CMTimeRange(start: start, duration: duration), titleImage: makeTitle(clip, size: targetSize))
+            overlayFrames.append(OverlayFrame(source: frame, overlay: overlay))
+            if let audio = try await asset.loadTracks(withMediaType: .audio).first {
+                let timing = ClipTiming(clip: clip, start: start.seconds, duration: duration.seconds, incoming: nil, outgoing: nil)
+                if let parameter = try await insertAudio(audio, into: composition, range: range, at: start, duration: duration,
+                                                         volume: clip.volume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, timing: timing) {
+                    audioParameters.append(parameter)
+                }
+            }
+        }
+        if !overlayFrames.isEmpty {
+            instructions = instructions.flatMap { instruction -> [FrameInstruction] in
+                let start = time(instruction.timeRange.start.seconds).value
+                let end = time(CMTimeRangeGetEnd(instruction.timeRange).seconds).value
+                let edges = overlayFrames.flatMap { [time($0.source.timeRange.start.seconds).value, time(CMTimeRangeGetEnd($0.source.timeRange).seconds).value] }
+                let ticks = Set([start, end] + edges.filter { $0 > start && $0 < end }).sorted()
+                return zip(ticks, ticks.dropFirst()).map { left, right in
+                    let midpoint = CMTime(value: (left + right) / 2, timescale: 600)
+                    let active = overlayFrames.filter { CMTimeRangeContainsTime($0.source.timeRange, time: midpoint) }
+                    return FrameInstruction(timeRange: CMTimeRange(start: CMTime(value: left, timescale: 600), end: CMTime(value: right, timescale: 600)),
+                                            sources: instruction.sources, transition: instruction.transition, transitionRange: instruction.transitionRange, overlays: active)
+                }
+            }
+        }
         for clip in project.audio where clip.start < project.duration {
             try Task.checkCancellation()
             guard let media = project.media.first(where: { $0.id == clip.mediaID }) else { continue }

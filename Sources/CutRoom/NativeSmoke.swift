@@ -145,8 +145,9 @@ enum NativeSmoke {
             try await Task.sleep(for: .milliseconds(250))
             try capture(window, to: directory.appendingPathComponent("music-compact.png"))
             try await timelineMouseChecks(editor, window: window)
+            try await overlayChecks(editor, window: window)
             if let error = editor.error { throw ProjectError.invalid(error) }
-            print("NATIVE SMOKE PASS: video/music split and automation, history/persistence, transitions, playback, mouse volume-line drag, double-click point insertion, video/music point drag, clip settings popover, desktop/compact layouts")
+            print("NATIVE SMOKE PASS: video/music automation and mouse editing, transitions, overlay add/layout/layer order/split/history/persistence/playback, overlay point and move gestures, clip settings, desktop/compact layouts")
             print("Evidence: \(directory.path)")
             fflush(stdout)
             exit(0)
@@ -158,6 +159,11 @@ enum NativeSmoke {
     }
 
     private static func timelineMouseChecks(_ editor: EditorStore, window: NSWindow) async throws {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(window.contentView)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
         let id = editor.project.clips.last!.id
         guard let view = volumeViews[id] else {
             throw ProjectError.invalid("Timeline volume frame probe missing")
@@ -168,7 +174,7 @@ enum NativeSmoke {
         try await mouse(window, type: .leftMouseDown, at: start)
         try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: start.x, y: start.y + 8))
         try await mouse(window, type: .leftMouseUp, at: CGPoint(x: start.x, y: start.y + 8))
-        try require((editor.project.clips.last?.volume ?? 0) > 1.2, "Dragging video volume line changes gain")
+        try require((editor.project.clips.last?.volume ?? 0) > 1.2, "Dragging video volume line changes gain (actual: \(editor.project.clips.last?.volume ?? -1), key window: \(window.isKeyWindow))")
         let point = CGPoint(x: frame.minX + frame.width * 0.25, y: frame.minY + 16)
         try await mouse(window, type: .leftMouseDown, at: point)
         try await mouse(window, type: .leftMouseUp, at: point)
@@ -203,6 +209,77 @@ enum NativeSmoke {
             throw ProjectError.invalid("Double-click on clip header did not open settings")
         }
         try capture(popover, to: directory.appendingPathComponent("clip-settings.png"))
+    }
+
+    private static func overlayChecks(_ editor: EditorStore, window: NSWindow) async throws {
+        let outside = CGPoint(x: 350, y: window.contentView!.bounds.height - 100)
+        try await mouse(window, type: .leftMouseDown, at: outside)
+        try await mouse(window, type: .leftMouseUp, at: outside)
+        editor.seek(0.75)
+        editor.addOverlay(editor.project.media.first(where: { $0.kind == .video })!)
+        guard let id = editor.selectedOverlayID else { throw ProjectError.invalid("Overlay not selected after insertion") }
+        editor.updateOverlay(\.clip.sourceOut, 3, label: "Overlay trim")
+        editor.updateOverlay(\.clip.speed, 1.5, label: "Overlay speed")
+        editor.updateOverlay(\.clip.look, .warm, label: "Overlay look")
+        editor.updateOverlay(\.opacity, 0.8, label: "Overlay opacity")
+        editor.updateOverlay(\.clip.fadeIn, 0.3, label: "Overlay fade")
+        editor.setOverlayPreset(.left)
+        try require(editor.selectedOverlay?.split == .left, "Split-screen preset")
+        editor.setOverlayPreset(.topRight)
+        editor.duplicate()
+        let duplicateID = editor.selectedOverlayID
+        editor.moveOverlay(-1)
+        try require(editor.project.overlays.first?.id == duplicateID, "Overlay layer order")
+        editor.deleteSelection()
+        editor.selectOverlay(id)
+        editor.seek(1.5)
+        editor.split()
+        try require(editor.project.overlays.count == 2 && editor.project.overlays[1].start == 1.5, "Overlay split")
+        try require(abs(editor.project.overlays[1].clip.sourceIn - 1.125) < 0.001, "Overlay split respects speed")
+        editor.undo()
+        try require(editor.project.overlays.count == 1, "Undo overlay split")
+        try await ready(editor)
+        window.setContentSize(NSSize(width: 1440, height: 900))
+        try await Task.sleep(for: .milliseconds(250))
+        guard let view = volumeViews[id] else { throw ProjectError.invalid("Overlay timeline probe missing") }
+        let frame = view.convert(view.bounds, to: nil)
+        let point = CGPoint(x: frame.midX, y: frame.minY + 18)
+        try await mouse(window, type: .leftMouseDown, at: point)
+        try await mouse(window, type: .leftMouseUp, at: point)
+        try await mouse(window, type: .leftMouseDown, at: point, clicks: 2)
+        try await mouse(window, type: .leftMouseUp, at: point, clicks: 2)
+        try require(editor.selectedOverlay?.clip.volumePoints?.count == 3, "Overlay timeline point insertion")
+        let header = CGPoint(x: frame.midX, y: frame.maxY + 13)
+        try await mouse(window, type: .leftMouseDown, at: header)
+        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: header.x + 20, y: header.y))
+        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: header.x + 20, y: header.y))
+        try require((editor.selectedOverlay?.start ?? 0) > 1, "Drag moves overlay without changing its source trim")
+        try require(editor.selectedOverlay?.clip.sourceIn == 0, "Overlay move preserves trim")
+        let saved = editor.project.overlays
+        let package = directory.appendingPathComponent("Layered film.cutroom")
+        guard await editor.save(to: package) else { throw ProjectError.invalid(editor.error ?? "Overlay save failed") }
+        try await editor.loadProject(from: package)
+        try require(editor.project.overlays == saved, "Overlay settings and volume points survive portable save/reopen")
+        editor.selectOverlay(id)
+        try await ready(editor)
+        guard let item = editor.player.currentItem else { throw ProjectError.invalid("Overlay preview missing") }
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        item.add(output)
+        editor.seek(1.5)
+        editor.togglePlayback()
+        try await Task.sleep(for: .milliseconds(350))
+        guard let buffer = output.copyPixelBuffer(forItemTime: editor.player.currentTime(), itemTimeForDisplay: nil) else {
+            throw ProjectError.invalid("Overlay playback produced no frame")
+        }
+        let image = CIImage(cvPixelBuffer: buffer)
+        guard let rendered = CIContext().createCGImage(image, from: image.extent) else { throw ProjectError.invalid("Overlay frame unavailable") }
+        try require(Set(rendered.dataProvider!.data! as Data).count > 25, "Overlay playback has visible pixels")
+        try NSBitmapImageRep(cgImage: rendered).representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("overlay-preview.png"))
+        editor.togglePlayback()
+        try capture(window, to: directory.appendingPathComponent("overlay-desktop.png"))
+        window.setContentSize(NSSize(width: 1000, height: 700))
+        try await Task.sleep(for: .milliseconds(250))
+        try capture(window, to: directory.appendingPathComponent("overlay-compact.png"))
     }
 
     private static func mouse(_ window: NSWindow, type: NSEvent.EventType, at location: CGPoint, clicks: Int = 1) async throws {

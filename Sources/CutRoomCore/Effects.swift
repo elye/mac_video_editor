@@ -43,23 +43,68 @@ enum TransitionRenderer {
         case .dipBlack, .dipWhite:
             let midpoint = CIImage(color: style == .dipBlack ? .black : .white).cropped(to: bounds)
             return progress < 0.5 ? dissolve(outgoing, midpoint, progress * 2) : dissolve(midpoint, incoming, (progress - 0.5) * 2)
+        case .wipeLeft, .wipeRight, .wipeUp, .wipeDown:
+            var reveal = bounds
+            if style == .wipeLeft || style == .wipeRight {
+                reveal.size.width *= progress
+                if style == .wipeRight { reveal.origin.x = bounds.maxX - reveal.width }
+            } else {
+                reveal.size.height *= progress
+                if style == .wipeDown { reveal.origin.y = bounds.maxY - reveal.height }
+            }
+            return incoming.cropped(to: reveal).composited(over: outgoing).cropped(to: bounds)
+        case .slideLeft, .slideRight, .slideUp, .slideDown, .pushLeft, .pushRight, .pushUp, .pushDown:
+            let horizontal = [.slideLeft, .slideRight, .pushLeft, .pushRight].contains(style)
+            let negative = [.slideLeft, .slideUp, .pushLeft, .pushUp].contains(style)
+            let distance = (horizontal ? bounds.width : bounds.height) * (negative ? -1 : 1)
+            let moving = incoming.transformed(by: CGAffineTransform(translationX: horizontal ? distance * (1 - progress) : 0,
+                                                                     y: horizontal ? 0 : distance * (1 - progress)))
+            let pushing = [.pushLeft, .pushRight, .pushUp, .pushDown].contains(style)
+            let behind = pushing ? outgoing.transformed(by: CGAffineTransform(translationX: horizontal ? -distance * progress : 0,
+                                                                              y: horizontal ? 0 : -distance * progress)) : outgoing
+            return moving.composited(over: behind).cropped(to: bounds)
+        case .irisOpen, .irisClose:
+            let radius = hypot(bounds.width, bounds.height) / 2 * (style == .irisOpen ? progress : 1 - progress)
+            let mask = CIFilter(name: "CIRadialGradient", parameters: [
+                "inputCenter": CIVector(x: bounds.midX, y: bounds.midY), "inputRadius0": max(0, radius - 1), "inputRadius1": radius + 1,
+                "inputColor0": CIColor.white, "inputColor1": CIColor.black
+            ])!.outputImage!.cropped(to: bounds)
+            let foreground = style == .irisOpen ? incoming : outgoing
+            let background = style == .irisOpen ? outgoing : incoming
+            return foreground.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: background, kCIInputMaskImageKey: mask]).cropped(to: bounds)
+        case .blurDissolve, .pixelDissolve:
+            let strength = sin(progress * .pi) * min(bounds.width, bounds.height) * 0.06
+            func processed(_ image: CIImage) -> CIImage {
+                if style == .blurDissolve { return image.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: strength]).cropped(to: bounds) }
+                return image.applyingFilter("CIPixellate", parameters: [kCIInputScaleKey: max(1, strength)]).cropped(to: bounds)
+            }
+            return dissolve(processed(outgoing), processed(incoming), progress)
         }
     }
+}
+
+struct OverlayFrame: Sendable {
+    let source: FrameSource
+    let overlay: OverlayClip
 }
 
 final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let timeRange: CMTimeRange
     let enablePostProcessing = true
     let containsTweening = true
-    var requiredSourceTrackIDs: [NSValue]? { sources.map { NSNumber(value: $0.trackID) } }
+    var requiredSourceTrackIDs: [NSValue]? { (sources + overlays.map(\.source)).map { NSNumber(value: $0.trackID) } }
     let passthroughTrackID = kCMPersistentTrackID_Invalid
     let sources: [FrameSource]
     let transition: ClipTransition?
+    let transitionRange: CMTimeRange
+    let overlays: [OverlayFrame]
 
-    init(timeRange: CMTimeRange, sources: [FrameSource], transition: ClipTransition? = nil) {
+    init(timeRange: CMTimeRange, sources: [FrameSource], transition: ClipTransition? = nil, transitionRange: CMTimeRange? = nil, overlays: [OverlayFrame] = []) {
         self.timeRange = timeRange
         self.sources = sources
         self.transition = transition
+        self.transitionRange = transitionRange ?? timeRange
+        self.overlays = overlays
     }
 }
 
@@ -110,8 +155,46 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                 }
                 guard var image = images.first else { request.finish(with: ProjectError.invalid("Missing render source.")); return }
                 if let boundary = instruction.transition, images.count == 2 {
-                    let progress = CMTimeSubtract(request.compositionTime, instruction.timeRange.start).seconds / instruction.timeRange.duration.seconds
+                    let progress = CMTimeSubtract(request.compositionTime, instruction.transitionRange.start).seconds / instruction.transitionRange.duration.seconds
                     image = TransitionRenderer.render(boundary.style, from: images[0], to: images[1], progress: progress, bounds: bounds)
+                }
+                for layer in instruction.overlays {
+                    guard let buffer = request.sourceFrame(byTrackID: layer.source.trackID) else {
+                        request.finish(with: ProjectError.invalid("An overlay source frame is unavailable."))
+                        return
+                    }
+                    let overlay = layer.overlay
+                    let target = CGRect(x: overlay.x * bounds.width, y: (1 - overlay.y - overlay.height) * bounds.height,
+                                        width: overlay.width * bounds.width, height: overlay.height * bounds.height)
+                    let local = CGRect(origin: .zero, size: target.size)
+                    var foreground = prepare(buffer, source: layer.source, at: request.compositionTime, bounds: local, transparent: true, fill: overlay.fill)
+                    let rotation = CGAffineTransform(translationX: -local.midX, y: -local.midY)
+                        .concatenating(CGAffineTransform(rotationAngle: -overlay.rotation * .pi / 180))
+                        .concatenating(CGAffineTransform(translationX: target.midX, y: target.midY))
+                    foreground = foreground.transformed(by: rotation)
+                        .applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: overlay.opacity)])
+                    if overlay.split != .none {
+                        var remaining = bounds
+                        switch overlay.split {
+                        case .left: remaining.origin.x = bounds.width / 2; remaining.size.width /= 2
+                        case .right: remaining.size.width /= 2
+                        case .top: remaining.size.height /= 2
+                        case .bottom: remaining.origin.y = bounds.height / 2; remaining.size.height /= 2
+                        case .none: break
+                        }
+                        let scale = min(remaining.width / bounds.width, remaining.height / bounds.height)
+                        image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                            .transformed(by: CGAffineTransform(translationX: remaining.midX - bounds.width * scale / 2,
+                                                              y: remaining.midY - bounds.height * scale / 2))
+                            .composited(over: CIImage(color: .black).cropped(to: bounds))
+                    }
+                    switch overlay.blend {
+                    case .normal: image = foreground.composited(over: image)
+                    case .screen: image = foreground.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+                    case .multiply: image = foreground.applyingFilter("CIMultiplyBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+                    case .add: image = foreground.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: image])
+                    }
+                    image = image.cropped(to: bounds)
                 }
                 context.render(image, to: output, bounds: bounds, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
                 request.finish(withComposedVideoFrame: output)
@@ -119,14 +202,14 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
         }
     }
 
-    private func prepare(_ buffer: CVPixelBuffer, source: FrameSource, at time: CMTime, bounds: CGRect) -> CIImage {
+    private func prepare(_ buffer: CVPixelBuffer, source: FrameSource, at time: CMTime, bounds: CGRect, transparent: Bool = false, fill: Bool = false) -> CIImage {
         var image = CIImage(cvPixelBuffer: buffer).transformed(by: source.transform)
         image = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
-        let scale = min(bounds.width / image.extent.width, bounds.height / image.extent.height) * source.clip.zoom
+        let scale = (fill ? max(bounds.width / image.extent.width, bounds.height / image.extent.height) : min(bounds.width / image.extent.width, bounds.height / image.extent.height)) * source.clip.zoom
         image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         image = image.transformed(by: CGAffineTransform(translationX: (bounds.width - image.extent.width) / 2, y: (bounds.height - image.extent.height) / 2))
         for effect in effects { image = effect.apply(to: image, clip: source.clip) }
-        let background = CIImage(color: .black).cropped(to: bounds)
+        let background = CIImage(color: transparent ? .clear : .black).cropped(to: bounds)
         image = image.composited(over: background).cropped(to: bounds)
         if let title = source.titleImage { image = title.composited(over: image) }
         let elapsed = CMTimeSubtract(time, source.timeRange.start).seconds

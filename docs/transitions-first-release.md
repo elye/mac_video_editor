@@ -1,5 +1,7 @@
 # First Transition Release
 
+Historical record of the original three-style release. The current build has 19 styles and local video overlays; see the [README](../README.md). Statements below about unimplemented later families describe this first release, not current capability.
+
 Scope: the user's request to start transition work authorizes the initial cross-dissolve/dip slice, not the entire 18-family catalog. This record supplies the local scope, contracts, implementation mapping, and verification evidence. It does not claim that a separate modernization workflow's formal gates were run.
 
 ## Requirements And Evidence

@@ -2,12 +2,32 @@ import Foundation
 
 public enum TransitionStyle: String, Codable, CaseIterable, Sendable {
     case dissolve, dipBlack, dipWhite
+    case wipeLeft, wipeRight, wipeUp, wipeDown
+    case slideLeft, slideRight, slideUp, slideDown
+    case pushLeft, pushRight, pushUp, pushDown
+    case irisOpen, irisClose, blurDissolve, pixelDissolve
 
     public var name: String {
         switch self {
         case .dissolve: return "Cross Dissolve"
         case .dipBlack: return "Dip to Black"
         case .dipWhite: return "Dip to White"
+        case .wipeLeft: return "Wipe from Left"
+        case .wipeRight: return "Wipe from Right"
+        case .wipeUp: return "Wipe from Bottom"
+        case .wipeDown: return "Wipe from Top"
+        case .slideLeft: return "Slide from Left"
+        case .slideRight: return "Slide from Right"
+        case .slideUp: return "Slide from Bottom"
+        case .slideDown: return "Slide from Top"
+        case .pushLeft: return "Push from Left"
+        case .pushRight: return "Push from Right"
+        case .pushUp: return "Push from Bottom"
+        case .pushDown: return "Push from Top"
+        case .irisOpen: return "Iris Open"
+        case .irisClose: return "Iris Close"
+        case .blurDissolve: return "Blur Dissolve"
+        case .pixelDissolve: return "Pixel Dissolve"
         }
     }
 }
