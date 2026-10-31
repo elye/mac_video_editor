@@ -1,0 +1,482 @@
+import AppKit
+import AVFoundation
+import Combine
+import CutRoomCore
+import UniformTypeIdentifiers
+
+extension UTType {
+    static let cutroomProject = UTType(exportedAs: "dev.cutroom.project", conformingTo: .package)
+}
+
+@MainActor
+final class EditorStore: ObservableObject {
+    @Published private(set) var project = Project()
+    @Published var selectedClipID: UUID?
+    @Published var selectedAudioID: UUID?
+    @Published var thumbnails: [UUID: NSImage] = [:]
+    @Published var playhead = 0.0
+    @Published var isPlaying = false
+    @Published var isBuilding = false
+    @Published var busy: String?
+    @Published var error: String?
+    @Published var notice: String?
+    @Published var dirty = false
+    @Published var exportProgress: Double?
+    @Published var sourceName: String?
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+    let player = AVPlayer()
+    private(set) var projectURL: URL?
+    private var undoStack: [Project] = []
+    private var redoStack: [Project] = []
+    private var previewTask: Task<Void, Never>?
+    private var exportSession: AVAssetExportSession?
+    private var exportTask: Task<Void, Never>?
+    private var timeObserver: Any?
+    private var itemObserver: NSKeyValueObservation?
+    private var lastEdit = ""
+    private var lastEditTime = Date.distantPast
+    private let recoveryURL: URL
+
+    struct Recovery: Codable {
+        var project: Project
+        var savedURL: URL?
+    }
+
+    var selectedClip: Clip? { project.clips.first { $0.id == selectedClipID } }
+    var selectedAudio: AudioClip? { project.audio.first { $0.id == selectedAudioID } }
+    var locked: Bool { busy != nil || exportProgress != nil }
+    var previewDuration: Double {
+        sourceName == nil ? project.duration : (player.currentItem?.duration.seconds.isFinite == true ? player.currentItem!.duration.seconds : 0)
+    }
+
+    init() {
+        let support = ProcessInfo.processInfo.arguments.contains("--smoke-test")
+            ? URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/NativeSmoke")
+            : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CutRoom")
+        recoveryURL = support.appendingPathComponent("recovery.json")
+        do {
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: recoveryURL.path) {
+                let recovery = try JSONDecoder().decode(Recovery.self, from: Data(contentsOf: recoveryURL))
+                try recovery.project.validate()
+                project = recovery.project
+                projectURL = recovery.savedURL
+                dirty = true
+                notice = "Recovered unsaved project"
+            } else if !ProcessInfo.processInfo.arguments.contains("--smoke-test"), let last = UserDefaults.standard.url(forKey: "lastProject") {
+                project = try ProjectStorage.load(from: last)
+                projectURL = last
+            }
+        } catch { self.error = error.localizedDescription }
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1.0 / 30, preferredTimescale: 600), queue: .main) { [weak self] time in
+            Task { @MainActor in
+                guard let self else { return }
+                guard self.player.currentItem != nil else { return }
+                if time.seconds.isFinite { self.playhead = time.seconds }
+                self.isPlaying = self.player.rate != 0
+            }
+        }
+        if !project.clips.isEmpty { rebuild() }
+        Task { await refreshThumbnails() }
+    }
+
+    func media(_ id: UUID) -> MediaItem? { project.media.first { $0.id == id } }
+
+    func edit(_ label: String, _ operation: (inout Project) -> Void) {
+        guard !locked else { return }
+        var candidate = project
+        operation(&candidate)
+        guard candidate != project else { return }
+        do { try candidate.validate() } catch { self.error = error.localizedDescription; return }
+        if lastEdit != label || Date().timeIntervalSince(lastEditTime) > 0.5 {
+            undoStack.append(project)
+            if undoStack.count > 100 { undoStack.removeFirst() }
+        }
+        lastEdit = label
+        lastEditTime = Date()
+        redoStack.removeAll()
+        project = candidate
+        changed()
+    }
+
+    func updateClip<Value>(_ key: WritableKeyPath<Clip, Value>, _ value: Value, label: String) {
+        guard let id = selectedClipID else { return }
+        edit(label) { project in
+            guard let index = project.clips.firstIndex(where: { $0.id == id }) else { return }
+            project.clips[index][keyPath: key] = value
+        }
+    }
+
+    func updateAudio<Value>(_ key: WritableKeyPath<AudioClip, Value>, _ value: Value, label: String) {
+        guard let id = selectedAudioID else { return }
+        edit(label) { project in
+            guard let index = project.audio.firstIndex(where: { $0.id == id }) else { return }
+            project.audio[index][keyPath: key] = value
+        }
+    }
+
+    func undo() {
+        guard !locked, let previous = undoStack.popLast() else { return }
+        redoStack.append(project)
+        project = previous
+        lastEdit = ""
+        changed()
+    }
+
+    func redo() {
+        guard !locked, let next = redoStack.popLast() else { return }
+        undoStack.append(project)
+        project = next
+        lastEdit = ""
+        changed()
+    }
+
+    private func changed() {
+        dirty = true
+        canUndo = !undoStack.isEmpty
+        canRedo = !redoStack.isEmpty
+        if !project.clips.contains(where: { $0.id == selectedClipID }) { selectedClipID = nil }
+        if !project.audio.contains(where: { $0.id == selectedAudioID }) { selectedAudioID = nil }
+        do {
+            try JSONEncoder().encode(Recovery(project: project, savedURL: projectURL)).write(to: recoveryURL, options: .atomic)
+        } catch { self.error = "Recovery save failed: \(error.localizedDescription)" }
+        rebuild()
+    }
+
+    func selectClip(_ id: UUID) {
+        selectedClipID = id
+        selectedAudioID = nil
+        if sourceName != nil {
+            playhead = project.start(of: id)
+            rebuild()
+        } else { seek(project.start(of: id)) }
+    }
+
+    func selectAudio(_ id: UUID) {
+        selectedAudioID = id
+        selectedClipID = nil
+    }
+
+    func add(_ media: MediaItem) {
+        if media.kind == .video {
+            let clip = Clip(mediaID: media.id, sourceOut: media.duration)
+            edit("Add video") { $0.clips.append(clip) }
+            selectedClipID = clip.id
+            selectedAudioID = nil
+        } else {
+            var clip = AudioClip(mediaID: media.id, sourceOut: media.duration)
+            clip.start = sourceName == nil ? min(playhead, project.duration) : 0
+            edit("Add audio") { $0.audio.append(clip) }
+            selectedAudioID = clip.id
+            selectedClipID = nil
+        }
+    }
+
+    func split() {
+        guard sourceName == nil else { return }
+        var candidate = project
+        do {
+            try candidate.split(at: playhead)
+            edit("Split") { $0 = candidate }
+            selectedClipID = project.clip(at: playhead)?.id
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func deleteSelection() {
+        edit("Delete") { project in
+            project.clips.removeAll { $0.id == selectedClipID }
+            project.audio.removeAll { $0.id == selectedAudioID }
+        }
+    }
+
+    func duplicate() {
+        if let clip = selectedClip, let index = project.clips.firstIndex(where: { $0.id == clip.id }) {
+            var copy = clip
+            copy.id = UUID()
+            edit("Duplicate") { $0.clips.insert(copy, at: index + 1) }
+            selectedClipID = copy.id
+        } else if let audio = selectedAudio {
+            var copy = audio
+            copy.id = UUID()
+            copy.start += copy.duration
+            edit("Duplicate audio") { $0.audio.append(copy) }
+            selectedAudioID = copy.id
+        }
+    }
+
+    func moveSelection(_ offset: Int) {
+        guard let index = project.clips.firstIndex(where: { $0.id == selectedClipID }), project.clips.indices.contains(index + offset) else { return }
+        edit("Reorder") { $0.clips.swapAt(index, index + offset) }
+    }
+
+    func move(_ source: UUID, before destination: UUID) {
+        guard source != destination else { return }
+        edit("Reorder") { project in
+            guard let sourceIndex = project.clips.firstIndex(where: { $0.id == source }) else { return }
+            let clip = project.clips.remove(at: sourceIndex)
+            guard let destinationIndex = project.clips.firstIndex(where: { $0.id == destination }) else { return }
+            project.clips.insert(clip, at: destinationIndex)
+        }
+    }
+
+    func rebuild() {
+        previewTask?.cancel()
+        player.pause()
+        isPlaying = false
+        sourceName = nil
+        player.replaceCurrentItem(with: nil)
+        guard !project.clips.isEmpty else { isBuilding = false; playhead = 0; return }
+        isBuilding = true
+        let snapshot = project
+        let position = min(playhead, max(0, project.duration - 1.0 / 30))
+        previewTask = Task {
+            do {
+                try await Task.sleep(for: .milliseconds(150))
+                let bundle = try await CompositionBuilder.build(snapshot)
+                try Task.checkCancellation()
+                setPlayerItem(bundle.playerItem())
+                seek(position)
+                isBuilding = false
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+                isBuilding = false
+            }
+        }
+    }
+
+    private func setPlayerItem(_ item: AVPlayerItem) {
+        player.replaceCurrentItem(with: item)
+        itemObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            if item.status == .failed {
+                Task { @MainActor in self?.error = item.error?.localizedDescription ?? "Preview failed." }
+            }
+        }
+    }
+
+    func preview(_ item: MediaItem) {
+        guard !locked else { return }
+        previewTask?.cancel()
+        player.pause()
+        isBuilding = false
+        sourceName = item.name
+        setPlayerItem(AVPlayerItem(url: URL(fileURLWithPath: item.path)))
+        playhead = 0
+        isPlaying = false
+    }
+
+    func seek(_ seconds: Double) {
+        let position = max(0, min(seconds, previewDuration))
+        playhead = position
+        player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func togglePlayback() {
+        guard !isBuilding, player.currentItem != nil else { return }
+        if player.rate != 0 { player.pause(); isPlaying = false }
+        else {
+            if playhead >= previewDuration - 0.04 { seek(0) }
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    func importMedia() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .audio]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK else { return }
+        Task { await importURLs(panel.urls) }
+    }
+
+    func importURLs(_ urls: [URL]) async {
+        guard !locked else { return }
+        busy = "Importing media"
+        var imported: [MediaItem] = []
+        var failures: [String] = []
+        for url in urls {
+            do {
+                let asset = AVURLAsset(url: url)
+                let duration = try await asset.load(.duration).seconds
+                let videos = try await asset.loadTracks(withMediaType: .video)
+                let audio = try await asset.loadTracks(withMediaType: .audio)
+                guard duration.isFinite, duration > 0, !videos.isEmpty || !audio.isEmpty,
+                      try await asset.load(.isPlayable) else { throw ProjectError.invalid("Unsupported or empty media") }
+                imported.append(MediaItem(name: url.deletingPathExtension().lastPathComponent, path: url.path,
+                                          duration: duration, kind: videos.isEmpty ? .audio : .video))
+            } catch { failures.append("\(url.lastPathComponent): \(error.localizedDescription)") }
+        }
+        busy = nil
+        if !imported.isEmpty { edit("Import") { $0.media.append(contentsOf: imported) } }
+        if !failures.isEmpty { error = failures.joined(separator: "\n") }
+        await refreshThumbnails()
+    }
+
+    func refreshThumbnails() async {
+        for item in project.media where item.kind == .video && thumbnails[item.id] == nil {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: item.path)))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 480, height: 270)
+            if let result = try? await generator.image(at: CMTime(seconds: min(0.5, item.duration / 2), preferredTimescale: 600)) {
+                thumbnails[item.id] = NSImage(cgImage: result.image, size: .zero)
+            }
+        }
+    }
+
+    func createDemo() {
+        guard !locked else { return }
+        busy = "Creating original sample"
+        Task {
+            do {
+                let url = recoveryURL.deletingLastPathComponent().appendingPathComponent("Landscape-\(UUID().uuidString).mov")
+                try await DemoMedia.create(at: url)
+                busy = nil
+                await importURLs([url])
+                if let item = project.media.last, item.path == url.path {
+                    add(item)
+                    updateClip(\.title, "FIRST LIGHT", label: "Sample title")
+                    edit("Sample name") { $0.name = "First light" }
+                }
+            } catch { self.error = error.localizedDescription; busy = nil }
+        }
+    }
+
+    @discardableResult
+    func save(asNew: Bool = false, to requestedURL: URL? = nil) async -> Bool {
+        guard !locked else { return false }
+        var destination = requestedURL ?? (asNew ? nil : projectURL)
+        if destination == nil {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.cutroomProject]
+            panel.nameFieldStringValue = project.name + ".cutroom"
+            panel.canCreateDirectories = true
+            guard panel.runModal() == .OK, let url = panel.url else { return false }
+            destination = url.pathExtension == "cutroom" ? url : url.appendingPathExtension("cutroom")
+        }
+        guard let destination else { return false }
+        busy = "Saving project and media"
+        player.pause()
+        let snapshot = project
+        do {
+            let loaded = try await Task.detached {
+                try ProjectStorage.save(snapshot, to: destination)
+                return try ProjectStorage.load(from: destination)
+            }.value
+            project = loaded
+            projectURL = destination
+            if !ProcessInfo.processInfo.arguments.contains("--smoke-test") { UserDefaults.standard.set(destination, forKey: "lastProject") }
+            dirty = false
+            try? FileManager.default.removeItem(at: recoveryURL)
+            notice = "Project saved"
+            busy = nil
+            rebuild()
+            return true
+        } catch { self.error = error.localizedDescription; busy = nil; return false }
+    }
+
+    func confirmDiscard() async -> Bool {
+        guard !locked else { return false }
+        guard dirty else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Save changes to \"\(project.name)\"?"
+        alert.informativeText = "Save a portable project with its media before continuing."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return await save()
+        case .alertSecondButtonReturn:
+            try? FileManager.default.removeItem(at: recoveryURL)
+            dirty = false
+            return true
+        default: return false
+        }
+    }
+
+    func newProject() {
+        Task {
+            guard await confirmDiscard() else { return }
+            reset(Project(), url: nil)
+            UserDefaults.standard.removeObject(forKey: "lastProject")
+        }
+    }
+
+    func openProject() {
+        Task {
+            guard await confirmDiscard() else { return }
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.cutroomProject]
+            panel.canChooseDirectories = true
+            panel.treatsFilePackagesAsDirectories = false
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            do {
+                try await loadProject(from: url)
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func reset(_ value: Project, url: URL?) {
+        project = value
+        projectURL = url
+        selectedClipID = nil
+        selectedAudioID = nil
+        undoStack = []
+        redoStack = []
+        canUndo = false
+        canRedo = false
+        dirty = false
+        thumbnails = [:]
+        playhead = 0
+        notice = nil
+        rebuild()
+    }
+
+    func loadProject(from url: URL) async throws {
+        reset(try ProjectStorage.load(from: url), url: url)
+        if !ProcessInfo.processInfo.arguments.contains("--smoke-test") { UserDefaults.standard.set(url, forKey: "lastProject") }
+        await refreshThumbnails()
+    }
+
+    func exportMovie() {
+        guard !locked, !project.clips.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.nameFieldStringValue = project.name + ".mp4"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        player.pause()
+        exportProgress = 0
+        let snapshot = project
+        exportTask = Task {
+            let temporary = destination.deletingLastPathComponent().appendingPathComponent(".cutroom-export-\(UUID().uuidString).mp4")
+            defer { try? FileManager.default.removeItem(at: temporary); exportSession = nil; exportProgress = nil; exportTask = nil }
+            do {
+                let bundle = try await CompositionBuilder.build(snapshot)
+                try Task.checkCancellation()
+                let session = try bundle.exporter(to: temporary)
+                exportSession = session
+                let progressTask = Task {
+                    while !Task.isCancelled {
+                        exportProgress = Double(session.progress)
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                }
+                await session.export()
+                progressTask.cancel()
+                if session.status == .cancelled { notice = "Export cancelled"; return }
+                guard session.status == .completed else { throw session.error ?? ProjectError.invalid("Export failed.") }
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
+                } else { try FileManager.default.moveItem(at: temporary, to: destination) }
+                notice = "Exported \(destination.lastPathComponent)"
+                NSWorkspace.shared.activateFileViewerSelecting([destination])
+            } catch is CancellationError {
+                notice = "Export cancelled"
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func cancelExport() { exportTask?.cancel(); exportSession?.cancelExport() }
+}

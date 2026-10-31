@@ -1,0 +1,33 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build CutRoom App",
+      "type": "shell",
+      "command": "zsh scripts/build-app.sh",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Run CutRoom",
+      "type": "shell",
+      "command": "open dist/CutRoom.app",
+      "dependsOn": "Build CutRoom App",
+      "problemMatcher": []
+    },
+    {
+      "label": "Test CutRoom",
+      "type": "shell",
+      "command": "swift test",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Native Smoke Test",
+      "type": "shell",
+      "command": "dist/CutRoom.app/Contents/MacOS/CutRoom --smoke-test",
+      "dependsOn": "Build CutRoom App",
+      "problemMatcher": []
+    }
+  ]
+}

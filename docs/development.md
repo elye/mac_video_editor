@@ -1,0 +1,73 @@
+# Development And Extension Guide
+
+## Code Map
+
+| File | Ownership |
+| --- | --- |
+| [Project.swift](../Sources/CutRoomCore/Project.swift) | Codable project schema, media references, clips, timeline math, validation |
+| [CompositionBuilder.swift](../Sources/CutRoomCore/CompositionBuilder.swift) | AVFoundation track insertion, source timing, speed, audio mixing, render/export setup |
+| [Effects.swift](../Sources/CutRoomCore/Effects.swift) | Frame instructions, transform/framing, effect protocol, title rasterization, compositor |
+| [ProjectStorage.swift](../Sources/CutRoomCore/ProjectStorage.swift) | Portable package reads, path containment, staged media copy and replacement |
+| [DemoMedia.swift](../Sources/CutRoomCore/DemoMedia.swift) | Original animated sample/fixture generation |
+| [EditorStore.swift](../Sources/CutRoom/EditorStore.swift) | Editing transactions, undo/redo, playback, import, persistence UI, recovery, export lifecycle |
+| [EditorView.swift](../Sources/CutRoom/EditorView.swift) | Workspace, library, player, window close guard |
+| [TimelineView.swift](../Sources/CutRoom/TimelineView.swift) | Time-scaled video/audio lanes, gestures, trim, seek, reorder |
+| [InspectorView.swift](../Sources/CutRoom/InspectorView.swift) | Model-backed editing controls |
+| [CutRoomApp.swift](../Sources/CutRoom/CutRoomApp.swift) | App lifecycle, Finder document open, menu commands |
+| [NativeSmoke.swift](../Sources/CutRoom/NativeSmoke.swift) | Explicitly invoked native-runtime smoke harness |
+
+## Add A Video Effect
+
+1. Define a typed, persisted setting in `Clip`, or add a new `Look` case if it is simply a preset. Validate numerical ranges in `Project.validate()`.
+2. Implement `VideoEffect.apply(to:clip:)` in the core target. Effects take/return `CIImage`; keep them deterministic and do not touch SwiftUI/AppKit view state or fetch network data during frame rendering.
+3. Register the effect in `FrameCompositor.effects`. `ColorEffect` is the built-in example. This is a source-level extension point, not runtime plugin loading.
+4. Add a model-backed inspector control using `EditorStore.updateClip`. This automatically participates in history, recovery, and preview rebuilding.
+5. Add a real rendered-frame assertion in the existing media tests. Check preview and export, not just the input value.
+
+For example, a new vignette setting would become a validated clip property and a `VideoEffect` using Core Image's `CIVignette`. Both player preview and export will then use it without additional rendering paths.
+
+## Add Timeline Behavior
+
+- Put source-time calculations in the core model, independent of SwiftUI gestures.
+- `Clip.duration = (sourceOut - sourceIn) / speed`. `Project.start(of:)` returns the prefix sum of preceding clip durations. A split maps `(timelineTime - clipStart) * speed + sourceIn` into source time.
+- Mutate through `EditorStore.edit`. It validates a candidate before replacing state, records bounded history, writes recovery state, and cancels/debounces preview rebuilding.
+- Extend `CompositionBuilder` for actual track/timing changes. Cross-dissolves need alternating tracks, overlapping time ranges, and two-source render instructions; a decorative opacity animation on the timeline is not a transition implementation.
+- Audio layers have an independent start and source range. They are truncated at project duration; later audio does not extend the film.
+
+## Project Format
+
+```text
+My Film.cutroom/
+  project.json
+  Media/
+    <media-uuid>.mov
+    <media-uuid>.wav
+```
+
+In memory, media paths are absolute; the serialized portable package uses relative paths. `ProjectStorage.load` rejects absolute paths, path traversal, escaping symlinks, missing media, malformed values, and unsupported versions. Save builds a sibling staging directory and only replaces the old package after all media and metadata have been written.
+
+All imported library media is copied, not just used clips. Repeated saves currently copy the whole package. Source relinking and deduplication are roadmap items. Recovery JSON is separate and stores working absolute paths; it is not a portable backup of unsaved source media.
+
+When adding required persisted properties, do not silently make old version-1 documents undecodable. Add explicit backward-compatible decoding defaults, or bump the format version and implement a tested migration. Keep a fixture from each supported version. Do not overwrite an unknown-version project.
+
+## Concurrency And Rendering
+
+- `EditorStore` and composition assembly are main-actor isolated. Asset metadata is loaded asynchronously; package copying runs in a detached task with a value snapshot.
+- The compositor renders on its own serial queue. Instructions contain immutable snapshots. Cancellation generations prevent already-queued obsolete requests from rendering. Core Image owns the frame math and AVFoundation owns decoding, encoding, and audio processing.
+- Long-lived app state never becomes mutable shared render state. Cache expensive effect resources within the render subsystem if future effects need them.
+- Titles are rasterized while building instructions and composited into actual output frames. A title in a SwiftUI overlay alone would not export.
+- Preview rebuilds cancel outdated work. Export uses a fixed project snapshot, disables edits while running, and writes a temporary sibling output before replacing an existing movie.
+- The package uses Swift 5 language mode under a Swift 6 toolchain. Any future strict-concurrency migration should preserve framework callback isolation and be tested against real rendering, not quiet diagnostics with unchecked global state.
+
+## Checks
+
+```sh
+swift test --filter ProjectTests
+swift test --filter MediaTests
+zsh scripts/build-app.sh
+dist/CutRoom.app/Contents/MacOS/CutRoom --smoke-test
+```
+
+Extend the existing test files rather than adding a new harness per feature. The native smoke exercises controller actions and the actual player, but does not simulate mouse gestures or validate native file-dialog interaction. It generates isolated artifacts under `.build/NativeSmoke` and exits with a failure code if a check fails.
+
+For manual acceptance, import representative phone/camera clips and music, trim from both ends, split at a non-keyframe, undo deletion while the inspector is open, mix audio, save/reopen, export, cancel a longer export, and compare the exported movie against preview. Also test malformed files, moved unsaved sources, low disk space, and application close with unsaved edits.
