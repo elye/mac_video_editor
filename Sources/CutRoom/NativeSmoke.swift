@@ -146,8 +146,9 @@ enum NativeSmoke {
             try capture(window, to: directory.appendingPathComponent("music-compact.png"))
             try await timelineMouseChecks(editor, window: window)
             try await overlayChecks(editor, window: window)
+            try await lyricChecks(editor, window: window)
             if let error = editor.error { throw ProjectError.invalid(error) }
-            print("NATIVE SMOKE PASS: video/music automation and mouse editing, transitions, overlay add/layout/layer order/split/history/persistence/playback, overlay point and move gestures, clip settings, desktop/compact layouts")
+            print("NATIVE SMOKE PASS: timeline mouse editing, transitions/overlays, music-only lyrics/edit/history/save/reopen/playback, fail-closed offline recognition, desktop/compact layouts. Automatic transcription accuracy requires separate permission-enabled testing.")
             print("Evidence: \(directory.path)")
             fflush(stdout)
             exit(0)
@@ -280,6 +281,66 @@ enum NativeSmoke {
         window.setContentSize(NSSize(width: 1000, height: 700))
         try await Task.sleep(for: .milliseconds(250))
         try capture(window, to: directory.appendingPathComponent("overlay-compact.png"))
+    }
+
+    private static func lyricChecks(_ editor: EditorStore, window: NSWindow) async throws {
+        editor.edit("Music-only lyric fixture") { project in
+            project.clips = []
+            project.overlays = []
+            project.audio[0].start = 0
+        }
+        let music = editor.project.audio[0]
+        editor.selectAudio(music.id)
+        let cues = try LyricText.parseLRC("[00:00.40]A new morning\n[00:02.00]An original test song\n[00:04.50]", duration: music.duration)
+        editor.setLyrics(cues, for: music.id)
+        try require(editor.project.duration == music.duration, "Music-only duration")
+        var changed = cues[0]
+        changed.text = "A quiet morning"
+        editor.updateLyricCue(changed, for: music.id)
+        try require(editor.project.lyrics[0].cues[0].text == changed.text, "Lyric text editing")
+        editor.undo()
+        try require(editor.project.lyrics[0].cues[0].text == cues[0].text, "Undo lyric text")
+        editor.redo()
+        try await ready(editor)
+        guard let source = editor.project.lyricSources.first(where: { $0.clipID == music.id }) else { throw ProjectError.invalid("Lyric source missing") }
+        if !OfflineLyricTranscriber.supports("zz-ZZ") {
+            do {
+                _ = try await OfflineLyricTranscriber().transcribe(url: URL(fileURLWithPath: editor.media(music.mediaID)!.path), source: source, language: "zz-ZZ") { _ in }
+                throw ProjectError.invalid("Unsupported offline model should have been rejected")
+            } catch let error as ProjectError {
+                try require(error.localizedDescription.contains("No installed on-device"), "No server fallback for unsupported language")
+            }
+        }
+        let package = directory.appendingPathComponent("Lyric film.cutroom")
+        guard await editor.save(to: package) else { throw ProjectError.invalid(editor.error ?? "Lyric save failed") }
+        try await editor.loadProject(from: package)
+        try require(editor.project.lyrics.first?.cues.first?.text == changed.text, "Lyrics survive portable save/reopen")
+        editor.selectAudio(music.id)
+        try await ready(editor)
+        guard let item = editor.player.currentItem else { throw ProjectError.invalid("Music-only player missing") }
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        item.add(output)
+        editor.seek(0.8)
+        editor.togglePlayback()
+        try await Task.sleep(for: .milliseconds(350))
+        try require(editor.player.rate > 0, "Music-only playback advances")
+        guard let buffer = output.copyPixelBuffer(forItemTime: editor.player.currentTime(), itemTimeForDisplay: nil) else { throw ProjectError.invalid("Music-only playback produced no frame") }
+        let image = CIImage(cvPixelBuffer: buffer)
+        guard let frame = CIContext().createCGImage(image, from: image.extent) else { throw ProjectError.invalid("Cannot inspect lyric preview") }
+        try require(Set(frame.dataProvider!.data! as Data).count > 25, "Music-only preview has visible lyric pixels")
+        try NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("lyrics-preview.png"))
+        editor.togglePlayback()
+        editor.openLyrics(for: music.id)
+        window.setContentSize(NSSize(width: 1440, height: 900))
+        try await Task.sleep(for: .milliseconds(250))
+        try require(!window.sheets.isEmpty, "Lyrics editor sheet opens")
+        if let sheet = window.sheets.first { try capture(sheet, to: directory.appendingPathComponent("lyrics-editor.png")) }
+        editor.lyricEditorID = nil
+        try await Task.sleep(for: .milliseconds(250))
+        try capture(window, to: directory.appendingPathComponent("lyrics-desktop.png"))
+        window.setContentSize(NSSize(width: 1000, height: 700))
+        try await Task.sleep(for: .milliseconds(250))
+        try capture(window, to: directory.appendingPathComponent("lyrics-compact.png"))
     }
 
     private static func mouse(_ window: NSWindow, type: NSEvent.EventType, at location: CGPoint, clicks: Int = 1) async throws {

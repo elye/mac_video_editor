@@ -29,9 +29,11 @@ public struct RenderBundle {
 
 @MainActor
 public enum CompositionBuilder {
+    private static var canvasURL: URL?
+
     public static func build(_ project: Project, renderScale: Double = 1) async throws -> RenderBundle {
         try project.validate()
-        guard !project.clips.isEmpty else { throw ProjectError.invalid("Add a video clip before previewing or exporting.") }
+        guard project.duration >= 1.0 / 30 else { throw ProjectError.invalid("Add video or music before previewing or exporting.") }
         let composition = AVMutableComposition()
           guard let firstTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let secondTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -43,6 +45,27 @@ public enum CompositionBuilder {
         var sources: [FrameSource] = []
         var instructions: [FrameInstruction] = []
         var audioParameters: [AVMutableAudioMixInputParameters] = []
+        if schedule.isEmpty {
+            let url: URL
+            if let cached = canvasURL, FileManager.default.fileExists(atPath: cached.path) { url = cached }
+            else {
+                url = FileManager.default.temporaryDirectory.appendingPathComponent("CutRoom-canvas-\(UUID().uuidString).mov")
+                try await DemoMedia.create(at: url, seconds: 10, width: 32, height: 32, solidBlack: true)
+                canvasURL = url
+            }
+            let asset = AVURLAsset(url: url)
+            guard let source = try await asset.loadTracks(withMediaType: .video).first else { throw ProjectError.invalid("Cannot create music canvas.") }
+            var cursor = CMTime.zero
+            while cursor < time(project.duration) {
+                try Task.checkCancellation()
+                let length = min(time(10), CMTimeSubtract(time(project.duration), cursor))
+                try firstTrack.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: source, at: cursor)
+                cursor = CMTimeAdd(cursor, length)
+            }
+            let range = CMTimeRange(start: .zero, duration: time(project.duration))
+            let canvas = FrameSource(trackID: firstTrack.trackID, transform: .identity, clip: Clip(mediaID: UUID(), sourceOut: project.duration), timeRange: range, titleImage: nil)
+            instructions.append(FrameInstruction(timeRange: range, sources: [canvas]))
+        }
         for (index, timing) in schedule.enumerated() {
             try Task.checkCancellation()
             let clip = timing.clip
@@ -136,6 +159,10 @@ public enum CompositionBuilder {
             }
         }
         let video = AVMutableVideoComposition()
+        let lyrics = project.timedLyrics
+        for instruction in instructions {
+            instruction.lyrics = lyrics.filter { $0.start < CMTimeRangeGetEnd(instruction.timeRange).seconds && $0.end > instruction.timeRange.start.seconds }
+        }
         video.customVideoCompositorClass = FrameCompositor.self
         video.renderSize = size
         video.frameDuration = CMTime(value: 1, timescale: 30)

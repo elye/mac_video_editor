@@ -132,6 +132,7 @@ struct TimelineClipMenu: View {
 
     var body: some View {
         Button("Clip Settings...", systemImage: "slider.horizontal.3") { select(); settings() }
+        Button("Lyrics...", systemImage: "text.quote") { select(); editor.openLyrics(for: id) }
         Button("Split at Playhead", systemImage: "scissors") { select(); editor.split() }
         Menu("Volume", systemImage: "speaker.wave.2") {
             ForEach([0.0, 0.5, 1, 1.5, 2], id: \.self) { level in

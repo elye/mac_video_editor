@@ -349,6 +349,70 @@ final class MediaTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testMusicOnlyLyricVideoExport() async throws {
+        let directory = try temporaryDirectory()
+        let source = directory.appendingPathComponent("music.wav")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+        let samples = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48000)!
+        samples.frameLength = 48000
+        for index in 0..<48000 { samples.floatChannelData![0][index] = Float(sin(Double(index) * 220 * 2 * .pi / 16000) * 0.1) }
+        do { let file = try AVAudioFile(forWriting: source, settings: format.settings); try file.write(from: samples) }
+        var project = Project()
+        let media = MediaItem(name: "Local music", path: source.path, duration: 3, kind: .audio)
+        project.media = [media]
+        var music = AudioClip(mediaID: media.id, sourceOut: 3)
+        music.start = 0.3
+        project.audio = [music]
+        var track = LyricTrack(clipID: music.id, cues: [LyricCue(start: 0.5, end: 1.5, text: "A new morning, a new song")])
+        track.position = .center
+        project.lyrics = [track]
+        let bundle = try await CompositionBuilder.build(project, renderScale: 1.0 / 3)
+        let preview = AVAssetImageGenerator(asset: bundle.composition)
+        preview.videoComposition = bundle.videoComposition
+        preview.requestedTimeToleranceBefore = .zero
+        preview.requestedTimeToleranceAfter = .zero
+        let before = rgba(try await preview.image(at: CMTime(seconds: 0.4, preferredTimescale: 600)).image)
+        let during = rgba(try await preview.image(at: CMTime(seconds: 1, preferredTimescale: 600)).image)
+        let after = rgba(try await preview.image(at: CMTime(seconds: 2, preferredTimescale: 600)).image)
+        XCTAssertLessThan(stride(from: 0, to: before.count, by: 4).map { before[$0] }.max() ?? 255, 10)
+        XCTAssertGreaterThan(stride(from: 0, to: during.count, by: 4).filter { during[$0] > 180 }.count, 50)
+        XCTAssertLessThan(after.enumerated().filter { $0.offset % 4 != 3 }.map(\.element).max() ?? 255, 10, "Canvas should return to black after the lyric ends")
+        let url = directory.appendingPathComponent("lyrics.mp4")
+        let session = try bundle.exporter(to: url)
+        await session.export()
+        XCTAssertEqual(session.status, .completed, session.error?.localizedDescription ?? "Lyric export failed")
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertFalse(tracks.isEmpty)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 3.3, accuracy: 0.05)
+        let exported = AVAssetImageGenerator(asset: asset)
+        exported.requestedTimeToleranceBefore = .zero
+        exported.requestedTimeToleranceAfter = .zero
+        let actual = rgba(try await exported.image(at: CMTime(seconds: 1, preferredTimescale: 600)).image)
+        let error = zip(actual, during).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(actual.count)
+        XCTAssertLessThan(error, 5)
+        let videoURL = directory.appendingPathComponent("lyric-background.mov")
+        try await DemoMedia.create(at: videoURL, seconds: 3, width: 320, height: 180)
+        let videoMedia = MediaItem(name: "Background", path: videoURL.path, duration: 3, kind: .video)
+        project.media.append(videoMedia)
+        project.clips = [Clip(mediaID: videoMedia.id, sourceOut: 3)]
+        project.format = .portrait
+        let withLyrics = try await CompositionBuilder.build(project, renderScale: 1.0 / 3)
+        let videoPreview = AVAssetImageGenerator(asset: withLyrics.composition)
+        videoPreview.videoComposition = withLyrics.videoComposition
+        videoPreview.requestedTimeToleranceBefore = .zero
+        videoPreview.requestedTimeToleranceAfter = .zero
+        let visible = rgba(try await videoPreview.image(at: CMTime(seconds: 1, preferredTimescale: 600)).image)
+        project.lyrics[0].enabled = false
+        let withoutLyrics = try await CompositionBuilder.build(project, renderScale: 1.0 / 3)
+        videoPreview.videoComposition = withoutLyrics.videoComposition
+        let hidden = rgba(try await videoPreview.image(at: CMTime(seconds: 1, preferredTimescale: 600)).image)
+        let textDifference = zip(visible, hidden).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(visible.count)
+        XCTAssertGreaterThan(textDifference, 1, "Lyrics must also render on portrait video")
+    }
+
     func testTransitionDirectionsAndEndpoints() {
         let context = CIContext()
         let bounds = CGRect(x: 0, y: 0, width: 160, height: 90)

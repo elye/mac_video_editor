@@ -7,12 +7,27 @@ struct TimelineView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            toolbar
+            Divider()
+            GeometryReader { geometry in
+                ScrollView([.horizontal, .vertical]) {
+                    let width = max(geometry.size.width - 90, editor.project.duration * pixelsPerSecond + 120)
+                    HStack(alignment: .top, spacing: 0) {
+                        laneLabels
+                        timelineLanes(width: width)
+                    }
+                }
+            }
+        }.disabled(editor.locked)
+    }
+
+    private var toolbar: some View {
             HStack(spacing: 12) {
                 Text("TIMELINE").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 ToolButton(title: "Undo", symbol: "arrow.uturn.backward", action: editor.undo).disabled(!editor.canUndo)
                 ToolButton(title: "Redo", symbol: "arrow.uturn.forward", action: editor.redo).disabled(!editor.canRedo)
                 Divider().frame(height: 18)
-                ToolButton(title: "Split at playhead", symbol: "scissors", action: editor.split).disabled(editor.sourceName != nil || editor.project.clips.isEmpty)
+                ToolButton(title: "Split at playhead", symbol: "scissors", action: editor.split).disabled(editor.sourceName != nil || editor.project.duration <= 0)
                 ToolButton(title: "Duplicate selection", symbol: "plus.square.on.square", action: editor.duplicate).disabled(editor.selectedClip == nil && editor.selectedAudio == nil && editor.selectedOverlay == nil)
                 ToolButton(title: "Transition after selected clip", symbol: "rectangle.on.rectangle") {
                     if let id = editor.selectedClipID { editor.selectBoundary(after: id) }
@@ -26,24 +41,52 @@ struct TimelineView: View {
                 Image(systemName: "plus.magnifyingglass").foregroundStyle(.secondary)
                 Text(timecode(editor.project.duration)).font(.system(size: 11, design: .monospaced)).frame(width: 70)
             }.padding(.horizontal, 16).frame(height: 44)
-            Divider()
-            GeometryReader { geometry in
-                ScrollView([.horizontal, .vertical]) {
-                    let width = max(geometry.size.width - 90, editor.project.duration * pixelsPerSecond + 120)
-                    HStack(alignment: .top, spacing: 0) {
+    }
+
+    private var laneLabels: some View {
                         VStack(alignment: .leading, spacing: 0) {
                             Color.clear.frame(height: 30)
-                            Label("Video", systemImage: "film").frame(height: 110)
+                            Label(editor.project.clips.isEmpty ? "Canvas" : "Video", systemImage: "film").frame(height: 110)
                             ForEach(Array(editor.project.overlays.reversed())) { overlay in
                                 Label("Layer \((editor.project.overlays.firstIndex(where: { $0.id == overlay.id }) ?? 0) + 1)", systemImage: "rectangle.on.rectangle").frame(height: 80)
                             }
                             ForEach(editor.project.audio) { _ in Label("Audio", systemImage: "waveform").frame(height: 80) }
                             if editor.project.audio.isEmpty { Label("Audio", systemImage: "waveform").frame(height: 40) }
+                            ForEach(editor.project.lyrics) { _ in Label("Lyrics", systemImage: "text.quote").frame(height: 32) }
                         }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.leading, 14).frame(width: 84, alignment: .leading)
-                        ZStack(alignment: .topLeading) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                ruler(width: width)
+    }
+
+    private func timelineLanes(width: Double) -> some View {
+        let laneHeight = 140 + (editor.project.overlays.count + max(1, editor.project.audio.count)) * 80 + editor.project.lyrics.count * 32
+        return ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 0) {
+                ruler(width: width)
+                mainVideoLane(width: width)
+                ForEach(Array(editor.project.overlays.reversed())) { overlay in overlayStrip(overlay, width: width) }
+                ForEach(editor.project.audio) { clip in audioStrip(clip, width: width) }
+                if editor.project.audio.isEmpty { Color.white.opacity(0.015).frame(height: 40) }
+                ForEach(editor.project.lyrics) { track in lyricStrip(track, width: width) }
+                Color.clear.frame(height: 28)
+            }
+            if editor.sourceName == nil && editor.project.duration > 0 {
+                Rectangle().fill(Color.white.opacity(0.85)).frame(width: 1, height: CGFloat(laneHeight))
+                    .overlay(alignment: .top) { Image(systemName: "arrowtriangle.down.fill").font(.system(size: 10)).offset(y: -2) }
+                    .offset(x: min(editor.playhead, editor.project.duration) * pixelsPerSecond)
+                    .allowsHitTesting(false)
+            }
+        }.frame(width: width).coordinateSpace(name: "timeline")
+            .dropDestination(for: String.self) { values, _ in
+                guard let value = values.first else { return false }
+                return acceptDrop(value, before: nil)
+            }
+    }
+
+    private func mainVideoLane(width: Double) -> some View {
                                 ZStack(alignment: .leading) {
+                                    if editor.project.clips.isEmpty && editor.project.duration > 0 {
+                                        Rectangle().fill(.black).frame(width: editor.project.duration * pixelsPerSecond, height: 102)
+                                            .overlay(alignment: .leading) { Label("Music canvas", systemImage: "music.note").font(.caption).foregroundStyle(.secondary).padding(10) }
+                                    }
                                     ForEach(editor.project.clips) { clip in
                                         ClipStrip(editor: editor, clip: clip, pixelsPerSecond: pixelsPerSecond)
                                             .frame(width: max(1, clip.duration * pixelsPerSecond), height: 102)
@@ -56,38 +99,31 @@ struct TimelineView: View {
                                     ForEach(Array(editor.project.clips.dropLast())) { clip in boundaryControl(after: clip) }
                                 }.frame(width: width, height: 110, alignment: .leading)
                                     .background(Color.white.opacity(0.025))
-                                ForEach(Array(editor.project.overlays.reversed())) { overlay in
+    }
+
+    private func overlayStrip(_ overlay: OverlayClip, width: Double) -> some View {
                                     HStack(spacing: 0) {
                                         Color.clear.frame(width: min(overlay.start * pixelsPerSecond, width - 24))
                                         OverlayTimelineStrip(editor: editor, overlay: overlay, pixelsPerSecond: pixelsPerSecond)
                                             .frame(width: max(24, min(overlay.duration, max(0, editor.project.duration - overlay.start)) * pixelsPerSecond), height: 72)
                                         Spacer(minLength: 0)
                                     }.frame(width: width, height: 80, alignment: .leading).clipped()
-                                }
-                                ForEach(editor.project.audio) { clip in audioStrip(clip, width: width) }
-                                if editor.project.audio.isEmpty { Color.white.opacity(0.015).frame(height: 40) }
-                                Color.clear.frame(height: 28)
-                            }
-                            if editor.sourceName == nil && !editor.project.clips.isEmpty {
-                                Rectangle().fill(Color.white.opacity(0.85)).frame(width: 1, height: CGFloat(140 + (editor.project.overlays.count + max(1, editor.project.audio.count)) * 80))
-                                    .overlay(alignment: .top) { Image(systemName: "arrowtriangle.down.fill").font(.system(size: 10)).offset(y: -2) }
-                                    .offset(x: min(editor.playhead, editor.project.duration) * pixelsPerSecond)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .frame(width: width)
-                        .coordinateSpace(name: "timeline")
-                        .dropDestination(for: String.self) { values, _ in
-                            guard let value = values.first else { return false }
-                            return acceptDrop(value, before: nil)
-                        }
-                    }
-                }
-            }
-        }.disabled(editor.locked)
     }
 
     private var hasSelection: Bool { editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedOverlay != nil || editor.selectedTransition != nil }
+
+    private func lyricStrip(_ track: LyricTrack, width: Double) -> some View {
+        let lyrics = editor.project.timedLyrics.filter { $0.trackID == track.id }
+        return ZStack(alignment: .leading) {
+            ForEach(lyrics, id: \.cue.id) { lyric in
+                Button { editor.seek(lyric.start); editor.openLyrics(for: track.clipID) } label: {
+                    Text(lyric.cue.text).font(.system(size: 10)).lineLimit(1).padding(.horizontal, 4)
+                        .frame(width: max(2, (lyric.end - lyric.start) * pixelsPerSecond), height: 24)
+                        .background(Color.yellow.opacity(0.18), in: RoundedRectangle(cornerRadius: 3)).clipped()
+                }.buttonStyle(.plain).help(lyric.cue.text).offset(x: lyric.start * pixelsPerSecond)
+            }
+        }.frame(width: width, height: 32, alignment: .leading)
+    }
 
     private func boundaryControl(after clip: Clip) -> some View {
         let transition = editor.project.transitions.first { $0.from == clip.id }
@@ -261,6 +297,7 @@ private struct OverlayTimelineStrip: View {
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedOverlayID == overlay.id ? Color.yellow : Color.cyan.opacity(0.65)))
             .contextMenu {
                 Button { selected { showSettings = true } } label: { Label("Overlay Settings", systemImage: "slider.horizontal.3") }
+                Button { selected { editor.openLyrics(for: overlay.id) } } label: { Label("Lyrics...", systemImage: "text.quote") }
                 Menu("Layout") {
                     ForEach(OverlayPreset.allCases, id: \.self) { preset in Button(preset.rawValue) { selected { editor.setOverlayPreset(preset) } } }
                 }

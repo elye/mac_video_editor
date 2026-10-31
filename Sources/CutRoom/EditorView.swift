@@ -56,6 +56,9 @@ struct EditorView: View {
         .tint(studioAccent)
         .preferredColorScheme(.dark)
         .background(WindowGuard(editor: editor))
+        .sheet(isPresented: Binding(get: { editor.lyricEditorID != nil }, set: { if !$0 && !editor.locked { editor.lyricEditorID = nil } })) {
+            if let id = editor.lyricEditorID { LyricsEditorView(editor: editor, clipID: id) }
+        }
         .overlay {
             if let progress = editor.exportProgress {
                 busyPanel("Exporting movie") {
@@ -93,8 +96,8 @@ struct EditorView: View {
             Button(action: editor.exportMovie) { Label("Export", systemImage: "square.and.arrow.up") }
                 .buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 6)
                 .background(studioAccent, in: RoundedRectangle(cornerRadius: 5)).foregroundStyle(.black)
-                .opacity(editor.project.clips.isEmpty ? 0.4 : 1)
-                .disabled(editor.project.clips.isEmpty)
+                .opacity(editor.project.duration <= 0 ? 0.4 : 1)
+                .disabled(editor.project.duration <= 0)
         }
         .padding(.horizontal, 18).frame(height: 52)
         .disabled(editor.locked)
@@ -165,7 +168,7 @@ struct EditorView: View {
                     .foregroundStyle(studioAccent)
                 if media.kind == .video {
                     ToolButton(title: "Add \(media.name) as video overlay", symbol: "rectangle.on.rectangle") { editor.addOverlay(media) }
-                        .disabled(editor.project.clips.isEmpty || editor.project.overlays.count >= 8)
+                        .disabled(editor.project.duration <= 0 || editor.project.overlays.count >= 8)
                 }
             }
         }
@@ -173,9 +176,10 @@ struct EditorView: View {
         .contextMenu {
             Button("Preview") { editor.preview(media) }
             Button("Add to Timeline") { editor.add(media) }
+            Button { editor.add(media); if let id = editor.selectedAudioID ?? editor.selectedClipID { editor.openLyrics(for: id) } } label: { Label("Add with Lyrics...", systemImage: "text.quote") }
             if media.kind == .video {
                 Button { editor.addOverlay(media) } label: { Label("Add as Video Overlay", systemImage: "rectangle.on.rectangle") }
-                    .disabled(editor.project.clips.isEmpty || editor.project.overlays.count >= 8)
+                    .disabled(editor.project.duration <= 0 || editor.project.overlays.count >= 8)
             }
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: media.path)]) }
         }
@@ -196,10 +200,10 @@ struct EditorView: View {
             ZStack {
                 Color.black
                 PlayerSurface(player: editor.player)
-                if editor.project.clips.isEmpty && editor.sourceName == nil {
+                if editor.project.duration <= 0 && editor.sourceName == nil {
                     VStack(spacing: 12) {
                         Image(systemName: "play.rectangle").font(.system(size: 42, weight: .ultraLight))
-                        Text("No clips in timeline").font(.system(size: 13))
+                        Text("No video or music in timeline").font(.system(size: 13))
                     }.foregroundStyle(.white.opacity(0.35))
                 }
                 if editor.isBuilding { ProgressView().controlSize(.small).padding(14).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 6)) }

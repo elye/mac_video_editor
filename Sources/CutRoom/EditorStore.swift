@@ -14,6 +14,8 @@ final class EditorStore: ObservableObject {
     @Published var selectedClipID: UUID?
     @Published var selectedAudioID: UUID?
     @Published var selectedOverlayID: UUID?
+    @Published var lyricEditorID: UUID?
+    @Published var lyricProgress: Double?
     @Published var selectedBoundaryFrom: UUID?
     @Published var thumbnails: [UUID: NSImage] = [:]
     @Published var playhead = 0.0
@@ -34,6 +36,8 @@ final class EditorStore: ObservableObject {
     private var previewTask: Task<Void, Never>?
     private var exportSession: AVAssetExportSession?
     private var exportTask: Task<Void, Never>?
+    private var lyricTask: Task<Void, Never>?
+    private let lyricTranscriber = OfflineLyricTranscriber()
     private var timeObserver: Any?
     private var itemObserver: NSKeyValueObservation?
     private var lastEdit = ""
@@ -130,17 +134,96 @@ final class EditorStore: ObservableObject {
                 self.isPlaying = self.player.rate != 0
             }
         }
-        if !project.clips.isEmpty { rebuild() }
+        if project.duration > 0 { rebuild() }
         Task { await refreshThumbnails() }
     }
 
     func media(_ id: UUID) -> MediaItem? { project.media.first { $0.id == id } }
+
+    func openLyrics(for clipID: UUID) {
+        guard !locked, project.lyricSources.contains(where: { $0.clipID == clipID }) else { return }
+        lyricEditorID = clipID
+        if sourceName != nil { rebuild() }
+    }
+
+    func setLyrics(_ cues: [LyricCue], for clipID: UUID) {
+        lastEdit = ""
+        edit("Replace lyrics") { project in
+            if let index = project.lyrics.firstIndex(where: { $0.clipID == clipID }) { project.lyrics[index].cues = cues }
+            else {
+                var track = LyricTrack(clipID: clipID, cues: cues)
+                track.position = project.clips.isEmpty ? .center : .bottom
+                project.lyrics.append(track)
+            }
+        }
+    }
+
+    func updateLyricTrack<Value>(_ clipID: UUID, _ key: WritableKeyPath<LyricTrack, Value>, _ value: Value) {
+        edit("Lyric display") { project in
+            guard let index = project.lyrics.firstIndex(where: { $0.clipID == clipID }) else { return }
+            project.lyrics[index][keyPath: key] = value
+        }
+    }
+
+    func updateLyricCue(_ cue: LyricCue, for clipID: UUID) {
+        lastEdit = ""
+        edit("Edit lyric line") { project in
+            guard let track = project.lyrics.firstIndex(where: { $0.clipID == clipID }), let line = project.lyrics[track].cues.firstIndex(where: { $0.id == cue.id }) else { return }
+            project.lyrics[track].cues[line] = cue
+        }
+    }
+
+    func addLyric(at position: Double, for clipID: UUID) {
+        guard let source = project.lyricSources.first(where: { $0.clipID == clipID }) else { return }
+        let start = min(source.sourceOut - 0.05, max(source.sourceIn, source.sourceIn + (position - source.start) * source.speed))
+        var cues = project.lyrics.first(where: { $0.clipID == clipID })?.cues ?? []
+        guard !cues.contains(where: { start >= $0.start && start < $0.end }) else { error = "There is already a lyric at this position. Edit that line or move the playhead into a gap."; return }
+        let end = min(source.sourceOut, start + 3 * source.speed, cues.filter { $0.start > start }.map(\.start).min() ?? source.sourceOut)
+        guard end > start else { return }
+        cues.append(LyricCue(start: start, end: end, text: "New lyric"))
+        setLyrics(cues, for: clipID)
+    }
+
+    func generateLyrics(for clipID: UUID, language: String) {
+        guard !locked, let source = project.lyricSources.first(where: { $0.clipID == clipID }), let item = media(source.mediaID) else { return }
+        player.pause()
+        isPlaying = false
+        busy = "Generating lyrics on this Mac"
+        lyricProgress = 0
+        lyricTask = Task {
+            defer { busy = nil; lyricProgress = nil; lyricTask = nil }
+            do {
+                let cues = try await lyricTranscriber.transcribe(url: URL(fileURLWithPath: item.path), source: source, language: language) { lyricProgress = $0 }
+                try Task.checkCancellation()
+                busy = nil
+                setLyrics(cues, for: clipID)
+                notice = "Generated \(cues.count) lyric lines locally. Review words and timing before exporting."
+            } catch is CancellationError { notice = "Lyric generation cancelled; existing lyrics kept." }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func cancelLyrics() { lyricTask?.cancel(); lyricTranscriber.cancel() }
+
+    func importLyrics(for clipID: UUID) {
+        guard !locked, let source = project.lyricSources.first(where: { $0.clipID == clipID }), let media = media(source.mediaID) else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "lrc") ?? .plainText, .plainText]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= 1_000_000 else { throw ProjectError.invalid("Use a lyric file smaller than 1 MB.") }
+            setLyrics(try LyricText.parseLRC(String(contentsOf: url, encoding: .utf8), duration: media.duration), for: clipID)
+        } catch { self.error = error.localizedDescription }
+    }
 
     func edit(_ label: String, _ operation: (inout Project) -> Void) {
         guard !locked else { return }
         var candidate = project
         operation(&candidate)
         candidate.removeOrphanedTransitions()
+        candidate.removeOrphanedLyrics()
         guard candidate != project else { return }
         do { try candidate.validate() } catch { self.error = error.localizedDescription; return }
         if lastEdit != label || Date().timeIntervalSince(lastEditTime) > 0.5 {
@@ -187,7 +270,7 @@ final class EditorStore: ObservableObject {
     }
 
     func addOverlay(_ media: MediaItem) {
-        guard media.kind == .video, !project.clips.isEmpty else { error = "Add a main timeline video first."; return }
+        guard media.kind == .video, project.duration > 0 else { error = "Add video or music to the timeline first."; return }
         var overlay = OverlayClip(mediaID: media.id, sourceOut: media.duration)
         overlay.start = sourceName == nil ? min(playhead, max(0, project.duration - 1.0 / 30)) : 0
         lastEdit = ""
@@ -353,6 +436,7 @@ final class EditorStore: ObservableObject {
                 candidate.overlays[index].clip.sourceOut = right.clip.sourceIn
                 candidate.overlays[index].clip.fadeOut = 0
                 candidate.overlays.insert(right, at: index + 1)
+                candidate.copyLyrics(from: overlay.id, to: right.id)
             }
             else if let selectedAudioID { try candidate.splitAudio(selectedAudioID, at: playhead) }
             else { try candidate.split(at: playhead) }
@@ -376,18 +460,18 @@ final class EditorStore: ObservableObject {
             var copy = overlay
             copy.clip.id = UUID()
             lastEdit = ""
-            edit("Duplicate overlay") { $0.overlays.append(copy) }
+            edit("Duplicate overlay") { $0.overlays.append(copy); $0.copyLyrics(from: overlay.id, to: copy.id) }
             if project.overlays.contains(where: { $0.id == copy.id }) { selectOverlay(copy.id) }
         } else if let clip = selectedClip, let index = project.clips.firstIndex(where: { $0.id == clip.id }) {
             var copy = clip
             copy.id = UUID()
-            edit("Duplicate") { $0.clips.insert(copy, at: index + 1) }
+            edit("Duplicate") { $0.clips.insert(copy, at: index + 1); $0.copyLyrics(from: clip.id, to: copy.id) }
             selectedClipID = copy.id
         } else if let audio = selectedAudio {
             var copy = audio
             copy.id = UUID()
             copy.start += copy.duration
-            edit("Duplicate audio") { $0.audio.append(copy) }
+            edit("Duplicate audio") { $0.audio.append(copy); $0.copyLyrics(from: audio.id, to: copy.id) }
             selectedAudioID = copy.id
         }
     }
@@ -413,7 +497,7 @@ final class EditorStore: ObservableObject {
         isPlaying = false
         sourceName = nil
         player.replaceCurrentItem(with: nil)
-        guard !project.clips.isEmpty else { isBuilding = false; playhead = 0; return }
+        guard project.duration > 0 else { isBuilding = false; playhead = 0; return }
         isBuilding = true
         let snapshot = project
         let position = min(playhead, max(0, project.duration - 1.0 / 30))
@@ -606,6 +690,7 @@ final class EditorStore: ObservableObject {
     }
 
     private func reset(_ value: Project, url: URL?) {
+        lyricEditorID = nil
         selectedBoundaryFrom = nil
         selectedOverlayID = nil
         project = value
@@ -630,7 +715,7 @@ final class EditorStore: ObservableObject {
     }
 
     func exportMovie() {
-        guard !locked, !project.clips.isEmpty else { return }
+        guard !locked, project.duration > 0 else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.nameFieldStringValue = project.name + ".mp4"

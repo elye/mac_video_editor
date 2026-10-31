@@ -121,7 +121,7 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public var version = 5
+    public var version = 6
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape
     public var media: [MediaItem] = []
@@ -129,18 +129,19 @@ public struct Project: Codable, Equatable, Sendable {
     public var audio: [AudioClip] = []
     public var transitions: [ClipTransition] = []
     public var overlays: [OverlayClip] = []
+    public var lyrics: [LyricTrack] = []
 
     public init() {}
-    public var duration: Double { schedule.last?.end ?? 0 }
+    public var duration: Double { schedule.last?.end ?? (audio.map { $0.start + $0.duration } + overlays.map { $0.start + $0.duration }).max() ?? 0 }
 
     private enum CodingKeys: String, CodingKey {
-        case version, name, format, media, clips, audio, transitions, overlays
+        case version, name, format, media, clips, audio, transitions, overlays, lyrics
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let storedVersion = try values.decode(Int.self, forKey: .version)
-        guard (1...5).contains(storedVersion) else {
+        guard (1...6).contains(storedVersion) else {
             throw ProjectError.invalid("This project version is not supported.")
         }
         name = try values.decode(String.self, forKey: .name)
@@ -149,6 +150,7 @@ public struct Project: Codable, Equatable, Sendable {
         clips = try values.decode([Clip].self, forKey: .clips)
         audio = try values.decode([AudioClip].self, forKey: .audio)
         if storedVersion >= 5 { overlays = try values.decode([OverlayClip].self, forKey: .overlays) }
+        if storedVersion >= 6 { lyrics = try values.decode([LyricTrack].self, forKey: .lyrics) }
         if storedVersion >= 2 {
             transitions = try values.decode([ClipTransition].self, forKey: .transitions)
         } else if values.contains(.transitions) {
@@ -183,6 +185,7 @@ public struct Project: Codable, Equatable, Sendable {
         clips[index].sourceOut = sourceSplit
         clips[index].fadeOut = 0
         clips.insert(right, at: index + 1)
+        copyLyrics(from: original.id, to: right.id)
         for boundary in transitions.indices where transitions[boundary].from == original.id {
             transitions[boundary].from = right.id
         }
@@ -203,6 +206,7 @@ public struct Project: Codable, Equatable, Sendable {
         audio[index].sourceOut = right.sourceIn
         audio[index].fadeOut = 0
         audio.insert(right, at: index + 1)
+        copyLyrics(from: id, to: right.id)
     }
 
     private func validatePoints(_ points: [VolumePoint]?, duration: Double) throws {
@@ -215,7 +219,8 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public func validate() throws {
-        guard version == 5 else { throw ProjectError.invalid("This project version is not supported.") }
+        guard version == 6 else { throw ProjectError.invalid("This project version is not supported.") }
+        try validateLyrics()
         guard Set(media.map(\.id)).count == media.count,
               Set(clips.map(\.id)).count == clips.count,
               Set(audio.map(\.id)).count == audio.count else {

@@ -29,7 +29,7 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 3. Select a timeline clip. Drag its yellow edges or edit In/Out in the inspector to trim. Scrub the ruler, then use the scissors or Command-B to split.
 4. Drag clips before another clip to reorder, or use the arrow buttons. Duplicate with Command-D; delete with the trash button or Command-Delete. Undo/redo use Command-Z / Shift-Command-Z.
 5. Adjust speed, exposure, saturation, look, centered zoom, title, source volume, mute, and fades in the inspector. Use the inspector's settings icon to edit the project name and canvas format.
-6. Add audio from the library. Each audio item has independent start, source trim, volume, and fades. Drag its timeline block to move it. Audio is clipped to the video's duration; audio-only export is not supported.
+6. Add audio from the library. Each audio item has independent start, source trim, volume, and fades. Drag its timeline block to move it. With main video, audio is clipped to that video's duration. Without main video, the longest audio/overlay end determines duration and a local black video canvas is created. Music-only projects export as MP4 videos, not standalone audio files.
 7. Save with Command-S. A `.cutroom` package contains a versioned project document and copies of all imported media, including unused library items. Open packages with Command-O or Finder.
 8. Export with Command-E to render a real MP4 through the same composition and effects pipeline used for preview. Exports use 30 fps and the project's canvas: 1920x1080, 1080x1920, or 1080x1080. Export progress and cancellation are available.
 
@@ -47,18 +47,31 @@ Transitions overlap the selected clip ranges and shorten the movie: two five-sec
 
 Source audio supports equal-power crossfade, linear crossfade, or a switch at the overlap midpoint. Equal-power mixing can increase peaks for correlated loud signals; it is not a limiter. Clip titles and existing fades participate in the rendered transition. Preview is single-pass; looping, batch application, favorites, and additional transition families remain planned.
 
-Existing version-1 through version-4 projects open automatically; saved projects now use **version 5** to preserve overlays and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
+Existing version-1 through version-5 projects open automatically; saved projects now use **version 6** to preserve lyrics and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
+
+## Offline Automatic Lyrics
+
+1. Import a song, add it to the timeline, then select **Lyrics...** in the Inspector or the clip's right-click menu. Library **Add with Lyrics...** adds the item and opens this panel. Main video and overlay clips with audio also support lyrics.
+2. Select the vocal language. **Offline model ready** means macOS reports an installed on-device speech model. Click **Generate Lyrics (Offline)** and grant macOS Speech Recognition permission when requested. Use the packaged app, not the bare Swift executable, for this permission flow.
+3. Recognition analyzes the selected source trim locally in 40-second chunks, groups timestamped words into lines, and adds them to the project. Progress and cancellation are available. Replacing existing lyrics requires confirmation; failure or cancellation keeps existing lyrics.
+4. Review the text and **Source In/Out** seconds. Apply row edits with the checkmark or Return; play buttons seek to a line, trash deletes it, and **Add at Playhead** inserts into an empty interval. Undo/redo is available. Times refer to the original source, so lines follow clip moves, trims, speed, duplication and splits.
+5. Choose **Center** or **Lower Third**, text size, and **Show lyrics**. Close the panel to watch the movie. Lyrics appear in the player and are burned into exported MP4 frames, after video overlays. For music-only projects, they appear on the generated black canvas. Video overlays can be added over this canvas too.
+6. **Import LRC** reads a local UTF-8 timed lyric file without recognition or permission. Standard `[mm:ss.xx]` timestamps, repeated timestamps, `[offset:milliseconds]`, and empty lines that clear the display are supported. LRC times refer to the full source media. Use manual lines or LRC when a language model is unavailable.
+
+**Offline boundary:** every recognition request requires on-device processing; there is no server fallback, web lyric search, API key, external executable, or in-app model download. Automatic generation needs a model already installed in macOS and Speech permission. Missing models disable generation; manual editing and LRC import still work entirely offline. On this development Mac, English (US) reports on-device support, while Chinese and Japanese did not have installed models at the time checked.
+
+**Accuracy and limits:** Apple's speech recognizer is not a dedicated singing/vocal-separation model. Instruments, harmonies, long held notes, chunk boundaries, and unclear vocals may cause omissions, incorrect text or timing. Instrumental music has no words to recover. Review before export; this is best-effort automatic transcription, not guaranteed lyric retrieval. Display is line-by-line, not word-highlighted karaoke. Each clip allows up to 2000 non-overlapping lines, 240 characters per line. If multiple enabled lyric tracks overlap, the last track in project order supplies the displayed line; disable unwanted tracks with Show lyrics. Mute/volume controls do not disable lyrics.
 
 ## Video Over Video
 
-1. Add at least one main video to the timeline. On a library video, click the **overlapping rectangles** button beside the plus, or right-click and choose **Add as Video Overlay**. In timeline mode, insertion starts at the playhead; from source preview, it starts at zero.
+1. Add video or music to the timeline. On a library video, click the **overlapping rectangles** button beside the plus, or right-click and choose **Add as Video Overlay**. In timeline mode, insertion starts at the playhead; from source preview, it starts at zero.
 2. Select the new **Layer** row. Choose **Layout** in the Inspector or its right-click menu: four picture-in-picture corners, full frame, or left/right/top/bottom split screen.
 3. Adjust independent start, source In/Out, speed, horizontal/vertical position, width, height, rotation, fit/fill, opacity, and color. Position and size use canvas fractions: `0.5x` is half the canvas, and vertical position is measured from the top. Content outside the canvas is cropped.
 4. Choose **Normal**, **Screen**, **Multiply**, or **Add** blending. Set fade in/out for transparency fades; these also fade that overlay's source audio. Split-screen presets fit the underlying composite into the other half without stretching it. **Restore Full-Frame Background** leaves the overlay placement in place but restores the background.
 5. Overlay audio starts **muted**. Unmute or adjust Volume, then edit its timeline volume line/points just like other clips. Drag the upper name area to move the overlay; double-click it for settings. Right-click for layout, split, mute, layer order, duplicate, or delete. Precise overlay trimming is in the Inspector.
 6. Use **Move Layer Forward/Backward** to change stacking. Higher layer numbers render over lower ones; the highest layer row is shown first. Split, duplicate, deletion, settings, and ordering support undo/redo and portable save/reopen.
 
-Up to **eight overlay clips per project** are supported, including split pieces and duplicates. Overlays do not extend the main movie; content after its end is excluded. Layout, opacity, and blend settings are static; only the endpoint fades animate. Split-screen layout changes take effect for the overlay's active interval. All decoding, compositing, mixing, preview, and export run locally using Apple's media frameworks. No network service or downloaded model is used.
+Up to **eight overlay clips per project** are supported, including split pieces and duplicates. With main video, overlays do not extend the movie; content after its end is excluded. Without main video, audio and overlays determine the canvas duration. Layout, opacity, and blend settings are static; only the endpoint fades animate. Split-screen layout changes take effect for the overlay's active interval. All decoding, compositing, mixing, preview, and export run locally using Apple's media frameworks; these visual effects require no network service or model.
 
 ## Edit Directly On Timeline Clips
 
@@ -91,10 +104,11 @@ Up to **eight overlay clips per project** are supported, including split pieces 
 - Picture-in-picture, split-screen, rotation, opacity, four blend modes, transparent fades, and layer ordering.
 - Main video, overlay video, and music volume envelopes with on-clip draggable lines/points, linear ramps, numeric adjustments, and undo/redo.
 - Portable projects, local recovery, and MP4 rendering.
+- Music-only lyric videos, on-device automatic lyric generation, local LRC import, timed text editing, and shared preview/export text rendering.
 
 ## Scope And Roadmap
 
-This is a working core with an expanded transition catalog and layered video. **It does not implement all iMovie features.** Still-photo clips/Ken Burns, masks, green screen, stabilization, voiceover recording, automatic ducking, captions, motion keyframes, trailers, 4K/HDR output, and iMovie project import are not included. Overlay placement uses Inspector controls, not on-viewer drag/resize handles.
+This is a working core with transitions, layered video, and timed lyrics. **It does not implement all iMovie features.** Still-photo clips/Ken Burns, masks, green screen, stabilization, voiceover recording, automatic ducking, SRT export, word-highlighted karaoke, motion keyframes, trailers, 4K/HDR output, and iMovie project import are not included. Overlay placement uses Inspector controls, not on-viewer drag/resize handles.
 
 See the [evidence and feature roadmap](docs/reverse-engineering.md) for precise implementation boundaries. Media compatibility is determined by the installed AVFoundation decoders. Protected media is not supported. Large-project performance, broad codec coverage, and audio pitch quality still need testing with representative real footage.
 
@@ -127,3 +141,5 @@ Automated checks cover source-aware split timing, invalid state, JSON round trip
 Transition checks cover migration, overlap timing/limits, invalid boundaries, consecutive portrait transitions, exact endpoints/directions, all 19 styles' preview/export agreement, and PCM crossfade levels. Overlay checks cover presets, transparency, activity intervals, layer ordering, rotation/blend rendering, transition continuity, exported pixels, and exported source-audio automation. The native smoke additionally exercises overlay insertion, layout, ordering, split/undo, save/reopen, real point-insertion/move gestures, playback, and desktop/compact layouts. The [first-release implementation record](docs/transitions-first-release.md) is historical.
 
 Native cached-view screenshots omit the AVPlayer video layer. The smoke saves separate `preview.png` and `overlay-preview.png` files from the actual player's video output. It mixes direct controller calls with selected real mouse gestures, not exhaustive mouse/keyboard testing of every control or file dialog. See [validation limitations](docs/reverse-engineering.md#validation) before relying on broader parity claims.
+
+Lyric checks cover local LRC/grouping, source-time split mapping, schema migration, music-only duration, timed pixels, music-only MP4 video/audio, preview/export agreement, and lyrics on portrait video. Native checks cover edits/undo, portable save/reopen, music-only playback, the Lyrics panel, unsupported-language rejection, and `lyrics-preview.png`. The normal smoke intentionally does not request Speech permission. Permission-enabled automatic recognition and singing accuracy have not been verified by that test; acceptance requires generating lyrics from representative local recordings in the packaged app, preferably with networking disabled.

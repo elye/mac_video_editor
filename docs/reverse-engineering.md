@@ -36,6 +36,7 @@ Discriminating checks: splitting a trimmed 2x clip must preserve duration and ad
 | Fades | Clip fades to/from black, accompanying source audio fades, independent audio fades | Implemented. Effective fade durations clamp to half a clip. Not cross-dissolves or overlap transitions. |
 | Between-clip transitions | 19 styles: dissolve, black/white dips, four-direction wipes/slides/pushes, iris open/close, blur/pixel dissolve | Shared preview/export renderer; endpoints, directions, exported pixels, timing and PCM mixing checked. Looping, batch application and favorites remain planned. |
 | Video overlays | Up to eight independently timed clips; PiP and split-screen; position/size/rotation; opacity, blends, fades, source audio, layer ordering | Implemented locally. Portable save/reopen, frame/export comparisons, audio automation, native editing/playback and selected mouse gestures checked. No motion keyframes, masks or chroma key. |
+| Timed lyrics | Music-only video canvas or lyrics over video; on-device Speech, LRC import, source-time text editing | Render/export, persistence, native playback and unavailable-model rejection tested. Successful automatic recognition needs OS permission and an installed model; singing accuracy is not yet validated. No server fallback or web lyric lookup. |
 | Save/open | Portable version-2 package with copied media and transactional replacement; version-1 migration | Implemented; round trip, source removal, overwrite, failed-save preservation, and legacy migration tested. Unknown versions and escaping/missing media rejected. |
 | Recovery | Persist editing state locally and restore it on next launch | Implemented; not crash-injection tested. Unsaved media is still referenced externally. |
 | Export | Render shared composition to MP4, 30 fps, selected 1080-class canvas | Implemented; duration, orientation, titles, monochrome, decodable audio, and preview agreement tested. |
@@ -59,7 +60,7 @@ portable media    AVMutableComposition + audio mix
                 AVPlayer       MP4 export
 ```
 
-The core target does not depend on the app target. UI snapshots are not the source of truth for rendering. Audio ends with the video timeline. Source media is never rewritten by editing operations.
+The core target does not depend on the app target. UI snapshots are not the source of truth for rendering. Audio ends with the main video timeline when present; otherwise audio/overlay duration drives a generated music canvas. Source media is never rewritten by editing operations.
 
 ## Prioritized Roadmap
 

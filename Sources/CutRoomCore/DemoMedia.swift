@@ -2,7 +2,7 @@ import AVFoundation
 import CoreGraphics
 
 public enum DemoMedia {
-    public static func create(at url: URL, seconds: Double = 6, width: Int = 960, height: Int = 540, rotated: Bool = false) async throws {
+    public static func create(at url: URL, seconds: Double = 6, width: Int = 960, height: Int = 540, rotated: Bool = false, solidBlack: Bool = false) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
@@ -36,7 +36,10 @@ public enum DemoMedia {
                     CVPixelBufferUnlockBaseAddress(buffer, [])
                     throw ProjectError.invalid("Cannot draw a demo frame.")
                 }
-                drawLandscape(context, width: Double(width), height: Double(height), progress: Double(frame) / 30)
+                if solidBlack {
+                    context.setFillColor(CGColor(gray: 0, alpha: 1))
+                    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                } else { drawLandscape(context, width: Double(width), height: Double(height), progress: Double(frame) / 30) }
                 CVPixelBufferUnlockBaseAddress(buffer, [])
                 guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)) else {
                     throw writer.error ?? ProjectError.invalid("Cannot encode a demo frame.")

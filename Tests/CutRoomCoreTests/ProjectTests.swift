@@ -63,7 +63,7 @@ final class ProjectTests: XCTestCase {
         audio[0].removeValue(forKey: "volumePoints")
         json["audio"] = audio
         let migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(migrated.version, 5)
+        XCTAssertEqual(migrated.version, 6)
         XCTAssertEqual(migrated.audio[0].envelopeGain(at: 2), 1)
         project.audio[0].volumePoints?.append(VolumePoint(time: 4, gain: 1))
         XCTAssertThrowsError(try project.validate())
@@ -99,7 +99,7 @@ final class ProjectTests: XCTestCase {
         for index in clips.indices { clips[index].removeValue(forKey: "volumePoints") }
         json["clips"] = clips
         let migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(migrated.version, 5)
+        XCTAssertEqual(migrated.version, 6)
         XCTAssertNil(migrated.clips[0].volumePoints)
         XCTAssertEqual(migrated.audio, project.audio)
     }
@@ -124,7 +124,7 @@ final class ProjectTests: XCTestCase {
         json.removeValue(forKey: "overlays")
         let migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
         XCTAssertTrue(migrated.overlays.isEmpty)
-        XCTAssertEqual(migrated.version, 5)
+        XCTAssertEqual(migrated.version, 6)
     }
 
     func testInvalidValuesAreRejected() {
@@ -199,7 +199,7 @@ final class ProjectTests: XCTestCase {
         json["version"] = 1
         json.removeValue(forKey: "transitions")
         var migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(migrated.version, 5)
+        XCTAssertEqual(migrated.version, 6)
         XCTAssertTrue(migrated.transitions.isEmpty)
         XCTAssertEqual(migrated.clips, original.clips)
         try migrated.split(at: 5)
@@ -207,5 +207,45 @@ final class ProjectTests: XCTestCase {
         let restored = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(migrated))
         XCTAssertEqual(restored, migrated)
         try restored.validate()
+    }
+
+    func testMusicOnlyLyricsFollowSourceTiming() throws {
+        var project = fixture()
+        project.clips = []
+        var audio = AudioClip(mediaID: project.media[0].id, sourceOut: 8)
+        audio.start = 2
+        audio.sourceIn = 1
+        project.audio = [audio]
+        project.lyrics = [LyricTrack(clipID: audio.id, cues: [LyricCue(start: 2, end: 4, text: "Original test words")])]
+        try project.validate()
+        XCTAssertEqual(project.duration, 9)
+        XCTAssertEqual(project.timedLyrics.first?.start, 3)
+        XCTAssertEqual(project.timedLyrics.first?.end, 5)
+        try project.splitAudio(audio.id, at: 4)
+        XCTAssertEqual(project.lyrics.count, 2)
+        XCTAssertEqual(project.timedLyrics.map(\.start), [3, 4])
+        XCTAssertEqual(project.timedLyrics.map(\.end), [4, 5])
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project)), project)
+        project.lyrics[0].cues[0].end = 20
+        XCTAssertThrowsError(try project.validate())
+        project.audio = []
+        project.removeOrphanedLyrics()
+        XCTAssertTrue(project.lyrics.isEmpty)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(fixture())) as? [String: Any])
+        json["version"] = 5
+        json.removeValue(forKey: "lyrics")
+        XCTAssertTrue(try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json)).lyrics.isEmpty)
+    }
+
+    func testLocalLyricParsingAndGrouping() throws {
+        let cues = try LyricText.parseLRC("[ar:Local test]\n[offset:100]\n[00:01.00][00:03.00]Original words\n[00:04.00]\n[00:05.00]Last line", duration: 7)
+        XCTAssertEqual(cues.map(\.start), [1.1, 3.1, 5.1])
+        XCTAssertEqual(cues.map(\.end), [3.1, 4.1, 7])
+        XCTAssertThrowsError(try LyricText.parseLRC("No timestamps", duration: 10))
+        XCTAssertThrowsError(try LyricText.parseLRC("[00:99.00]Bad time", duration: 200))
+        let grouped = LyricText.groupWords([LyricCue(start: 1, end: 1.2, text: "A"), LyricCue(start: 1.3, end: 1.6, text: "morning"), LyricCue(start: 3, end: 3.5, text: "song")])
+        XCTAssertEqual(grouped.map(\.text), ["A morning", "song"])
+        XCTAssertEqual(grouped.map(\.start), [1, 3])
+        XCTAssertEqual(grouped.map(\.end), [1.6, 3.5])
     }
 }

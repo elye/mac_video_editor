@@ -62,7 +62,7 @@ struct CutRoomApp: App {
                 Button("Save Project") { Task { await editor.save() } }.keyboardShortcut("s")
                 Button("Save Project As...") { Task { await editor.save(asNew: true) } }.keyboardShortcut("s", modifiers: [.command, .shift])
                 Button("Export Movie...", action: editor.exportMovie).keyboardShortcut("e")
-                    .disabled(editor.project.clips.isEmpty || editor.locked)
+                    .disabled(editor.project.duration <= 0 || editor.locked)
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo", action: editor.undo).keyboardShortcut("z").disabled(!editor.canUndo || editor.locked)

@@ -20,6 +20,9 @@ struct InspectorView: View {
             }.padding(.horizontal, 16).frame(height: 42)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    if let id = editor.selectedAudioID ?? editor.selectedClipID ?? editor.selectedOverlayID {
+                        Button { editor.openLyrics(for: id) } label: { Label("Lyrics...", systemImage: "text.quote") }
+                    }
                     if let from = editor.selectedBoundaryFrom { transitionSettings(after: from) }
                     else if let clip = editor.selectedClip { videoSettings(clip) }
                     else if let audio = editor.selectedAudio { audioSettings(audio) }
