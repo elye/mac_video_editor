@@ -54,10 +54,77 @@ final class ProjectTests: XCTestCase {
         project.clips[0].sourceOut = 11
         XCTAssertThrowsError(try project.validate())
         project = fixture()
-        project.version = 2
+        project.version = 99
         XCTAssertThrowsError(try project.validate())
         project = fixture()
         project.media.append(project.media[0])
         XCTAssertThrowsError(try project.validate())
+    }
+
+    func testTransitionScheduleAndSplitGuard() throws {
+        var project = fixture()
+        try project.split(at: 5)
+        let first = project.clips[0].id
+        let second = project.clips[1].id
+        project.transitions = [ClipTransition(from: first, to: second, style: .dissolve, durationFrames: 30)]
+        try project.validate()
+        XCTAssertEqual(project.duration, 9, accuracy: 0.001)
+        XCTAssertEqual(project.start(of: second), 4, accuracy: 0.001)
+        XCTAssertEqual(project.activeClips(at: 4.5).count, 2)
+        XCTAssertEqual(project.activeClips(at: 5).map(\.id), [second])
+        XCTAssertThrowsError(try project.split(at: 4.5))
+        try project.split(at: 2)
+        XCTAssertEqual(project.transitions[0].from, project.clips[1].id)
+        try project.validate()
+    }
+
+    func testTransitionsRejectInvalidBoundariesAndDurations() throws {
+        var project = fixture()
+        try project.split(at: 5)
+        let boundary = ClipTransition(from: project.clips[0].id, to: project.clips[1].id, style: .dipBlack)
+        project.transitions = [boundary]
+        project.transitions[0].durationFrames = 76
+        XCTAssertThrowsError(try project.validate())
+        project.transitions[0].durationFrames = 0
+        XCTAssertThrowsError(try project.validate())
+        project.transitions = [boundary, boundary]
+        XCTAssertThrowsError(try project.validate())
+        project.transitions = [boundary]
+        project.clips.swapAt(0, 1)
+        XCTAssertThrowsError(try project.validate())
+        project.removeOrphanedTransitions()
+        XCTAssertTrue(project.transitions.isEmpty)
+    }
+
+    func testConsecutiveTransitionsAndSpeedLimits() throws {
+        var project = fixture()
+        try project.split(at: 3)
+        try project.split(at: 6)
+        project.clips[1].speed = 2
+        XCTAssertEqual(project.maximumTransitionFrames(after: project.clips[0].id), 22)
+        project.transitions = [
+            ClipTransition(from: project.clips[0].id, to: project.clips[1].id, durationFrames: 22),
+            ClipTransition(from: project.clips[1].id, to: project.clips[2].id, durationFrames: 22)
+        ]
+        try project.validate()
+        for frame in 0..<300 {
+            XCTAssertLessThanOrEqual(project.activeClips(at: Double(frame) / 30).count, 2)
+        }
+    }
+
+    func testLegacyProjectMigrationAndTransitionRoundTrip() throws {
+        let original = fixture()
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+        json["version"] = 1
+        json.removeValue(forKey: "transitions")
+        var migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(migrated.version, 2)
+        XCTAssertTrue(migrated.transitions.isEmpty)
+        XCTAssertEqual(migrated.clips, original.clips)
+        try migrated.split(at: 5)
+        migrated.transitions = [ClipTransition(from: migrated.clips[0].id, to: migrated.clips[1].id, style: .dipWhite)]
+        let restored = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(migrated))
+        XCTAssertEqual(restored, migrated)
+        try restored.validate()
     }
 }

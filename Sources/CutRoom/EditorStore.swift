@@ -13,6 +13,7 @@ final class EditorStore: ObservableObject {
     @Published private(set) var project = Project()
     @Published var selectedClipID: UUID?
     @Published var selectedAudioID: UUID?
+    @Published var selectedBoundaryFrom: UUID?
     @Published var thumbnails: [UUID: NSImage] = [:]
     @Published var playhead = 0.0
     @Published var isPlaying = false
@@ -45,6 +46,55 @@ final class EditorStore: ObservableObject {
 
     var selectedClip: Clip? { project.clips.first { $0.id == selectedClipID } }
     var selectedAudio: AudioClip? { project.audio.first { $0.id == selectedAudioID } }
+    var selectedTransition: ClipTransition? { project.transitions.first { $0.from == selectedBoundaryFrom } }
+
+    func nextClip(after id: UUID) -> Clip? {
+        guard let index = project.clips.firstIndex(where: { $0.id == id }), index + 1 < project.clips.count else { return nil }
+        return project.clips[index + 1]
+    }
+
+    func selectBoundary(after id: UUID) {
+        guard let next = nextClip(after: id) else { return }
+        selectedBoundaryFrom = id
+        selectedClipID = nil
+        selectedAudioID = nil
+        lastEdit = ""
+        player.pause()
+        let midpoint = project.start(of: next.id) + (selectedTransition?.duration ?? 0) / 2
+        if sourceName != nil { playhead = midpoint; rebuild() }
+        else { seek(midpoint) }
+    }
+
+    func setTransition(_ style: TransitionStyle?) {
+        guard let from = selectedBoundaryFrom, let next = nextClip(after: from) else { return }
+        let limit = project.maximumTransitionFrames(after: from)
+        guard style == nil || limit > 0 else { error = "These clips are too short for a transition."; return }
+        lastEdit = ""
+        edit("Transition style") { project in
+            if let style {
+                if let index = project.transitions.firstIndex(where: { $0.from == from }) {
+                    project.transitions[index].style = style
+                } else {
+                    project.transitions.append(ClipTransition(from: from, to: next.id, style: style, durationFrames: min(15, limit)))
+                }
+            } else { project.transitions.removeAll { $0.from == from } }
+        }
+    }
+
+    func updateTransition<Value>(_ key: WritableKeyPath<ClipTransition, Value>, _ value: Value, label: String) {
+        guard let from = selectedBoundaryFrom else { return }
+        edit(label) { project in
+            guard let index = project.transitions.firstIndex(where: { $0.from == from }) else { return }
+            project.transitions[index][keyPath: key] = value
+        }
+    }
+
+    func previewBoundary() {
+        guard !isBuilding, let from = selectedBoundaryFrom, let next = nextClip(after: from) else { return }
+        seek(max(0, project.start(of: next.id) - 0.4))
+        player.play()
+        isPlaying = true
+    }
     var locked: Bool { busy != nil || exportProgress != nil }
     var previewDuration: Double {
         sourceName == nil ? project.duration : (player.currentItem?.duration.seconds.isFinite == true ? player.currentItem!.duration.seconds : 0)
@@ -52,12 +102,12 @@ final class EditorStore: ObservableObject {
 
     init() {
         let support = ProcessInfo.processInfo.arguments.contains("--smoke-test")
-            ? URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/NativeSmoke")
+            ? NativeSmoke.directory
             : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CutRoom")
         recoveryURL = support.appendingPathComponent("recovery.json")
         do {
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: recoveryURL.path) {
+            if !ProcessInfo.processInfo.arguments.contains("--smoke-test"), FileManager.default.fileExists(atPath: recoveryURL.path) {
                 let recovery = try JSONDecoder().decode(Recovery.self, from: Data(contentsOf: recoveryURL))
                 try recovery.project.validate()
                 project = recovery.project
@@ -87,6 +137,7 @@ final class EditorStore: ObservableObject {
         guard !locked else { return }
         var candidate = project
         operation(&candidate)
+        candidate.removeOrphanedTransitions()
         guard candidate != project else { return }
         do { try candidate.validate() } catch { self.error = error.localizedDescription; return }
         if lastEdit != label || Date().timeIntervalSince(lastEditTime) > 0.5 {
@@ -96,7 +147,12 @@ final class EditorStore: ObservableObject {
         lastEdit = label
         lastEditTime = Date()
         redoStack.removeAll()
+        let timingChanged = !project.transitions.isEmpty || !candidate.transitions.isEmpty
+        let oldDuration = project.duration
         project = candidate
+        if timingChanged && abs(project.duration - oldDuration) > 0.001 {
+            notice = "Timeline duration changed; music remains at its existing start time."
+        }
         changed()
     }
 
@@ -138,6 +194,7 @@ final class EditorStore: ObservableObject {
         canRedo = !redoStack.isEmpty
         if !project.clips.contains(where: { $0.id == selectedClipID }) { selectedClipID = nil }
         if !project.audio.contains(where: { $0.id == selectedAudioID }) { selectedAudioID = nil }
+        if let from = selectedBoundaryFrom, nextClip(after: from) == nil { selectedBoundaryFrom = nil }
         do {
             try JSONEncoder().encode(Recovery(project: project, savedURL: projectURL)).write(to: recoveryURL, options: .atomic)
         } catch { self.error = "Recovery save failed: \(error.localizedDescription)" }
@@ -145,6 +202,7 @@ final class EditorStore: ObservableObject {
     }
 
     func selectClip(_ id: UUID) {
+        selectedBoundaryFrom = nil
         selectedClipID = id
         selectedAudioID = nil
         if sourceName != nil {
@@ -154,11 +212,13 @@ final class EditorStore: ObservableObject {
     }
 
     func selectAudio(_ id: UUID) {
+        selectedBoundaryFrom = nil
         selectedAudioID = id
         selectedClipID = nil
     }
 
     func add(_ media: MediaItem) {
+        selectedBoundaryFrom = nil
         if media.kind == .video {
             let clip = Clip(mediaID: media.id, sourceOut: media.duration)
             edit("Add video") { $0.clips.append(clip) }
@@ -180,10 +240,12 @@ final class EditorStore: ObservableObject {
             try candidate.split(at: playhead)
             edit("Split") { $0 = candidate }
             selectedClipID = project.clip(at: playhead)?.id
+            selectedBoundaryFrom = nil
         } catch { self.error = error.localizedDescription }
     }
 
     func deleteSelection() {
+        if selectedBoundaryFrom != nil { setTransition(nil); return }
         edit("Delete") { project in
             project.clips.removeAll { $0.id == selectedClipID }
             project.audio.removeAll { $0.id == selectedAudioID }
@@ -419,6 +481,7 @@ final class EditorStore: ObservableObject {
     }
 
     private func reset(_ value: Project, url: URL?) {
+        selectedBoundaryFrom = nil
         project = value
         projectURL = url
         selectedClipID = nil

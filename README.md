@@ -35,20 +35,35 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 
 The app also keeps local recovery state under `~/Library/Application Support/CutRoom`. Recovery references source files until the project is saved; moving or deleting unsaved sources breaks those references. Saved packages are self-contained. Save stages a replacement before replacing the old project, so budget free space for another full copy of the media. Quitting or closing a modified project prompts to save, discard, or cancel.
 
+## Add A Transition
+
+1. Put at least two video clips on the timeline.
+2. Click the **+ marker between clips**, or select the first clip and choose **Transition to Next Clip** in the Inspector.
+3. Choose **Cross Dissolve**, **Dip to Black**, or **Dip to White** from the transition Style picker.
+4. Adjust the frame duration and source-audio mode, then click **Preview Transition** or play across the boundary.
+5. To return to a cut, choose **None (Cut)** or **Remove Transition**. Changes support undo/redo and are saved with the project.
+
+Transitions overlap the selected clip ranges and shorten the movie: two five-second clips with a one-second transition produce nine seconds. The default request is 0.5 seconds, capped at half the shorter clip; very short clips cannot accept an overlap. Independent music keeps its existing timeline start. A trim/speed/split that would invalidate an existing transition is rejected: shorten or remove that transition first. Splitting inside an overlap is also blocked.
+
+Source audio supports equal-power crossfade, linear crossfade, or a switch at the overlap midpoint. Equal-power mixing can increase peaks for correlated loud signals; it is not a limiter. Clip titles and existing fades participate in the rendered transition. This release offers a single-pass preview; looping, batch application, favorites, and other transition families remain planned.
+
+Existing version-1 projects open automatically; saved projects now use version 2 and cannot be opened by the original build. Use **Save Project As** to retain an old-format original when needed.
+
 ## Included
 
 - Native media library, search, source preview, and timeline playback.
-- One sequential video track and multiple independently positioned audio layers.
+- One logical video sequence with pairwise transitions and multiple independently positioned audio layers.
 - Non-destructive trim, split, reorder, duplicate, delete, undo, and redo.
 - Constant clip speed from 0.25x to 4x, including pitch-preserving audio processing.
 - Original, monochrome, warm, cool, and cinematic looks; exposure and saturation.
 - Source orientation, fit-to-canvas framing, and centered zoom/crop.
 - Static centered or lower-third titles; fades to/from black and audio fades.
+- Cross-dissolve, dip-to-black, and dip-to-white transitions with frame-based duration and audio crossfade controls.
 - Portable projects, local recovery, and MP4 rendering.
 
 ## Scope And Roadmap
 
-This is the agreed working-core first build. **It does not implement all iMovie features.** Cross-dissolves and other overlapping transitions, still-photo clips/Ken Burns, picture-in-picture, green screen, stabilization, voiceover recording, automatic ducking, captions, keyframes, trailers, 4K/HDR output, and iMovie project import are not included.
+This is the working core plus the first transition release. **It does not implement all iMovie features.** Transition styles beyond the three listed above, still-photo clips/Ken Burns, picture-in-picture, green screen, stabilization, voiceover recording, automatic ducking, captions, keyframes, trailers, 4K/HDR output, and iMovie project import are not included.
 
 See the [evidence and feature roadmap](docs/reverse-engineering.md) for precise implementation boundaries. Media compatibility is determined by the installed AVFoundation decoders. Protected media is not supported. Large-project performance, broad codec coverage, and audio pitch quality still need testing with representative real footage.
 
@@ -68,6 +83,16 @@ dist/CutRoom.app/Contents/MacOS/CutRoom --smoke-test
 
 The native smoke test needs a logged-in macOS graphical session. It uses isolated data in `.build/NativeSmoke`, opens its own editor window, and exits automatically. It does not modify the ordinary application's recovery directory or last-project preference.
 
+When another CutRoom window is open, launch the packaged smoke through Launch Services with an explicit data directory:
+
+```sh
+open -n -W --env CUTROOM_SMOKE_DIRECTORY="$PWD/.build/NativeSmoke" --stdout "$PWD/.build/native-smoke.log" dist/CutRoom.app --args --smoke-test
+```
+
+Check `.build/native-smoke.log` for `NATIVE SMOKE PASS`; `open` itself does not relay the application's test exit code. This creates a separate test instance and leaves the existing editor intact.
+
 Automated checks cover source-aware split timing, invalid state, JSON round trips, portable save/reopen, failed-save preservation, path traversal rejection, real video/audio export, visible titles, monochrome pixels, portrait orientation, preview/export agreement, and short-clip fades. The native smoke checks import, editing history, duplicate/reorder/delete, save/reopen, actual advancing playback, a nonblank player frame, and window snapshots at standard and minimum sizes.
+
+Transition checks additionally cover version-1 migration, overlap timing and limits, invalid boundaries, consecutive portrait transitions with track reuse, decoded midpoint pixels for all three styles, preview/export agreement, mixed PCM crossfade levels, and multiplying clip/transition audio envelopes. The native smoke also exercises transition add/replace/remove/duration, undo/redo, persistence, and playback through an overlap. See the [first-release implementation record](docs/transitions-first-release.md).
 
 Native cached-view screenshots omit the AVPlayer video layer. The smoke test saves a separate `preview.png` from the actual player's video output and validates its pixels. The smoke calls editor actions directly; it is not automated mouse/keyboard testing of every control or file dialog. See [validation limitations](docs/reverse-engineering.md#validation) before relying on broader parity claims.

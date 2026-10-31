@@ -5,6 +5,7 @@
 | File | Ownership |
 | --- | --- |
 | [Project.swift](../Sources/CutRoomCore/Project.swift) | Codable project schema, media references, clips, timeline math, validation |
+| [Transitions.swift](../Sources/CutRoomCore/Transitions.swift) | Stable boundary settings, transition/audio styles, shared overlap schedule, duration caps |
 | [CompositionBuilder.swift](../Sources/CutRoomCore/CompositionBuilder.swift) | AVFoundation track insertion, source timing, speed, audio mixing, render/export setup |
 | [Effects.swift](../Sources/CutRoomCore/Effects.swift) | Frame instructions, transform/framing, effect protocol, title rasterization, compositor |
 | [ProjectStorage.swift](../Sources/CutRoomCore/ProjectStorage.swift) | Portable package reads, path containment, staged media copy and replacement |
@@ -29,9 +30,10 @@ For example, a new vignette setting would become a validated clip property and a
 ## Add Timeline Behavior
 
 - Put source-time calculations in the core model, independent of SwiftUI gestures.
-- `Clip.duration = (sourceOut - sourceIn) / speed`. `Project.start(of:)` returns the prefix sum of preceding clip durations. A split maps `(timelineTime - clipStart) * speed + sourceIn` into source time.
+- `Clip.duration = (sourceOut - sourceIn) / speed`. The shared schedule quantizes clip durations and starts to the renderer's 600-tick timebase, subtracts boundary overlaps, and powers `Project.start(of:)`, total duration, and active-clip queries. Transition durations are whole 30-fps output frames. A split maps `(timelineTime - clipStart) * speed + sourceIn` into source time.
 - Mutate through `EditorStore.edit`. It validates a candidate before replacing state, records bounded history, writes recovery state, and cancels/debounces preview rebuilding.
-- Extend `CompositionBuilder` for actual track/timing changes. Cross-dissolves need alternating tracks, overlapping time ranges, and two-source render instructions; a decorative opacity animation on the timeline is not a transition implementation.
+- `CompositionBuilder` alternates two video tracks and emits exclusive/two-source overlap instructions. Extend `TransitionStyle` and `TransitionRenderer` for additional pairwise styles; the single-image `VideoEffect` protocol is not a transition renderer. Preserve exact endpoints and shared preview/export behavior.
+- Transitions belong to ordered adjacent clip IDs. Editing removes orphaned boundaries; invalid durations reject the edit. Splits inside overlap regions are blocked; other splits transfer outgoing boundaries to the right piece and validate atomically.
 - Audio layers have an independent start and source range. They are truncated at project duration; later audio does not extend the film.
 
 ## Project Format
@@ -48,7 +50,7 @@ In memory, media paths are absolute; the serialized portable package uses relati
 
 All imported library media is copied, not just used clips. Repeated saves currently copy the whole package. Source relinking and deduplication are roadmap items. Recovery JSON is separate and stores working absolute paths; it is not a portable backup of unsaved source media.
 
-When adding required persisted properties, do not silently make old version-1 documents undecodable. Add explicit backward-compatible decoding defaults, or bump the format version and implement a tested migration. Keep a fixture from each supported version. Do not overwrite an unknown-version project.
+Current saves use version 2 with required transition records. The explicit decoder migrates version-1 documents to empty transition lists while preserving existing fades, and rejects unknown versions/styles or malformed values. When adding persisted properties, use compatible decoding defaults or an explicit version migration; do not overwrite unknown-version projects. See the [transition implementation record](transitions-first-release.md) for the current contract and remaining roadmap.
 
 ## Concurrency And Rendering
 

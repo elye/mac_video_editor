@@ -23,23 +23,43 @@ public struct ColorEffect: VideoEffect {
     }
 }
 
+struct FrameSource: Sendable {
+    let trackID: CMPersistentTrackID
+    let transform: CGAffineTransform
+    let clip: Clip
+    let timeRange: CMTimeRange
+    let titleImage: CIImage?
+}
+
+enum TransitionRenderer {
+    static func render(_ style: TransitionStyle, from outgoing: CIImage, to incoming: CIImage, progress: Double, bounds: CGRect) -> CIImage {
+        if progress <= 0 { return outgoing }
+        if progress >= 1 { return incoming }
+        func dissolve(_ first: CIImage, _ second: CIImage, _ fraction: Double) -> CIImage {
+            first.applyingFilter("CIDissolveTransition", parameters: ["inputTargetImage": second, "inputTime": fraction]).cropped(to: bounds)
+        }
+        switch style {
+        case .dissolve: return dissolve(outgoing, incoming, progress)
+        case .dipBlack, .dipWhite:
+            let midpoint = CIImage(color: style == .dipBlack ? .black : .white).cropped(to: bounds)
+            return progress < 0.5 ? dissolve(outgoing, midpoint, progress * 2) : dissolve(midpoint, incoming, (progress - 0.5) * 2)
+        }
+    }
+}
+
 final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let timeRange: CMTimeRange
     let enablePostProcessing = true
     let containsTweening = true
-    var requiredSourceTrackIDs: [NSValue]? { [NSNumber(value: trackID)] }
+    var requiredSourceTrackIDs: [NSValue]? { sources.map { NSNumber(value: $0.trackID) } }
     let passthroughTrackID = kCMPersistentTrackID_Invalid
-    let trackID: CMPersistentTrackID
-    let transform: CGAffineTransform
-    let clip: Clip
-    let titleImage: CIImage?
+    let sources: [FrameSource]
+    let transition: ClipTransition?
 
-    init(timeRange: CMTimeRange, trackID: CMPersistentTrackID, transform: CGAffineTransform, clip: Clip, titleImage: CIImage?) {
+    init(timeRange: CMTimeRange, sources: [FrameSource], transition: ClipTransition? = nil) {
         self.timeRange = timeRange
-        self.trackID = trackID
-        self.transform = transform
-        self.clip = clip
-        self.titleImage = titleImage
+        self.sources = sources
+        self.transition = transition
     }
 }
 
@@ -75,37 +95,50 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
             if cancelled { request.finishCancelledRequest(); return }
             autoreleasepool {
                 guard let instruction = request.videoCompositionInstruction as? FrameInstruction,
-                      let source = request.sourceFrame(byTrackID: instruction.trackID),
                       let output = request.renderContext.newPixelBuffer() else {
                     request.finish(with: ProjectError.invalid("Unable to render a source frame."))
                     return
                 }
                 let bounds = CGRect(origin: .zero, size: request.renderContext.size)
-                var image = CIImage(cvPixelBuffer: source).transformed(by: instruction.transform)
-                image = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
-                let scale = min(bounds.width / image.extent.width, bounds.height / image.extent.height) * instruction.clip.zoom
-                image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-                image = image.transformed(by: CGAffineTransform(translationX: (bounds.width - image.extent.width) / 2,
-                                                               y: (bounds.height - image.extent.height) / 2))
-                for effect in effects { image = effect.apply(to: image, clip: instruction.clip) }
-                let background = CIImage(color: .black).cropped(to: bounds)
-                image = image.composited(over: background).cropped(to: bounds)
-                if let title = instruction.titleImage { image = title.composited(over: image) }
-                let elapsed = CMTimeSubtract(request.compositionTime, instruction.timeRange.start).seconds
-                let remaining = instruction.timeRange.duration.seconds - elapsed
-                let incoming = min(instruction.clip.fadeIn, instruction.timeRange.duration.seconds / 2)
-                let outgoing = min(instruction.clip.fadeOut, instruction.timeRange.duration.seconds / 2)
-                let fadeIn = incoming > 0 ? min(1, elapsed / incoming) : 1
-                let fadeOut = outgoing > 0 ? min(1, remaining / outgoing) : 1
-                let opacity = max(0, min(fadeIn, fadeOut))
-                if opacity < 1 {
-                    image = image.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: opacity)])
-                        .composited(over: background)
+                var images: [CIImage] = []
+                for source in instruction.sources {
+                    guard let buffer = request.sourceFrame(byTrackID: source.trackID) else {
+                        request.finish(with: ProjectError.invalid("A transition source frame is unavailable."))
+                        return
+                    }
+                    images.append(prepare(buffer, source: source, at: request.compositionTime, bounds: bounds))
+                }
+                guard var image = images.first else { request.finish(with: ProjectError.invalid("Missing render source.")); return }
+                if let boundary = instruction.transition, images.count == 2 {
+                    let progress = CMTimeSubtract(request.compositionTime, instruction.timeRange.start).seconds / instruction.timeRange.duration.seconds
+                    image = TransitionRenderer.render(boundary.style, from: images[0], to: images[1], progress: progress, bounds: bounds)
                 }
                 context.render(image, to: output, bounds: bounds, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
                 request.finish(withComposedVideoFrame: output)
             }
         }
+    }
+
+    private func prepare(_ buffer: CVPixelBuffer, source: FrameSource, at time: CMTime, bounds: CGRect) -> CIImage {
+        var image = CIImage(cvPixelBuffer: buffer).transformed(by: source.transform)
+        image = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
+        let scale = min(bounds.width / image.extent.width, bounds.height / image.extent.height) * source.clip.zoom
+        image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        image = image.transformed(by: CGAffineTransform(translationX: (bounds.width - image.extent.width) / 2, y: (bounds.height - image.extent.height) / 2))
+        for effect in effects { image = effect.apply(to: image, clip: source.clip) }
+        let background = CIImage(color: .black).cropped(to: bounds)
+        image = image.composited(over: background).cropped(to: bounds)
+        if let title = source.titleImage { image = title.composited(over: image) }
+        let elapsed = CMTimeSubtract(time, source.timeRange.start).seconds
+        let incoming = min(source.clip.fadeIn, source.timeRange.duration.seconds / 2)
+        let outgoing = min(source.clip.fadeOut, source.timeRange.duration.seconds / 2)
+        let fadeIn = incoming > 0 ? min(1, elapsed / incoming) : 1
+        let fadeOut = outgoing > 0 ? min(1, (source.timeRange.duration.seconds - elapsed) / outgoing) : 1
+        let opacity = max(0, min(fadeIn, fadeOut))
+        if opacity < 1 {
+            image = image.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: opacity)]).composited(over: background)
+        }
+        return image
     }
 }
 

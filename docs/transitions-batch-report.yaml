@@ -1,0 +1,28 @@
+scope: first-three-transition-styles
+status: implemented-and-verified
+requirements:
+  - TR-001
+  - TR-002
+  - TR-003
+  - TR-004
+  - TR-005
+  - TR-006
+plan_tasks:
+  T04: delivered-with-600-tick-clip-timing-and-frame-based-transition-durations
+  T05: implemented
+  T06: three-styles-with-enum-dispatcher-not-full-metadata-registry
+  T07: implemented-equal-power-linear-and-midpoint-cut
+  T08: partial-single-boundary-controls-and-single-pass-preview
+verification:
+  project_tests: 9
+  media_tests: 7
+  native_smoke: passed
+  screenshots: inspected-at-1440x900-and-1000x700
+  diagnostics: no-errors
+warnings:
+  - Old app builds cannot open new version-2 saves; use Save As to retain an original.
+  - Incompatible trim/speed edits reject rather than automatically shortening transitions.
+  - Looping, batch application, favorites, keyboard boundary navigation and remaining styles are deferred.
+  - Native smoke invokes controller actions; full mouse interaction automation is not included.
+  - Equal-power mixing is not a peak limiter.
+formal_modernization_gates: not-run

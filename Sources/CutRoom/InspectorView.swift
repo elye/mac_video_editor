@@ -9,16 +9,18 @@ struct InspectorView: View {
             HStack {
                 Text("INSPECTOR").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 Spacer()
-                if editor.selectedClip != nil || editor.selectedAudio != nil {
+                if editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedBoundaryFrom != nil {
                     ToolButton(title: "Project settings", symbol: "slider.horizontal.3") {
                         editor.selectedClipID = nil
                         editor.selectedAudioID = nil
+                        editor.selectedBoundaryFrom = nil
                     }
                 }
             }.padding(.horizontal, 16).frame(height: 42)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if let clip = editor.selectedClip { videoSettings(clip) }
+                    if let from = editor.selectedBoundaryFrom { transitionSettings(after: from) }
+                    else if let clip = editor.selectedClip { videoSettings(clip) }
                     else if let audio = editor.selectedAudio { audioSettings(audio) }
                     else { projectSettings }
                 }.padding(16)
@@ -50,6 +52,11 @@ struct InspectorView: View {
     @ViewBuilder
     private func videoSettings(_ clip: Clip) -> some View {
         Text(editor.media(clip.mediaID)?.name ?? "Video clip").font(.headline).lineLimit(2)
+        if editor.nextClip(after: clip.id) != nil {
+            Button { editor.selectBoundary(after: clip.id) } label: {
+                Label("Transition to Next Clip", systemImage: "rectangle.on.rectangle")
+            }
+        }
         section("Timing") {
             numeric("In", value: clipBinding(\.sourceIn, "Trim start"), range: 0...max(0, clip.sourceOut - 0.05), suffix: "s")
             numeric("Out", value: clipBinding(\.sourceOut, "Trim end"), range: min(clip.sourceIn + 0.05, clip.sourceOut)...max(clip.sourceOut, editor.media(clip.mediaID)?.duration ?? 0), suffix: "s")
@@ -104,6 +111,49 @@ struct InspectorView: View {
             numeric("Volume", value: audioBinding(\.volume, "Audio volume"), range: 0...2, suffix: "x")
             numeric("Fade in", value: audioBinding(\.fadeIn, "Audio fade in"), range: 0...max(0.01, min(5, clip.duration / 2)), suffix: "s")
             numeric("Fade out", value: audioBinding(\.fadeOut, "Audio fade out"), range: 0...max(0.01, min(5, clip.duration / 2)), suffix: "s")
+        }
+    }
+
+    @ViewBuilder
+    private func transitionSettings(after from: UUID) -> some View {
+        let maximum = editor.project.maximumTransitionFrames(after: from)
+        Text("Transition").font(.headline)
+        if let first = editor.project.clips.first(where: { $0.id == from }), let next = editor.nextClip(after: from) {
+            HStack {
+                Text(editor.media(first.mediaID)?.name ?? "Outgoing").lineLimit(1)
+                Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                Text(editor.media(next.mediaID)?.name ?? "Incoming").lineLimit(1)
+            }.font(.caption)
+        }
+        section("Style") {
+            Picker("Transition", selection: Binding<TransitionStyle?>(get: { editor.selectedTransition?.style }, set: editor.setTransition)) {
+                Text("None (Cut)").tag(nil as TransitionStyle?)
+                ForEach(TransitionStyle.allCases, id: \.self) { Text($0.name).tag(Optional($0)) }
+            }.labelsHidden().disabled(maximum == 0)
+            if maximum == 0 { Text("Clips are too short for an overlap.").foregroundStyle(.secondary) }
+        }
+        if let transition = editor.selectedTransition {
+            section("Timing") {
+                Stepper(value: Binding(get: { editor.selectedTransition?.durationFrames ?? transition.durationFrames },
+                                       set: { editor.updateTransition(\.durationFrames, $0, label: "Transition duration") }), in: 1...max(1, maximum)) {
+                    Text("\(transition.durationFrames) frames").monospacedDigit()
+                }
+                Slider(value: Binding(get: { Double(editor.selectedTransition?.durationFrames ?? transition.durationFrames) },
+                                      set: { editor.updateTransition(\.durationFrames, Int($0.rounded()), label: "Transition duration") }), in: 1...Double(max(1, maximum)), step: 1)
+                    .accessibilityLabel("Transition duration in frames")
+                LabeledContent("Overlap", value: String(format: "%.2f s", transition.duration))
+                LabeledContent("Maximum", value: "\(maximum) frames")
+                LabeledContent("Movie duration", value: timecode(editor.project.duration))
+            }
+            section("Source audio") {
+                Picker("Crossfade", selection: Binding(get: { editor.selectedTransition?.audio ?? transition.audio },
+                                                       set: { editor.updateTransition(\.audio, $0, label: "Transition audio") })) {
+                    ForEach(TransitionAudio.allCases, id: \.self) { Text($0.name).tag($0) }
+                }.labelsHidden()
+            }
+            Button(action: editor.previewBoundary) { Label("Preview Transition", systemImage: "play.fill") }
+                .disabled(editor.isBuilding || editor.sourceName != nil)
+            Button(role: .destructive) { editor.setTransition(nil) } label: { Label("Remove Transition", systemImage: "trash") }
         }
     }
 

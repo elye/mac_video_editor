@@ -87,40 +87,58 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public var version = 1
+    public var version = 2
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape
     public var media: [MediaItem] = []
     public var clips: [Clip] = []
     public var audio: [AudioClip] = []
+    public var transitions: [ClipTransition] = []
 
     public init() {}
-    public var duration: Double { clips.reduce(0) { $0 + $1.duration } }
+    public var duration: Double { schedule.last?.end ?? 0 }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, name, format, media, clips, audio, transitions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let storedVersion = try values.decode(Int.self, forKey: .version)
+        guard storedVersion == 1 || storedVersion == 2 else {
+            throw ProjectError.invalid("This project version is not supported.")
+        }
+        name = try values.decode(String.self, forKey: .name)
+        format = try values.decode(CanvasFormat.self, forKey: .format)
+        media = try values.decode([MediaItem].self, forKey: .media)
+        clips = try values.decode([Clip].self, forKey: .clips)
+        audio = try values.decode([AudioClip].self, forKey: .audio)
+        if storedVersion == 2 {
+            transitions = try values.decode([ClipTransition].self, forKey: .transitions)
+        } else if values.contains(.transitions) {
+            let unexpected = try values.decode([ClipTransition].self, forKey: .transitions)
+            guard unexpected.isEmpty else { throw ProjectError.invalid("Version-1 projects cannot contain transitions.") }
+        }
+    }
 
     public func start(of id: UUID) -> Double {
-        var position = 0.0
-        for clip in clips {
-            if clip.id == id { return position }
-            position += clip.duration
-        }
-        return position
+        schedule.first { $0.clip.id == id }?.start ?? duration
     }
 
     public func clip(at time: Double) -> Clip? {
-        var position = 0.0
-        for clip in clips {
-            if time >= position && time < position + clip.duration { return clip }
-            position += clip.duration
-        }
-        return nil
+        activeClips(at: time).last
     }
 
     public mutating func split(at time: Double) throws {
+        guard transition(at: time) == nil else {
+            throw ProjectError.invalid("Remove the transition before splitting inside its overlap.")
+        }
         guard time.isFinite, let index = clips.firstIndex(where: {
             let offset = time - start(of: $0.id)
             return offset > 0.05 && offset < $0.duration - 0.05
         }) else { throw ProjectError.invalid("Place the playhead inside a clip to split it.") }
         let original = clips[index]
+        let previous = self
         let sourceSplit = original.sourceIn + (time - start(of: original.id)) * original.speed
         var right = original
         right.id = UUID()
@@ -129,10 +147,15 @@ public struct Project: Codable, Equatable, Sendable {
         clips[index].sourceOut = sourceSplit
         clips[index].fadeOut = 0
         clips.insert(right, at: index + 1)
+        for boundary in transitions.indices where transitions[boundary].from == original.id {
+            transitions[boundary].from = right.id
+        }
+        do { try validate() }
+        catch { self = previous; throw error }
     }
 
     public func validate() throws {
-        guard version == 1 else { throw ProjectError.invalid("This project version is not supported.") }
+        guard version == 2 else { throw ProjectError.invalid("This project version is not supported.") }
         guard Set(media.map(\.id)).count == media.count,
               Set(clips.map(\.id)).count == clips.count,
               Set(audio.map(\.id)).count == audio.count else {
@@ -163,6 +186,21 @@ public struct Project: Codable, Equatable, Sendable {
                   clip.sourceOut <= item.duration + 0.01, (0...2).contains(clip.volume),
                   clip.fadeIn >= 0, clip.fadeOut >= 0 else {
                 throw ProjectError.invalid("An audio clip has invalid media or trim values.")
+            }
+        }
+        guard Set(transitions.map(\.id)).count == transitions.count,
+              Set(transitions.map(\.from)).count == transitions.count,
+              Set(transitions.map(\.to)).count == transitions.count else {
+            throw ProjectError.invalid("A boundary can contain only one transition.")
+        }
+        for boundary in transitions {
+            guard let index = clips.firstIndex(where: { $0.id == boundary.from }), index + 1 < clips.count,
+                  clips[index + 1].id == boundary.to else {
+                throw ProjectError.invalid("A transition must connect adjacent clips in timeline order.")
+            }
+            guard boundary.durationFrames >= 1,
+                  boundary.durationFrames <= maximumTransitionFrames(after: boundary.from) else {
+                throw ProjectError.invalid("Shorten or remove the transition before making this edit. Its duration cannot exceed half the shorter clip.")
             }
         }
     }

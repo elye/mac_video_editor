@@ -6,11 +6,17 @@ import CutRoomCore
 @MainActor
 enum NativeSmoke {
     static var started = false
+    static var directory: URL {
+        if let path = ProcessInfo.processInfo.environment["CUTROOM_SMOKE_DIRECTORY"] {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/NativeSmoke")
+    }
 
     static func run(_ editor: EditorStore) async {
         guard !started else { return }
         started = true
-        let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/NativeSmoke")
+        let directory = Self.directory
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let source = directory.appendingPathComponent("Original-\(UUID().uuidString).mov")
@@ -40,19 +46,39 @@ enum NativeSmoke {
             try require(editor.project.clips.count == 2, "Delete removes selected clip")
             editor.undo()
             try require(editor.project.clips.count == 3, "Undo restores deleted clip")
+            let beforeTransitions = editor.project.duration
+            let firstID = editor.project.clips[0].id
+            editor.selectBoundary(after: firstID)
+            editor.setTransition(.dissolve)
+            try require(abs(editor.project.duration - (beforeTransitions - 0.5)) < 0.001, "Adding a transition shortens the timeline")
+            editor.undo()
+            try require(editor.project.transitions.isEmpty, "Undo removes transition")
+            editor.redo()
+            editor.updateTransition(\.durationFrames, 18, label: "Transition duration")
+            editor.setTransition(.dipWhite)
+            try require(editor.selectedTransition?.style == .dipWhite, "Replace transition style")
+            editor.undo()
+            try require(editor.selectedTransition?.style == .dissolve, "Undo restores previous style")
+            editor.setTransition(nil)
+            try require(editor.project.transitions.isEmpty, "Remove transition")
+            editor.undo()
+            editor.selectBoundary(after: editor.project.clips[1].id)
+            editor.setTransition(.dipBlack)
+            try require(editor.project.transitions.count == 2, "Consecutive transitions")
             let package = directory.appendingPathComponent("First light.cutroom")
             guard await editor.save(to: package) else { throw ProjectError.invalid(editor.error ?? "Save failed") }
             try await editor.loadProject(from: package)
             try require(editor.project.clips.count == 3 && !editor.dirty, "Saved project reopens")
-            editor.selectClip(editor.project.clips[0].id)
+            try require(editor.project.transitions.count == 2, "Transitions survive save/reopen")
+            editor.selectBoundary(after: editor.project.clips[0].id)
             try await ready(editor)
             guard let item = editor.player.currentItem else { throw ProjectError.invalid("Missing player item") }
             let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
             item.add(output)
-            editor.seek(0.7)
+            editor.seek(1.35)
             editor.togglePlayback()
-            try await Task.sleep(for: .milliseconds(650))
-            try require(editor.player.rate > 0 && editor.playhead > 0.7, "Native playback advances")
+            try await Task.sleep(for: .milliseconds(350))
+            try require(editor.player.rate > 0 && editor.playhead > 1.35, "Native playback advances through overlap")
             guard let buffer = output.copyPixelBuffer(forItemTime: editor.player.currentTime(), itemTimeForDisplay: nil) else {
                 throw ProjectError.invalid("Preview did not produce a video frame")
             }
@@ -73,7 +99,7 @@ enum NativeSmoke {
             try await Task.sleep(for: .milliseconds(250))
             try capture(window, to: directory.appendingPathComponent("compact.png"))
             if let error = editor.error { throw ProjectError.invalid(error) }
-            print("NATIVE SMOKE PASS: import, split, undo/redo, duplicate, reorder, delete, save/reopen, playback, nonblank preview, 1440x900 and 1000x700 snapshots")
+            print("NATIVE SMOKE PASS: import, split, history, duplicate/reorder/delete, transition add/replace/remove/duration, consecutive transitions, save/reopen, overlap playback, nonblank preview, 1440x900 and 1000x700 snapshots")
             print("Evidence: \(directory.path)")
             fflush(stdout)
             exit(0)

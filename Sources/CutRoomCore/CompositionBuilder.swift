@@ -33,36 +33,51 @@ public enum CompositionBuilder {
         try project.validate()
         guard !project.clips.isEmpty else { throw ProjectError.invalid("Add a video clip before previewing or exporting.") }
         let composition = AVMutableComposition()
-        guard let videoTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+          guard let firstTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let secondTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw ProjectError.invalid("Cannot create a video track.")
         }
         let size = CGSize(width: Double(project.format.width) * renderScale, height: Double(project.format.height) * renderScale)
-        var cursor = CMTime.zero
+        let tracks = [firstTrack, secondTrack]
+        let schedule = project.schedule
+        var sources: [FrameSource] = []
         var instructions: [FrameInstruction] = []
         var audioParameters: [AVMutableAudioMixInputParameters] = []
-        for clip in project.clips {
+        for (index, timing) in schedule.enumerated() {
             try Task.checkCancellation()
+            let clip = timing.clip
+            let videoTrack = tracks[index % 2]
+            let cursor = time(timing.start)
             guard let media = project.media.first(where: { $0.id == clip.mediaID }) else { continue }
             let asset = AVURLAsset(url: URL(fileURLWithPath: media.path))
             guard let source = try await asset.loadTracks(withMediaType: .video).first else {
                 throw ProjectError.invalid("No video track in \(media.name). Relink or reimport the media.")
             }
             let range = CMTimeRange(start: time(clip.sourceIn), end: time(clip.sourceOut))
-            let duration = time(clip.duration)
+            let duration = time(timing.duration)
             try videoTrack.insertTimeRange(range, of: source, at: cursor)
             videoTrack.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: duration)
             let transform = try await source.load(.preferredTransform)
-            instructions.append(FrameInstruction(timeRange: CMTimeRange(start: cursor, duration: duration),
-                                                 trackID: videoTrack.trackID, transform: transform, clip: clip,
-                                                 titleImage: makeTitle(clip, size: size)))
+            sources.append(FrameSource(trackID: videoTrack.trackID, transform: transform, clip: clip,
+                                       timeRange: CMTimeRange(start: cursor, duration: duration), titleImage: makeTitle(clip, size: size)))
             if let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first {
                 if let parameter = try await insertAudio(sourceAudio, into: composition, range: range,
                                                   at: cursor, duration: duration, volume: clip.volume,
-                                                  fadeIn: clip.fadeIn, fadeOut: clip.fadeOut) {
+                                                  fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, timing: timing) {
                     audioParameters.append(parameter)
                 }
             }
-            cursor = CMTimeAdd(cursor, duration)
+        }
+        for (index, timing) in schedule.enumerated() {
+            let exclusiveStart = timing.start + (timing.incoming?.duration ?? 0)
+            let exclusiveEnd = timing.end - (timing.outgoing?.duration ?? 0)
+            if exclusiveEnd - exclusiveStart > 0.0001 {
+                instructions.append(FrameInstruction(timeRange: CMTimeRange(start: time(exclusiveStart), end: time(exclusiveEnd)), sources: [sources[index]]))
+            }
+            if let boundary = timing.outgoing {
+                instructions.append(FrameInstruction(timeRange: CMTimeRange(start: time(exclusiveEnd), duration: time(boundary.duration)),
+                                                     sources: [sources[index], sources[index + 1]], transition: boundary))
+            }
         }
         for clip in project.audio where clip.start < project.duration {
             try Task.checkCancellation()
@@ -91,7 +106,7 @@ public enum CompositionBuilder {
 
     private static func insertAudio(_ source: AVAssetTrack, into composition: AVMutableComposition,
                                     range: CMTimeRange, at start: CMTime, duration: CMTime,
-                                    volume: Double, fadeIn: Double, fadeOut: Double) async throws -> AVMutableAudioMixInputParameters? {
+                                    volume: Double, fadeIn: Double, fadeOut: Double, timing: ClipTiming? = nil) async throws -> AVMutableAudioMixInputParameters? {
         let available = CMTimeRangeGetIntersection(range, otherRange: try await source.load(.timeRange))
         guard available.duration.seconds > 0 else { return nil }
         guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -105,6 +120,10 @@ public enum CompositionBuilder {
         track.scaleTimeRange(CMTimeRange(start: insertion, duration: available.duration), toDuration: actualDuration)
         let parameters = AVMutableAudioMixInputParameters(track: track)
         parameters.audioTimePitchAlgorithm = .spectral
+        if let timing, timing.incoming != nil || timing.outgoing != nil {
+            applyTransitionEnvelope(parameters, timing: timing, availableStart: insertion.seconds, availableEnd: CMTimeAdd(insertion, actualDuration).seconds)
+            return parameters
+        }
         parameters.setVolume(Float(volume), at: insertion)
         let incoming = min(fadeIn, actualDuration.seconds / 2)
         let outgoing = min(fadeOut, actualDuration.seconds / 2)
@@ -116,6 +135,48 @@ public enum CompositionBuilder {
                                      timeRange: CMTimeRange(start: CMTimeSubtract(CMTimeAdd(insertion, actualDuration), time(outgoing)), duration: time(outgoing)))
         }
         return parameters
+    }
+
+    private static func applyTransitionEnvelope(_ parameters: AVMutableAudioMixInputParameters, timing: ClipTiming, availableStart: Double, availableEnd: Double) {
+        let start = timing.start
+        let end = timing.end
+        let incomingFade = min(timing.clip.fadeIn, timing.duration / 2)
+        let outgoingFade = min(timing.clip.fadeOut, timing.duration / 2)
+        var boundaries = [availableStart, availableEnd, start + incomingFade, end - outgoingFade]
+        if let transition = timing.incoming {
+            boundaries += [start, start + transition.duration]
+            if transition.audio == .cut { boundaries.append(start + transition.duration / 2) }
+        }
+        if let transition = timing.outgoing {
+            boundaries += [end - transition.duration, end]
+            if transition.audio == .cut { boundaries.append(end - transition.duration / 2) }
+        }
+        let ticks = Set(boundaries.filter { $0 >= availableStart && $0 <= availableEnd }.map { time($0).value }).sorted()
+        func gain(_ seconds: Double) -> Float {
+            var value = timing.clip.volume
+            let elapsed = seconds - start
+            if incomingFade > 0 { value *= max(0, min(1, elapsed / incomingFade)) }
+            if outgoingFade > 0 { value *= max(0, min(1, (end - seconds) / outgoingFade)) }
+            if let transition = timing.incoming {
+                value *= transition.audio.gain(progress: elapsed / transition.duration, incoming: true)
+            }
+            if let transition = timing.outgoing {
+                value *= transition.audio.gain(progress: (seconds - (end - transition.duration)) / transition.duration, incoming: false)
+            }
+            return Float(value)
+        }
+        for (left, right) in zip(ticks, ticks.dropFirst()) where right > left {
+            let first = gain(Double(left) / 600)
+            let last = gain(Double(right) / 600 - 0.0000001)
+            let changing = abs(first - last) > 0.000001
+            let step: Int64 = changing ? 5 : right - left
+            for tick in stride(from: left, to: right, by: Int(step)) {
+                let next = min(right, tick + step)
+                parameters.setVolumeRamp(fromStartVolume: gain(Double(tick) / 600),
+                                         toEndVolume: gain(Double(next) / 600 - 0.0000001),
+                                         timeRange: CMTimeRange(start: CMTime(value: tick, timescale: 600), end: CMTime(value: next, timescale: 600)))
+            }
+        }
     }
 
     private static func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }

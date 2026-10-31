@@ -14,7 +14,10 @@ struct TimelineView: View {
                 ToolButton(title: "Redo", symbol: "arrow.uturn.forward", action: editor.redo).disabled(!editor.canRedo)
                 Divider().frame(height: 18)
                 ToolButton(title: "Split at playhead", symbol: "scissors", action: editor.split).disabled(editor.sourceName != nil || editor.project.clips.isEmpty)
-                ToolButton(title: "Duplicate selection", symbol: "plus.square.on.square", action: editor.duplicate).disabled(!hasSelection)
+                ToolButton(title: "Duplicate selection", symbol: "plus.square.on.square", action: editor.duplicate).disabled(editor.selectedClip == nil && editor.selectedAudio == nil)
+                ToolButton(title: "Transition after selected clip", symbol: "rectangle.on.rectangle") {
+                    if let id = editor.selectedClipID { editor.selectBoundary(after: id) }
+                }.disabled(editor.selectedClipID.flatMap { editor.nextClip(after: $0) } == nil)
                 ToolButton(title: "Delete selection", symbol: "trash", action: editor.deleteSelection).disabled(!hasSelection)
                 ToolButton(title: "Move clip earlier", symbol: "arrow.left") { editor.moveSelection(-1) }.disabled(editor.selectedClip == nil)
                 ToolButton(title: "Move clip later", symbol: "arrow.right") { editor.moveSelection(1) }.disabled(editor.selectedClip == nil)
@@ -38,7 +41,7 @@ struct TimelineView: View {
                         ZStack(alignment: .topLeading) {
                             VStack(alignment: .leading, spacing: 0) {
                                 ruler(width: width)
-                                HStack(spacing: 0) {
+                                ZStack(alignment: .leading) {
                                     ForEach(editor.project.clips) { clip in
                                         ClipStrip(editor: editor, clip: clip, pixelsPerSecond: pixelsPerSecond)
                                             .frame(width: max(1, clip.duration * pixelsPerSecond), height: 68)
@@ -47,8 +50,10 @@ struct TimelineView: View {
                                                 guard let value = values.first else { return false }
                                                 return acceptDrop(value, before: clip.id)
                                             }
+                                            .offset(x: editor.project.start(of: clip.id) * pixelsPerSecond)
                                     }
-                                }.frame(height: 76).frame(maxWidth: .infinity, alignment: .leading)
+                                    ForEach(Array(editor.project.clips.dropLast())) { clip in boundaryControl(after: clip) }
+                                }.frame(width: width, height: 76, alignment: .leading)
                                     .background(Color.white.opacity(0.025))
                                 ForEach(editor.project.audio) { clip in audioStrip(clip, width: width) }
                                 if editor.project.audio.isEmpty { Color.white.opacity(0.015).frame(height: 40) }
@@ -73,7 +78,30 @@ struct TimelineView: View {
         }.disabled(editor.locked)
     }
 
-    private var hasSelection: Bool { editor.selectedClip != nil || editor.selectedAudio != nil }
+    private var hasSelection: Bool { editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedTransition != nil }
+
+    private func boundaryControl(after clip: Clip) -> some View {
+        let transition = editor.project.transitions.first { $0.from == clip.id }
+        let duration = transition?.duration ?? 0
+        let start = editor.project.start(of: clip.id) + clip.duration - duration
+        let width = max(22, duration * pixelsPerSecond)
+        return Button { editor.selectBoundary(after: clip.id) } label: {
+            VStack(spacing: 4) {
+                Image(systemName: transition == nil ? "plus" : "rectangle.on.rectangle")
+                if width > 45, let transition { Text("\(transition.durationFrames)f").font(.system(size: 9, design: .monospaced)) }
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(transition == nil ? Color.white : studioAccent)
+            .frame(width: width, height: transition == nil ? 24 : 64)
+            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedBoundaryFrom == clip.id ? Color.yellow : studioAccent.opacity(0.7)))
+        }
+        .buttonStyle(.plain)
+        .help(transition?.style.name ?? "Add transition")
+        .accessibilityLabel(transition?.style.name ?? "Add transition")
+        .accessibilityIdentifier("transition-\(clip.id)")
+        .offset(x: start * pixelsPerSecond + (duration * pixelsPerSecond - width) / 2)
+    }
 
     private func ruler(width: Double) -> some View {
         let step = pixelsPerSecond < 35 ? 5 : 1
