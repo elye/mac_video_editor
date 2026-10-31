@@ -4,7 +4,6 @@ import CutRoomCore
 struct TimelineView: View {
     @ObservedObject var editor: EditorStore
     @State private var pixelsPerSecond = 65.0
-    @State private var audioDragStart: Double?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,8 +33,8 @@ struct TimelineView: View {
                     HStack(alignment: .top, spacing: 0) {
                         VStack(alignment: .leading, spacing: 0) {
                             Color.clear.frame(height: 30)
-                            Label("Video", systemImage: "film").frame(height: 76)
-                            ForEach(editor.project.audio) { _ in Label("Audio", systemImage: "waveform").frame(height: 40) }
+                            Label("Video", systemImage: "film").frame(height: 110)
+                            ForEach(editor.project.audio) { _ in Label("Audio", systemImage: "waveform").frame(height: 80) }
                             if editor.project.audio.isEmpty { Label("Audio", systemImage: "waveform").frame(height: 40) }
                         }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.leading, 14).frame(width: 84, alignment: .leading)
                         ZStack(alignment: .topLeading) {
@@ -44,8 +43,7 @@ struct TimelineView: View {
                                 ZStack(alignment: .leading) {
                                     ForEach(editor.project.clips) { clip in
                                         ClipStrip(editor: editor, clip: clip, pixelsPerSecond: pixelsPerSecond)
-                                            .frame(width: max(1, clip.duration * pixelsPerSecond), height: 68)
-                                            .draggable("clip:\(clip.id.uuidString)")
+                                            .frame(width: max(1, clip.duration * pixelsPerSecond), height: 102)
                                             .dropDestination(for: String.self) { values, _ in
                                                 guard let value = values.first else { return false }
                                                 return acceptDrop(value, before: clip.id)
@@ -53,14 +51,14 @@ struct TimelineView: View {
                                             .offset(x: editor.project.start(of: clip.id) * pixelsPerSecond)
                                     }
                                     ForEach(Array(editor.project.clips.dropLast())) { clip in boundaryControl(after: clip) }
-                                }.frame(width: width, height: 76, alignment: .leading)
+                                }.frame(width: width, height: 110, alignment: .leading)
                                     .background(Color.white.opacity(0.025))
                                 ForEach(editor.project.audio) { clip in audioStrip(clip, width: width) }
                                 if editor.project.audio.isEmpty { Color.white.opacity(0.015).frame(height: 40) }
                                 Color.clear.frame(height: 28)
                             }
                             if editor.sourceName == nil && !editor.project.clips.isEmpty {
-                                Rectangle().fill(Color.white.opacity(0.85)).frame(width: 1, height: CGFloat(114 + max(1, editor.project.audio.count) * 40))
+                                Rectangle().fill(Color.white.opacity(0.85)).frame(width: 1, height: CGFloat(140 + max(1, editor.project.audio.count) * 80))
                                     .overlay(alignment: .top) { Image(systemName: "arrowtriangle.down.fill").font(.system(size: 10)).offset(y: -2) }
                                     .offset(x: min(editor.playhead, editor.project.duration) * pixelsPerSecond)
                                     .allowsHitTesting(false)
@@ -92,7 +90,7 @@ struct TimelineView: View {
             }
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(transition == nil ? Color.white : studioAccent)
-            .frame(width: width, height: transition == nil ? 24 : 64)
+            .frame(width: width, height: 30)
             .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedBoundaryFrom == clip.id ? Color.yellow : studioAccent.opacity(0.7)))
         }
@@ -100,7 +98,7 @@ struct TimelineView: View {
         .help(transition?.style.name ?? "Add transition")
         .accessibilityLabel(transition?.style.name ?? "Add transition")
         .accessibilityIdentifier("transition-\(clip.id)")
-        .offset(x: start * pixelsPerSecond + (duration * pixelsPerSecond - width) / 2)
+        .offset(x: start * pixelsPerSecond + (duration * pixelsPerSecond - width) / 2, y: -34)
     }
 
     private func ruler(width: Double) -> some View {
@@ -123,23 +121,10 @@ struct TimelineView: View {
     private func audioStrip(_ clip: AudioClip, width: Double) -> some View {
         HStack(spacing: 0) {
             Color.clear.frame(width: min(clip.start * pixelsPerSecond, width - 24))
-            HStack(spacing: 6) {
-                Image(systemName: "waveform")
-                Text(editor.media(clip.mediaID)?.name ?? "Audio").lineLimit(1)
-                Spacer(minLength: 0)
-            }.font(.system(size: 10)).padding(.horizontal, 8)
-                .frame(width: max(24, min(clip.duration, max(0, editor.project.duration - clip.start)) * pixelsPerSecond), height: 28)
-                .background(studioAccent.opacity(0.25), in: RoundedRectangle(cornerRadius: 4))
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedAudioID == clip.id ? Color.white : studioAccent.opacity(0.6), lineWidth: 1))
-                .contentShape(Rectangle())
-                .onTapGesture { editor.selectAudio(clip.id) }
-                .gesture(DragGesture(minimumDistance: 5, coordinateSpace: .named("timeline"))
-                    .onChanged { value in
-                        if audioDragStart == nil { audioDragStart = clip.start; editor.selectAudio(clip.id) }
-                        editor.updateAudio(\.start, max(0, min(editor.project.duration, (audioDragStart ?? 0) + value.translation.width / pixelsPerSecond)), label: "Move audio")
-                    }.onEnded { _ in audioDragStart = nil })
+            AudioTimelineStrip(editor: editor, clip: clip, pixelsPerSecond: pixelsPerSecond)
+                .frame(width: max(24, min(clip.duration, max(0, editor.project.duration - clip.start)) * pixelsPerSecond), height: 72)
             Spacer(minLength: 0)
-        }.frame(height: 40).frame(width: width, alignment: .leading).clipped()
+        }.frame(height: 80).frame(width: width, alignment: .leading).clipped()
     }
 
     private func acceptDrop(_ value: String, before destination: UUID?) -> Bool {
@@ -165,6 +150,7 @@ struct ClipStrip: View {
     let clip: Clip
     let pixelsPerSecond: Double
     @State private var trimOrigin: Double?
+    @State private var showSettings = false
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
@@ -177,18 +163,31 @@ struct ClipStrip: View {
                     }
                 } else { Color.blue.opacity(0.3) }
             }.clipped()
-            HStack(spacing: 4) {
-                if !clip.title.isEmpty { Image(systemName: "textformat") }
-                if clip.volume == 0 { Image(systemName: "speaker.slash.fill") }
-                Text(editor.media(clip.mediaID)?.name ?? "Clip").lineLimit(1)
-                if clip.speed != 1 { Text("\(clip.speed, specifier: "%.2g")x") }
-            }.font(.system(size: 10, weight: .medium)).padding(.horizontal, 10).frame(height: 22).frame(maxWidth: .infinity, alignment: .leading).background(.black.opacity(0.7))
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    if !clip.title.isEmpty { Image(systemName: "textformat") }
+                    Image(systemName: clip.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2")
+                    Text(editor.media(clip.mediaID)?.name ?? "Clip").lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text("\(Int(clip.volume * 100))%").monospacedDigit()
+                    if clip.speed != 1 { Text("\(clip.speed, specifier: "%.2g")x") }
+                }.font(.system(size: 10, weight: .medium)).padding(.horizontal, 10)
+                    .frame(height: 52).frame(maxWidth: .infinity, alignment: .leading).background(.black.opacity(0.45))
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { editor.selectClip(clip.id); showSettings = true }
+                    .onTapGesture { editor.selectClip(clip.id) }
+                    .draggable("clip:\(clip.id.uuidString)")
+                TimelineVolumeView(editor: editor, clip: clip.audioEnvelope) { editor.selectClip(clip.id) }
+                    .frame(height: 44).padding(.horizontal, 8)
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedClipID == clip.id ? Color.yellow : Color.blue.opacity(0.7), lineWidth: 2))
         .overlay(alignment: .leading) { if editor.selectedClipID == clip.id { trimHandle(leading: true) } }
         .overlay(alignment: .trailing) { if editor.selectedClipID == clip.id { trimHandle(leading: false) } }
         .contentShape(Rectangle()).onTapGesture { editor.selectClip(clip.id) }
+        .contextMenu { TimelineClipMenu(editor: editor, id: clip.id, video: true) { showSettings = true } }
+        .popover(isPresented: $showSettings) { InspectorView(editor: editor).frame(width: 310, height: 540) }
         .help("\(editor.media(clip.mediaID)?.name ?? "Clip") - \(timecode(clip.duration))")
     }
 
@@ -206,5 +205,44 @@ struct ClipStrip: View {
                         editor.updateClip(\.sourceOut, max(clip.sourceIn + 0.05, min(position, editor.media(clip.mediaID)?.duration ?? clip.sourceOut)), label: "Trim end")
                     }
                 }.onEnded { _ in trimOrigin = nil })
+    }
+}
+
+private struct AudioTimelineStrip: View {
+    @ObservedObject var editor: EditorStore
+    let clip: AudioClip
+    let pixelsPerSecond: Double
+    @State private var dragStart: Double?
+    @State private var showSettings = false
+
+    private var visibleEnvelope: AudioClip {
+        var result = clip
+        result.sourceOut = clip.sourceIn + min(clip.duration, max(0.001, editor.project.duration - clip.start))
+        return result
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: clip.volume == 0 ? "speaker.slash.fill" : "waveform")
+                Text(editor.media(clip.mediaID)?.name ?? "Audio").lineLimit(1)
+                Spacer(minLength: 0)
+                Text("\(Int(clip.volume * 100))%").monospacedDigit()
+            }.font(.system(size: 10)).padding(.horizontal, 8).frame(height: 26)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { editor.selectAudio(clip.id); showSettings = true }
+                .onTapGesture { editor.selectAudio(clip.id) }
+                .gesture(DragGesture(minimumDistance: 5, coordinateSpace: .named("timeline"))
+                    .onChanged { value in
+                        if dragStart == nil { dragStart = clip.start; editor.selectAudio(clip.id) }
+                        editor.updateAudio(\.start, max(0, min(editor.project.duration, (dragStart ?? 0) + value.translation.width / pixelsPerSecond)), label: "Move audio")
+                    }.onEnded { _ in dragStart = nil })
+            TimelineVolumeView(editor: editor, clip: visibleEnvelope) { editor.selectAudio(clip.id) }
+                .frame(height: 44).padding(.horizontal, 3)
+        }.background(studioAccent.opacity(0.25), in: RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedAudioID == clip.id ? Color.white : studioAccent.opacity(0.6)))
+            .contextMenu { TimelineClipMenu(editor: editor, id: clip.id, video: false) { showSettings = true } }
+            .popover(isPresented: $showSettings) { InspectorView(editor: editor).frame(width: 310, height: 540) }
     }
 }

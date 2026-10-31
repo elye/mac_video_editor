@@ -256,6 +256,25 @@ final class MediaTests: XCTestCase {
             XCTAssertEqual(try audioRMS(adjusted, from: 0.48, to: 0.52), 0.0707 * volume, accuracy: 0.005, "Source volume \(volume)")
         }
         project.clips[0].volume = 0
+        var videoAutomation = project
+        videoAutomation.clips[0].volume = 1
+        videoAutomation.clips[0].speed = 2
+        videoAutomation.clips[0].volumePoints = [VolumePoint(time: 0, gain: 0), VolumePoint(time: 2, gain: 1)]
+        let fastAutomation = try await CompositionBuilder.build(videoAutomation, renderScale: 1.0 / 6)
+        XCTAssertEqual(try audioRMS(fastAutomation, from: 0.48, to: 0.52), 0.03535, accuracy: 0.006)
+        videoAutomation.clips[0].speed = 1
+        videoAutomation.clips[0].fadeIn = 1
+        videoAutomation.clips[0].volumePoints = [VolumePoint(time: 0, gain: 1), VolumePoint(time: 1, gain: 0), VolumePoint(time: 2, gain: 1)]
+        let opposingRamps = try await CompositionBuilder.build(videoAutomation, renderScale: 1.0 / 6)
+        XCTAssertEqual(try audioRMS(opposingRamps, from: 0.48, to: 0.52), 0.017675, accuracy: 0.004)
+        videoAutomation.clips[0].fadeIn = 0
+        videoAutomation.clips[0].volumePoints = [VolumePoint(time: 0, gain: 0.5)]
+        var incomingClip = videoAutomation.clips[0]
+        incomingClip.id = UUID()
+        videoAutomation.clips.append(incomingClip)
+        videoAutomation.transitions = [ClipTransition(from: videoAutomation.clips[0].id, to: incomingClip.id, durationFrames: 18)]
+        let mixedAutomation = try await CompositionBuilder.build(videoAutomation, renderScale: 1.0 / 6)
+        XCTAssertEqual(try audioRMS(mixedAutomation, from: 1.68, to: 1.72), 0.05, accuracy: 0.006)
         var music = AudioClip(mediaID: media.id, sourceOut: 2)
         music.volume = 1
         music.volumePoints = [VolumePoint(time: 0, gain: 0), VolumePoint(time: 1, gain: 1), VolumePoint(time: 2, gain: 0)]

@@ -15,6 +15,7 @@
 | [TimelineView.swift](../Sources/CutRoom/TimelineView.swift) | Time-scaled video/audio lanes, gestures, trim, seek, reorder |
 | [InspectorView.swift](../Sources/CutRoom/InspectorView.swift) | Model-backed editing controls |
 | [VolumeEnvelopeView.swift](../Sources/CutRoom/VolumeEnvelopeView.swift) | Music automation graph, draggable points, precise time/level controls |
+| [TimelineVolumeView.swift](../Sources/CutRoom/TimelineVolumeView.swift) | Shared on-clip video/music volume curve, mouse gestures, context menus |
 | [CutRoomApp.swift](../Sources/CutRoom/CutRoomApp.swift) | App lifecycle, Finder document open, menu commands |
 | [NativeSmoke.swift](../Sources/CutRoom/NativeSmoke.swift) | Explicitly invoked native-runtime smoke harness |
 
@@ -37,6 +38,7 @@ For example, a new vignette setting would become a validated clip property and a
 - Transitions belong to ordered adjacent clip IDs. Editing removes orphaned boundaries; invalid durations reject the edit. Splits inside overlap regions are blocked; other splits transfer outgoing boundaries to the right piece and validate atomically.
 - Audio layers have an independent start and source range. They are truncated at project duration; later audio does not extend the film.
 - `AudioClip.volumePoints` stores source-time seconds and gain multipliers (0...2), with linear interpolation and held outer levels. Absent/empty points mean unity gain. Points survive trimming, moving, and duplication. Validation limits each clip to 512 uniquely identified points at distinct times separated by at least 1/600 second.
+- `Clip.volumePoints` uses the same contract via `audioEnvelope`. Video gain evaluates at `sourceIn + elapsed * speed`, then multiplies clip fades and transition gains. Splitting video or music retains source-anchored points on both halves; outer fades stay at the original outer ends. Timeline headers own movement/settings gestures; lower strips own gain/point gestures. Context actions select their explicit target before mutation.
 - Music envelope gains multiply base volume and fade gains. The shared audio mix emits linear ramps between points and subdivides only fade regions into 1/120-second segments for products of ramps. Preview and export share this mix. Dragging uses local draft state and commits on release, avoiding a composition rebuild for every mouse movement.
 
 ## Project Format
@@ -53,7 +55,7 @@ In memory, media paths are absolute; the serialized portable package uses relati
 
 All imported library media is copied, not just used clips. Repeated saves currently copy the whole package. Source relinking and deduplication are roadmap items. Recovery JSON is separate and stores working absolute paths; it is not a portable backup of unsaved source media.
 
-Current saves use version 3 for music volume automation. The decoder migrates versions 1 and 2, treating absent volume points as unity gain; version 1 also receives an empty transition list. Earlier app builds reject version 3 instead of silently discarding automation. Unknown versions/styles and malformed values are rejected. The [first transition implementation record](transitions-first-release.md) describes the historical version-2 release.
+Current saves use version 4 for video and music volume automation. The decoder migrates versions 1 through 3, treating absent volume points as unity gain; version 1 also receives an empty transition list. Earlier app builds reject version 4 instead of silently discarding video automation. Unknown versions/styles and malformed values are rejected. The [first transition implementation record](transitions-first-release.md) describes the historical version-2 release.
 
 ## Concurrency And Rendering
 
@@ -73,6 +75,6 @@ zsh scripts/build-app.sh
 dist/CutRoom.app/Contents/MacOS/CutRoom --smoke-test
 ```
 
-Extend the existing test files rather than adding a new harness per feature. The native smoke exercises controller actions and the actual player, but does not simulate mouse gestures or validate native file-dialog interaction. It generates isolated artifacts under `.build/NativeSmoke` and exits with a failure code if a check fails.
+Extend the existing test files rather than adding a new harness per feature. The native smoke exercises controller actions, the actual player, and mouse-driven volume-line drag, point insertion/drag on video and music, and double-click settings. Test-only NSView frame probes target the rendered graphs; ordinary app runs do not create probes. Full context-menu selection, clip reordering/trim gestures, and native file dialogs still need manual acceptance. Artifacts are isolated under `.build/NativeSmoke`; failures exit nonzero.
 
 For manual acceptance, import representative phone/camera clips and music, trim from both ends, split at a non-keyframe, undo deletion while the inspector is open, mix audio, save/reopen, export, cancel a longer export, and compare the exported movie against preview. Also test malformed files, moved unsaved sources, low disk space, and application close with unsaved edits.

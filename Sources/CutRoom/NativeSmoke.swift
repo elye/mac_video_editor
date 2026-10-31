@@ -6,6 +6,7 @@ import CutRoomCore
 @MainActor
 enum NativeSmoke {
     static var started = false
+    static var volumeViews: [UUID: NSView] = [:]
     static var directory: URL {
         if let path = ProcessInfo.processInfo.environment["CUTROOM_SMOKE_DIRECTORY"] {
             return URL(fileURLWithPath: path, isDirectory: true)
@@ -71,6 +72,8 @@ enum NativeSmoke {
             editor.updateClip(\.volume, 0, label: "Mute source")
             try require(editor.selectedClip?.volume == 0, "Source mute")
             editor.updateClip(\.volume, 0.5, label: "Soften source")
+            editor.setVolumePoint(time: 0.5, gain: 0.3)
+            try require(editor.selectedClip?.volumePoints?.count == 3, "Video volume automation")
             editor.updateClip(\.fadeIn, 0.4, label: "Opening fade")
             editor.selectClip(editor.project.clips.last!.id)
             editor.updateClip(\.fadeOut, 0.4, label: "Closing fade")
@@ -94,6 +97,11 @@ enum NativeSmoke {
             try require(editor.selectedAudio?.volumePoints?.count == 4, "Undo restores point")
             editor.redo()
             editor.undo()
+            editor.seek(2.5)
+            editor.split()
+            try require(editor.project.audio.count == 2, "Split selected music")
+            editor.undo()
+            try require(editor.project.audio.count == 1, "Undo music split")
             let package = directory.appendingPathComponent("First light.cutroom")
             guard await editor.save(to: package) else { throw ProjectError.invalid(editor.error ?? "Save failed") }
             try await editor.loadProject(from: package)
@@ -136,8 +144,9 @@ enum NativeSmoke {
             window.setContentSize(NSSize(width: 1000, height: 700))
             try await Task.sleep(for: .milliseconds(250))
             try capture(window, to: directory.appendingPathComponent("music-compact.png"))
+            try await timelineMouseChecks(editor, window: window)
             if let error = editor.error { throw ProjectError.invalid(error) }
-            print("NATIVE SMOKE PASS: import, split, source volume/mute, opening/closing fades, music points add/move/delete/history/persistence, transitions, overlap playback, nonblank preview, 1440x900 and 1000x700 snapshots")
+            print("NATIVE SMOKE PASS: video/music split and automation, history/persistence, transitions, playback, mouse volume-line drag, double-click point insertion, video/music point drag, clip settings popover, desktop/compact layouts")
             print("Evidence: \(directory.path)")
             fflush(stdout)
             exit(0)
@@ -146,6 +155,63 @@ enum NativeSmoke {
             fflush(stdout)
             exit(1)
         }
+    }
+
+    private static func timelineMouseChecks(_ editor: EditorStore, window: NSWindow) async throws {
+        let id = editor.project.clips.last!.id
+        guard let view = volumeViews[id] else {
+            throw ProjectError.invalid("Timeline volume frame probe missing")
+        }
+        let frame = view.convert(view.bounds, to: nil)
+        try require(frame.width > 100 && frame.height < 80, "Timeline graph hit region")
+        let start = CGPoint(x: frame.midX, y: frame.minY + 22)
+        try await mouse(window, type: .leftMouseDown, at: start)
+        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: start.x, y: start.y + 8))
+        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: start.x, y: start.y + 8))
+        try require((editor.project.clips.last?.volume ?? 0) > 1.2, "Dragging video volume line changes gain")
+        let point = CGPoint(x: frame.minX + frame.width * 0.25, y: frame.minY + 16)
+        try await mouse(window, type: .leftMouseDown, at: point)
+        try await mouse(window, type: .leftMouseUp, at: point)
+        try await mouse(window, type: .leftMouseDown, at: point, clicks: 2)
+        try await mouse(window, type: .leftMouseUp, at: point, clicks: 2)
+        try require(editor.project.clips.last?.volumePoints?.count == 3, "Double-click on timeline adds a point")
+        let added = editor.project.clips.last!.volumePoints!.sorted { $0.time < $1.time }[1]
+        try await mouse(window, type: .leftMouseDown, at: point)
+        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: point.x, y: point.y + 6))
+        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: point.x, y: point.y + 6))
+        try require((editor.project.clips.last?.volumePoints?.first(where: { $0.id == added.id })?.gain ?? 0) > added.gain + 0.1, "Dragging a video point adjusts its level")
+        let music = editor.project.audio[0]
+        guard let musicView = volumeViews[music.id], let musicPoint = music.volumePoints?.first(where: { $0.time == 3 }) else {
+            throw ProjectError.invalid("Music point test fixture missing")
+        }
+        let musicFrame = musicView.convert(musicView.bounds, to: nil)
+        let musicPosition = CGPoint(x: musicFrame.minX + 6 + (musicPoint.time - music.sourceIn) / music.duration * (musicFrame.width - 12),
+                                    y: musicFrame.minY + 6 + music.volume * musicPoint.gain / 2 * (musicFrame.height - 12))
+        try await mouse(window, type: .leftMouseDown, at: musicPosition)
+        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: musicPosition.x, y: musicPosition.y + 8))
+        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: musicPosition.x, y: musicPosition.y + 8))
+        try require((editor.project.audio[0].volumePoints?.first(where: { $0.id == musicPoint.id })?.gain ?? 0) > musicPoint.gain + 0.1, "Dragging a music point adjusts its level")
+        try require(editor.project.audio[0].start == music.start, "Point dragging does not move the music clip")
+        try capture(window, to: directory.appendingPathComponent("timeline-mouse.png"))
+        let visibleWindows = Set(NSApp.windows.filter(\.isVisible).map(\.windowNumber))
+        let header = CGPoint(x: musicFrame.midX, y: musicFrame.maxY + 13)
+        try await mouse(window, type: .leftMouseDown, at: header)
+        try await mouse(window, type: .leftMouseUp, at: header)
+        try await mouse(window, type: .leftMouseDown, at: header, clicks: 2)
+        try await mouse(window, type: .leftMouseUp, at: header, clicks: 2)
+        guard let popover = NSApp.windows.first(where: { $0.isVisible && !visibleWindows.contains($0.windowNumber) && $0.frame.width > 250 }) else {
+            throw ProjectError.invalid("Double-click on clip header did not open settings")
+        }
+        try capture(popover, to: directory.appendingPathComponent("clip-settings.png"))
+    }
+
+    private static func mouse(_ window: NSWindow, type: NSEvent.EventType, at location: CGPoint, clicks: Int = 1) async throws {
+        guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: clicks, pressure: 1) else {
+            throw ProjectError.invalid("Cannot create mouse event")
+        }
+        NSApp.postEvent(event, atStart: false)
+        try await Task.sleep(for: .milliseconds(100))
     }
 
     private static func require(_ condition: Bool, _ message: String) throws {

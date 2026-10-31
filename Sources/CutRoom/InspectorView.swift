@@ -62,6 +62,7 @@ struct InspectorView: View {
         section("Source audio") {
             numeric("Volume", value: clipBinding(\.volume, "Volume"), range: 0...2, suffix: "x")
             Toggle("Mute", isOn: Binding(get: { clip.volume == 0 }, set: { editor.updateClip(\.volume, $0 ? 0 : 1, label: "Mute") }))
+            DisclosureGroup("Volume points") { VolumeEnvelopeView(editor: editor, clip: clip.audioEnvelope).id(clip.id) }
         }
         section("Start & end transitions") {
             numeric("Fade in from black", value: clipBinding(\.fadeIn, "Fade in"), range: 0...max(0.01, min(3, clip.duration / 2)), suffix: "s")
@@ -105,6 +106,8 @@ struct InspectorView: View {
     @ViewBuilder
     private func audioSettings(_ clip: AudioClip) -> some View {
         Text(editor.media(clip.mediaID)?.name ?? "Audio clip").font(.headline).lineLimit(2)
+        Button(action: editor.split) { Label("Split at Playhead", systemImage: "scissors") }
+            .disabled(editor.sourceName != nil || editor.playhead <= clip.start + 0.05 || editor.playhead >= clip.start + clip.duration - 0.05)
         section("Volume envelope") {
             VolumeEnvelopeView(editor: editor, clip: clip).id(clip.id)
         }

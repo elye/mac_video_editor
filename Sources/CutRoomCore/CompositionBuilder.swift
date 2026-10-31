@@ -125,7 +125,7 @@ public enum CompositionBuilder {
                                availableStart: insertion.seconds, availableEnd: CMTimeAdd(insertion, actualDuration).seconds)
             return parameters
         }
-        if let timing, timing.incoming != nil || timing.outgoing != nil {
+        if let timing, timing.incoming != nil || timing.outgoing != nil || !(timing.clip.volumePoints ?? []).isEmpty {
             applyTransitionEnvelope(parameters, timing: timing, availableStart: insertion.seconds, availableEnd: CMTimeAdd(insertion, actualDuration).seconds)
             return parameters
         }
@@ -174,6 +174,7 @@ public enum CompositionBuilder {
         let incomingFade = min(timing.clip.fadeIn, timing.duration / 2)
         let outgoingFade = min(timing.clip.fadeOut, timing.duration / 2)
         var boundaries = [availableStart, availableEnd, start + incomingFade, end - outgoingFade]
+        boundaries += (timing.clip.volumePoints ?? []).map { start + ($0.time - timing.clip.sourceIn) / timing.clip.speed }
         if let transition = timing.incoming {
             boundaries += [start, start + transition.duration]
             if transition.audio == .cut { boundaries.append(start + transition.duration / 2) }
@@ -186,6 +187,7 @@ public enum CompositionBuilder {
         func gain(_ seconds: Double) -> Float {
             var value = timing.clip.volume
             let elapsed = seconds - start
+            value *= timing.clip.audioEnvelope.envelopeGain(at: timing.clip.sourceIn + elapsed * timing.clip.speed)
             if incomingFade > 0 { value *= max(0, min(1, elapsed / incomingFade)) }
             if outgoingFade > 0 { value *= max(0, min(1, (end - seconds) / outgoingFade)) }
             if let transition = timing.incoming {
@@ -199,7 +201,8 @@ public enum CompositionBuilder {
         for (left, right) in zip(ticks, ticks.dropFirst()) where right > left {
             let first = gain(Double(left) / 600)
             let last = gain(Double(right) / 600 - 0.0000001)
-            let changing = abs(first - last) > 0.000001
+            let middle = gain(Double(left + right) / 1200)
+            let changing = abs(first - last) > 0.000001 || abs(first - middle) > 0.000001
             let step: Int64 = changing ? 5 : right - left
             for tick in stride(from: left, to: right, by: Int(step)) {
                 let next = min(right, tick + step)

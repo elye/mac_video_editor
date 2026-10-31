@@ -63,10 +63,45 @@ final class ProjectTests: XCTestCase {
         audio[0].removeValue(forKey: "volumePoints")
         json["audio"] = audio
         let migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(migrated.version, 3)
+        XCTAssertEqual(migrated.version, 4)
         XCTAssertEqual(migrated.audio[0].envelopeGain(at: 2), 1)
         project.audio[0].volumePoints?.append(VolumePoint(time: 4, gain: 1))
         XCTAssertThrowsError(try project.validate())
+    }
+
+    func testVideoAutomationAndMusicSplit() throws {
+        var project = fixture()
+        project.clips[0].volumePoints = [VolumePoint(time: 0, gain: 0), VolumePoint(time: 10, gain: 2)]
+        try project.split(at: 4)
+        XCTAssertEqual(project.clips[0].audioEnvelope.envelopeGain(at: 4), 0.8)
+        XCTAssertEqual(project.clips[1].audioEnvelope.envelopeGain(at: 4), 0.8)
+        var music = AudioClip(mediaID: project.media[0].id, sourceOut: 9)
+        music.sourceIn = 1
+        music.start = 2
+        music.fadeIn = 1
+        music.fadeOut = 1
+        music.volumePoints = project.clips[0].volumePoints
+        project.audio = [music]
+        try project.splitAudio(music.id, at: 5)
+        XCTAssertEqual(project.audio[0].sourceOut, 4)
+        XCTAssertEqual(project.audio[1].sourceIn, 4)
+        XCTAssertEqual(project.audio[1].start, 5)
+        XCTAssertEqual(project.audio[0].fadeOut, 0)
+        XCTAssertEqual(project.audio[1].fadeIn, 0)
+        XCTAssertEqual(project.audio[0].volumePoints, project.audio[1].volumePoints)
+        try project.validate()
+        let original = project
+        XCTAssertThrowsError(try project.splitAudio(music.id, at: 2))
+        XCTAssertEqual(project, original)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as? [String: Any])
+        json["version"] = 3
+        var clips = try XCTUnwrap(json["clips"] as? [[String: Any]])
+        for index in clips.indices { clips[index].removeValue(forKey: "volumePoints") }
+        json["clips"] = clips
+        let migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(migrated.version, 4)
+        XCTAssertNil(migrated.clips[0].volumePoints)
+        XCTAssertEqual(migrated.audio, project.audio)
     }
 
     func testInvalidValuesAreRejected() {
@@ -141,7 +176,7 @@ final class ProjectTests: XCTestCase {
         json["version"] = 1
         json.removeValue(forKey: "transitions")
         var migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(migrated.version, 3)
+        XCTAssertEqual(migrated.version, 4)
         XCTAssertTrue(migrated.transitions.isEmpty)
         XCTAssertEqual(migrated.clips, original.clips)
         try migrated.split(at: 5)

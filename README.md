@@ -47,7 +47,16 @@ Transitions overlap the selected clip ranges and shorten the movie: two five-sec
 
 Source audio supports equal-power crossfade, linear crossfade, or a switch at the overlap midpoint. Equal-power mixing can increase peaks for correlated loud signals; it is not a limiter. Clip titles and existing fades participate in the rendered transition. This release offers a single-pass preview; looping, batch application, favorites, and other transition families remain planned.
 
-Existing version-1 and version-2 projects open automatically; saved projects now use version 3 to preserve music automation and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
+Existing version-1, version-2, and version-3 projects open automatically; saved projects now use version 4 to preserve video and music automation and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
+
+## Edit Directly On Timeline Clips
+
+- **Single-click** a clip to select it. **Double-click its upper name area** to open clip settings in a popover, including precise trims, volume, fades, and other adjustments.
+- **Right-click** either video or music for split at playhead, volume/mute, add a volume point at the playhead, reset points, fades, duplicate, delete, and settings. Video menus also offer transitions to the next clip. Transition duration/audio remain adjustable through Transition Settings.
+- **Drag the green line** in the clip's lower strip up/down to change its overall volume. The name area shows the base volume percentage. With automation, dragging the line scales the envelope using that base volume.
+- **Double-click the lower strip** to add a volume point at that position. Drag a dot vertically to change its level or horizontally to change its time. **Right-click a dot > Delete Volume Point** to remove it. Adjacent dots cannot cross. Changes apply when the drag ends and support undo/redo.
+- **Move clips using the upper name area**, not the volume strip. Video edge handles still trim selected clips. Music can now be split at the playhead too; its points remain anchored to the source across both halves.
+- Video automation follows source trim/speed and multiplies source fades and transition crossfades. The timeline line shows the envelope times base volume, not the additional fade/crossfade envelope or a measured audio waveform. The Inspector graph shows the relative point multiplier. Very short clips may require zooming in for individual points.
 
 ## Sound, Splitting, And Endpoint Fades
 
@@ -68,7 +77,7 @@ Existing version-1 and version-2 projects open automatically; saved projects now
 - Source orientation, fit-to-canvas framing, and centered zoom/crop.
 - Static centered or lower-third titles; fades to/from black and audio fades.
 - Cross-dissolve, dip-to-black, and dip-to-white transitions with frame-based duration and audio crossfade controls.
-- Music volume envelopes with draggable points, linear ramps, numeric adjustments, and undo/redo.
+- Video and music volume envelopes with on-clip draggable lines/points, linear ramps, numeric adjustments, and undo/redo.
 - Portable projects, local recovery, and MP4 rendering.
 
 ## Scope And Roadmap
