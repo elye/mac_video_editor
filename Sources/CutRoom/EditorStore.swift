@@ -233,6 +233,45 @@ final class EditorStore: ObservableObject {
         }
     }
 
+    @discardableResult
+    func setVolumePoint(_ id: UUID? = nil, time: Double, gain: Double) -> UUID? {
+        guard let clip = selectedAudio, time.isFinite, gain.isFinite, clip.duration >= 1.0 / 600 else { return nil }
+        var points = clip.volumePoints ?? []
+        if points.isEmpty {
+            points = [VolumePoint(time: clip.sourceIn, gain: 1), VolumePoint(time: clip.sourceOut, gain: 1)]
+        }
+        var position = min(clip.sourceOut, max(clip.sourceIn, (time * 600).rounded() / 600))
+        let target = id ?? points.first(where: { abs($0.time - position) < 1.0 / 600 })?.id
+        if let target, let original = points.first(where: { $0.id == target }) {
+            let lower = points.filter { $0.time < original.time }.map(\.time).max().map { $0 + 1.0 / 600 } ?? clip.sourceIn
+            let upper = points.filter { $0.time > original.time }.map(\.time).min().map { $0 - 1.0 / 600 } ?? clip.sourceOut
+            position = min(upper, max(lower, position))
+        }
+        let pointID: UUID
+        if let target, let index = points.firstIndex(where: { $0.id == target }) {
+            points[index].time = position
+            points[index].gain = min(2, max(0, gain))
+            pointID = target
+        } else {
+            let point = VolumePoint(time: position, gain: min(2, max(0, gain)))
+            points.append(point)
+            pointID = point.id
+        }
+        if id == nil { lastEdit = "" }
+        updateAudio(\.volumePoints, points.sorted { $0.time < $1.time }, label: id == nil ? "Add volume point" : "Adjust volume point")
+        return selectedAudio?.volumePoints?.contains(where: { $0.id == pointID }) == true ? pointID : nil
+    }
+
+    func removeVolumePoint(_ id: UUID) {
+        lastEdit = ""
+        updateAudio(\.volumePoints, selectedAudio?.volumePoints?.filter { $0.id != id }, label: "Remove volume point")
+    }
+
+    func clearVolumePoints() {
+        lastEdit = ""
+        updateAudio(\.volumePoints, nil, label: "Reset volume envelope")
+    }
+
     func split() {
         guard sourceName == nil else { return }
         var candidate = project

@@ -90,7 +90,7 @@ public enum CompositionBuilder {
             if let parameter = try await insertAudio(source, into: composition,
                                               range: CMTimeRange(start: time(clip.sourceIn), duration: time(duration)),
                                               at: time(clip.start), duration: time(duration), volume: clip.volume,
-                                              fadeIn: clip.fadeIn, fadeOut: clip.fadeOut) {
+                                              fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, music: clip) {
                 audioParameters.append(parameter)
             }
         }
@@ -106,7 +106,7 @@ public enum CompositionBuilder {
 
     private static func insertAudio(_ source: AVAssetTrack, into composition: AVMutableComposition,
                                     range: CMTimeRange, at start: CMTime, duration: CMTime,
-                                    volume: Double, fadeIn: Double, fadeOut: Double, timing: ClipTiming? = nil) async throws -> AVMutableAudioMixInputParameters? {
+                                    volume: Double, fadeIn: Double, fadeOut: Double, timing: ClipTiming? = nil, music: AudioClip? = nil) async throws -> AVMutableAudioMixInputParameters? {
         let available = CMTimeRangeGetIntersection(range, otherRange: try await source.load(.timeRange))
         guard available.duration.seconds > 0 else { return nil }
         guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -120,6 +120,11 @@ public enum CompositionBuilder {
         track.scaleTimeRange(CMTimeRange(start: insertion, duration: available.duration), toDuration: actualDuration)
         let parameters = AVMutableAudioMixInputParameters(track: track)
         parameters.audioTimePitchAlgorithm = .spectral
+        if let music, !(music.volumePoints ?? []).isEmpty {
+            applyMusicEnvelope(parameters, clip: music, duration: duration.seconds,
+                               availableStart: insertion.seconds, availableEnd: CMTimeAdd(insertion, actualDuration).seconds)
+            return parameters
+        }
         if let timing, timing.incoming != nil || timing.outgoing != nil {
             applyTransitionEnvelope(parameters, timing: timing, availableStart: insertion.seconds, availableEnd: CMTimeAdd(insertion, actualDuration).seconds)
             return parameters
@@ -135,6 +140,32 @@ public enum CompositionBuilder {
                                      timeRange: CMTimeRange(start: CMTimeSubtract(CMTimeAdd(insertion, actualDuration), time(outgoing)), duration: time(outgoing)))
         }
         return parameters
+    }
+
+    private static func applyMusicEnvelope(_ parameters: AVMutableAudioMixInputParameters, clip: AudioClip, duration: Double, availableStart: Double, availableEnd: Double) {
+        let incoming = min(clip.fadeIn, duration / 2)
+        let outgoing = min(clip.fadeOut, duration / 2)
+        let end = clip.start + duration
+        var boundaries = [availableStart, availableEnd, clip.start + incoming, end - outgoing]
+        boundaries += (clip.volumePoints ?? []).map { clip.start + $0.time - clip.sourceIn }
+        let ticks = Set(boundaries.filter { $0 >= availableStart && $0 <= availableEnd }.map { time($0).value }).sorted()
+        func gain(_ seconds: Double) -> Float {
+            let elapsed = seconds - clip.start
+            var value = clip.volume * clip.envelopeGain(at: clip.sourceIn + elapsed)
+            if incoming > 0 { value *= max(0, min(1, elapsed / incoming)) }
+            if outgoing > 0 { value *= max(0, min(1, (end - seconds) / outgoing)) }
+            return Float(value)
+        }
+        for (left, right) in zip(ticks, ticks.dropFirst()) where right > left {
+            let fading = (incoming > 0 && Double(left) / 600 < clip.start + incoming)
+                || (outgoing > 0 && Double(right) / 600 > end - outgoing)
+            let step: Int64 = fading ? 5 : right - left
+            for tick in stride(from: left, to: right, by: Int(step)) {
+                let next = min(right, tick + step)
+                parameters.setVolumeRamp(fromStartVolume: gain(Double(tick) / 600), toEndVolume: gain(Double(next) / 600),
+                                         timeRange: CMTimeRange(start: CMTime(value: tick, timescale: 600), end: CMTime(value: next, timescale: 600)))
+            }
+        }
     }
 
     private static func applyTransitionEnvelope(_ parameters: AVMutableAudioMixInputParameters, timing: ClipTiming, availableStart: Double, availableEnd: Double) {

@@ -14,6 +14,7 @@
 | [EditorView.swift](../Sources/CutRoom/EditorView.swift) | Workspace, library, player, window close guard |
 | [TimelineView.swift](../Sources/CutRoom/TimelineView.swift) | Time-scaled video/audio lanes, gestures, trim, seek, reorder |
 | [InspectorView.swift](../Sources/CutRoom/InspectorView.swift) | Model-backed editing controls |
+| [VolumeEnvelopeView.swift](../Sources/CutRoom/VolumeEnvelopeView.swift) | Music automation graph, draggable points, precise time/level controls |
 | [CutRoomApp.swift](../Sources/CutRoom/CutRoomApp.swift) | App lifecycle, Finder document open, menu commands |
 | [NativeSmoke.swift](../Sources/CutRoom/NativeSmoke.swift) | Explicitly invoked native-runtime smoke harness |
 
@@ -35,6 +36,8 @@ For example, a new vignette setting would become a validated clip property and a
 - `CompositionBuilder` alternates two video tracks and emits exclusive/two-source overlap instructions. Extend `TransitionStyle` and `TransitionRenderer` for additional pairwise styles; the single-image `VideoEffect` protocol is not a transition renderer. Preserve exact endpoints and shared preview/export behavior.
 - Transitions belong to ordered adjacent clip IDs. Editing removes orphaned boundaries; invalid durations reject the edit. Splits inside overlap regions are blocked; other splits transfer outgoing boundaries to the right piece and validate atomically.
 - Audio layers have an independent start and source range. They are truncated at project duration; later audio does not extend the film.
+- `AudioClip.volumePoints` stores source-time seconds and gain multipliers (0...2), with linear interpolation and held outer levels. Absent/empty points mean unity gain. Points survive trimming, moving, and duplication. Validation limits each clip to 512 uniquely identified points at distinct times separated by at least 1/600 second.
+- Music envelope gains multiply base volume and fade gains. The shared audio mix emits linear ramps between points and subdivides only fade regions into 1/120-second segments for products of ramps. Preview and export share this mix. Dragging uses local draft state and commits on release, avoiding a composition rebuild for every mouse movement.
 
 ## Project Format
 
@@ -50,7 +53,7 @@ In memory, media paths are absolute; the serialized portable package uses relati
 
 All imported library media is copied, not just used clips. Repeated saves currently copy the whole package. Source relinking and deduplication are roadmap items. Recovery JSON is separate and stores working absolute paths; it is not a portable backup of unsaved source media.
 
-Current saves use version 2 with required transition records. The explicit decoder migrates version-1 documents to empty transition lists while preserving existing fades, and rejects unknown versions/styles or malformed values. When adding persisted properties, use compatible decoding defaults or an explicit version migration; do not overwrite unknown-version projects. See the [transition implementation record](transitions-first-release.md) for the current contract and remaining roadmap.
+Current saves use version 3 for music volume automation. The decoder migrates versions 1 and 2, treating absent volume points as unity gain; version 1 also receives an empty transition list. Earlier app builds reject version 3 instead of silently discarding automation. Unknown versions/styles and malformed values are rejected. The [first transition implementation record](transitions-first-release.md) describes the historical version-2 release.
 
 ## Concurrency And Rendering
 

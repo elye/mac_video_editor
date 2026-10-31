@@ -47,7 +47,16 @@ Transitions overlap the selected clip ranges and shorten the movie: two five-sec
 
 Source audio supports equal-power crossfade, linear crossfade, or a switch at the overlap midpoint. Equal-power mixing can increase peaks for correlated loud signals; it is not a limiter. Clip titles and existing fades participate in the rendered transition. This release offers a single-pass preview; looping, batch application, favorites, and other transition families remain planned.
 
-Existing version-1 projects open automatically; saved projects now use version 2 and cannot be opened by the original build. Use **Save Project As** to retain an old-format original when needed.
+Existing version-1 and version-2 projects open automatically; saved projects now use version 3 to preserve music automation and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
+
+## Sound, Splitting, And Endpoint Fades
+
+- **Video sound:** select a video clip, then use **Inspector > Source audio > Volume**. `1x` is the original level, `0.5x` is softer, and `2x` boosts it. **Mute** sets it to zero; turning mute off restores `1x`.
+- **Split video:** position the timeline playhead inside the clip and click the scissors, **Split at Playhead** in the Inspector, or Command-B. Splitting within a between-clip transition overlap is blocked until that transition is removed.
+- **Music:** import an audio file and use its library plus button to add it. Select its audio strip on the timeline to open **Volume envelope** in the Inspector.
+- **Volume points:** click anywhere in the graph to add a point, then drag it vertically for level and horizontally for time. Click a point for numeric time/level controls. **Add Point** inserts at the playhead (clamped to the music range). Trash removes the selected point; reset removes all points. The line ramps smoothly between points; before/after the outermost points, their levels are held. Initial insertion seeds neutral endpoints.
+- **Envelope levels:** `100%` preserves the music clip's base Volume, `0%` silences it, and `200%` doubles it. Base volume and audio fades multiply the envelope. Levels above the original can cause clipping; there is no limiter. Point times are displayed relative to the trimmed music, but remain anchored to the original source when trimming or moving the strip. Points outside a trim are retained and can affect interpolation at its edges. Undo/redo, recovery, save/reopen, preview, and export include points.
+- **Start/end transitions:** select the first video clip and set **Start & end transitions > Fade in from black**; select the last clip and set **Fade out to black**. Zero disables a fade. These also fade that clip's source audio, but not independent music. They do not shorten the movie. Endpoint transitions currently support black fades, not all between-clip styles.
 
 ## Included
 
@@ -59,6 +68,7 @@ Existing version-1 projects open automatically; saved projects now use version 2
 - Source orientation, fit-to-canvas framing, and centered zoom/crop.
 - Static centered or lower-third titles; fades to/from black and audio fades.
 - Cross-dissolve, dip-to-black, and dip-to-white transitions with frame-based duration and audio crossfade controls.
+- Music volume envelopes with draggable points, linear ramps, numeric adjustments, and undo/redo.
 - Portable projects, local recovery, and MP4 rendering.
 
 ## Scope And Roadmap

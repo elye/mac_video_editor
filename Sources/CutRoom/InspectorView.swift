@@ -52,10 +52,20 @@ struct InspectorView: View {
     @ViewBuilder
     private func videoSettings(_ clip: Clip) -> some View {
         Text(editor.media(clip.mediaID)?.name ?? "Video clip").font(.headline).lineLimit(2)
+        Button(action: editor.split) { Label("Split at Playhead", systemImage: "scissors") }
+            .disabled(editor.sourceName != nil || editor.playhead <= editor.project.start(of: clip.id) + 0.05 || editor.playhead >= editor.project.start(of: clip.id) + clip.duration - 0.05)
         if editor.nextClip(after: clip.id) != nil {
             Button { editor.selectBoundary(after: clip.id) } label: {
                 Label("Transition to Next Clip", systemImage: "rectangle.on.rectangle")
             }
+        }
+        section("Source audio") {
+            numeric("Volume", value: clipBinding(\.volume, "Volume"), range: 0...2, suffix: "x")
+            Toggle("Mute", isOn: Binding(get: { clip.volume == 0 }, set: { editor.updateClip(\.volume, $0 ? 0 : 1, label: "Mute") }))
+        }
+        section("Start & end transitions") {
+            numeric("Fade in from black", value: clipBinding(\.fadeIn, "Fade in"), range: 0...max(0.01, min(3, clip.duration / 2)), suffix: "s")
+            numeric("Fade out to black", value: clipBinding(\.fadeOut, "Fade out"), range: 0...max(0.01, min(3, clip.duration / 2)), suffix: "s")
         }
         section("Timing") {
             numeric("In", value: clipBinding(\.sourceIn, "Trim start"), range: 0...max(0, clip.sourceOut - 0.05), suffix: "s")
@@ -81,12 +91,6 @@ struct InspectorView: View {
                 Text("Center").tag(false)
             }.pickerStyle(.segmented).labelsHidden()
         }
-        section("Audio & fades") {
-            numeric("Volume", value: clipBinding(\.volume, "Volume"), range: 0...2, suffix: "x")
-            Toggle("Mute", isOn: Binding(get: { clip.volume == 0 }, set: { editor.updateClip(\.volume, $0 ? 0 : 1, label: "Mute") }))
-            numeric("Fade in", value: clipBinding(\.fadeIn, "Fade in"), range: 0...max(0.01, min(3, clip.duration / 2)), suffix: "s")
-            numeric("Fade out", value: clipBinding(\.fadeOut, "Fade out"), range: 0...max(0.01, min(3, clip.duration / 2)), suffix: "s")
-        }
         Button("Reset Adjustments") {
             editor.edit("Reset adjustments") { project in
                 guard let index = project.clips.firstIndex(where: { $0.id == clip.id }) else { return }
@@ -101,6 +105,9 @@ struct InspectorView: View {
     @ViewBuilder
     private func audioSettings(_ clip: AudioClip) -> some View {
         Text(editor.media(clip.mediaID)?.name ?? "Audio clip").font(.headline).lineLimit(2)
+        section("Volume envelope") {
+            VolumeEnvelopeView(editor: editor, clip: clip).id(clip.id)
+        }
         section("Placement") {
             numeric("Start", value: audioBinding(\.start, "Audio start"), range: 0...max(0.01, editor.project.duration), suffix: "s")
             numeric("In", value: audioBinding(\.sourceIn, "Audio in"), range: 0...max(0, clip.sourceOut - 0.05), suffix: "s")
@@ -109,6 +116,7 @@ struct InspectorView: View {
         }
         section("Mix") {
             numeric("Volume", value: audioBinding(\.volume, "Audio volume"), range: 0...2, suffix: "x")
+            Toggle("Mute", isOn: Binding(get: { clip.volume == 0 }, set: { editor.updateAudio(\.volume, $0 ? 0 : 1, label: "Mute music") }))
             numeric("Fade in", value: audioBinding(\.fadeIn, "Audio fade in"), range: 0...max(0.01, min(5, clip.duration / 2)), suffix: "s")
             numeric("Fade out", value: audioBinding(\.fadeOut, "Audio fade out"), range: 0...max(0.01, min(5, clip.duration / 2)), suffix: "s")
         }

@@ -248,6 +248,33 @@ final class MediaTests: XCTestCase {
         project.clips[1].fadeIn = 1
         let faded = try await CompositionBuilder.build(project, renderScale: 1.0 / 6)
         XCTAssertEqual(try audioRMS(faded, from: 1.68, to: 1.72), 0.03, accuracy: 0.005, "Clip fades and crossfade must multiply")
+        project.transitions = []
+        project.clips = [Clip(mediaID: media.id, sourceOut: 2)]
+        for volume in [0.0, 0.3, 1, 2] {
+            project.clips[0].volume = volume
+            let adjusted = try await CompositionBuilder.build(project, renderScale: 1.0 / 6)
+            XCTAssertEqual(try audioRMS(adjusted, from: 0.48, to: 0.52), 0.0707 * volume, accuracy: 0.005, "Source volume \(volume)")
+        }
+        project.clips[0].volume = 0
+        var music = AudioClip(mediaID: media.id, sourceOut: 2)
+        music.volume = 1
+        music.volumePoints = [VolumePoint(time: 0, gain: 0), VolumePoint(time: 1, gain: 1), VolumePoint(time: 2, gain: 0)]
+        project.audio = [music]
+        let automated = try await CompositionBuilder.build(project, renderScale: 1.0 / 6)
+        XCTAssertEqual(try audioRMS(automated, from: 0.48, to: 0.52), 0.03535, accuracy: 0.004)
+        XCTAssertEqual(try audioRMS(automated, from: 1.48, to: 1.52), 0.03535, accuracy: 0.004)
+        let musicExport = directory.appendingPathComponent("automated.mp4")
+        let musicExporter = try automated.exporter(to: musicExport)
+        await musicExporter.export()
+        XCTAssertEqual(musicExporter.status, .completed)
+        let exportedAsset = AVURLAsset(url: musicExport)
+        let exportedTracks = try await exportedAsset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(try audioRMS(asset: exportedAsset, tracks: exportedTracks, mix: nil, from: 0.48, to: 0.52), 0.03535, accuracy: 0.005)
+        project.audio[0].sourceIn = 0.5
+        project.audio[0].start = 0.25
+        project.audio[0].fadeIn = 0.5
+        let trimmed = try await CompositionBuilder.build(project, renderScale: 1.0 / 6)
+        XCTAssertEqual(try audioRMS(trimmed, from: 0.49, to: 0.51), 0.0707 * 0.75 * 0.5, accuracy: 0.004)
     }
 
     @MainActor
@@ -283,12 +310,16 @@ final class MediaTests: XCTestCase {
     }
 
     private func audioRMS(_ bundle: RenderBundle, from start: Double, to end: Double) throws -> Double {
-        let reader = try AVAssetReader(asset: bundle.composition)
-        let output = AVAssetReaderAudioMixOutput(audioTracks: bundle.audioMix.inputParameters.compactMap { bundle.composition.track(withTrackID: $0.trackID) }, audioSettings: [
+        try audioRMS(asset: bundle.composition, tracks: bundle.audioMix.inputParameters.compactMap { bundle.composition.track(withTrackID: $0.trackID) }, mix: bundle.audioMix, from: start, to: end)
+    }
+
+    private func audioRMS(asset: AVAsset, tracks: [AVAssetTrack], mix: AVAudioMix?, from start: Double, to end: Double) throws -> Double {
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false
         ])
-        output.audioMix = bundle.audioMix
+        output.audioMix = mix
         reader.add(output)
         XCTAssertTrue(reader.startReading())
         var power = 0.0

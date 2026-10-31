@@ -61,6 +61,17 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var duration: Double { (sourceOut - sourceIn) / speed }
 }
 
+public struct VolumePoint: Identifiable, Codable, Equatable, Sendable {
+    public var id = UUID()
+    public var time: Double
+    public var gain: Double
+
+    public init(time: Double, gain: Double) {
+        self.time = time
+        self.gain = gain
+    }
+}
+
 public struct AudioClip: Identifiable, Codable, Equatable, Sendable {
     public var id = UUID()
     public var mediaID: UUID
@@ -68,6 +79,7 @@ public struct AudioClip: Identifiable, Codable, Equatable, Sendable {
     public var sourceIn: Double = 0
     public var sourceOut: Double
     public var volume: Double = 0.7
+    public var volumePoints: [VolumePoint]?
     public var fadeIn: Double = 0
     public var fadeOut: Double = 0
 
@@ -77,6 +89,18 @@ public struct AudioClip: Identifiable, Codable, Equatable, Sendable {
     }
 
     public var duration: Double { sourceOut - sourceIn }
+
+    public func envelopeGain(at sourceTime: Double) -> Double {
+        let points = (volumePoints ?? []).sorted { $0.time < $1.time }
+        guard let first = points.first, let last = points.last else { return 1 }
+        if sourceTime <= first.time { return first.gain }
+        if sourceTime >= last.time { return last.gain }
+        for (left, right) in zip(points, points.dropFirst()) where sourceTime < right.time {
+            let progress = (sourceTime - left.time) / (right.time - left.time)
+            return left.gain + (right.gain - left.gain) * progress
+        }
+        return last.gain
+    }
 }
 
 public enum ProjectError: LocalizedError {
@@ -87,7 +111,7 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public var version = 2
+    public var version = 3
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape
     public var media: [MediaItem] = []
@@ -105,7 +129,7 @@ public struct Project: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let storedVersion = try values.decode(Int.self, forKey: .version)
-        guard storedVersion == 1 || storedVersion == 2 else {
+        guard (1...3).contains(storedVersion) else {
             throw ProjectError.invalid("This project version is not supported.")
         }
         name = try values.decode(String.self, forKey: .name)
@@ -113,7 +137,7 @@ public struct Project: Codable, Equatable, Sendable {
         media = try values.decode([MediaItem].self, forKey: .media)
         clips = try values.decode([Clip].self, forKey: .clips)
         audio = try values.decode([AudioClip].self, forKey: .audio)
-        if storedVersion == 2 {
+        if storedVersion >= 2 {
             transitions = try values.decode([ClipTransition].self, forKey: .transitions)
         } else if values.contains(.transitions) {
             let unexpected = try values.decode([ClipTransition].self, forKey: .transitions)
@@ -155,7 +179,7 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public func validate() throws {
-        guard version == 2 else { throw ProjectError.invalid("This project version is not supported.") }
+        guard version == 3 else { throw ProjectError.invalid("This project version is not supported.") }
         guard Set(media.map(\.id)).count == media.count,
               Set(clips.map(\.id)).count == clips.count,
               Set(audio.map(\.id)).count == audio.count else {
@@ -186,6 +210,12 @@ public struct Project: Codable, Equatable, Sendable {
                   clip.sourceOut <= item.duration + 0.01, (0...2).contains(clip.volume),
                   clip.fadeIn >= 0, clip.fadeOut >= 0 else {
                 throw ProjectError.invalid("An audio clip has invalid media or trim values.")
+            }
+            let points = (clip.volumePoints ?? []).sorted { $0.time < $1.time }
+            guard points.count <= 512, Set(points.map(\.id)).count == points.count,
+                  points.allSatisfy({ $0.time.isFinite && $0.gain.isFinite && $0.time >= 0 && $0.time <= item.duration && (0...2).contains($0.gain) }),
+                  zip(points, points.dropFirst()).allSatisfy({ $1.time - $0.time >= 1.0 / 600 - 0.0000001 }) else {
+                throw ProjectError.invalid("Volume points need distinct times and levels between 0 and 200 percent (maximum 512 points).")
             }
         }
         guard Set(transitions.map(\.id)).count == transitions.count,
