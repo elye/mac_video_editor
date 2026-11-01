@@ -59,6 +59,7 @@ struct EditorView: View {
         .sheet(isPresented: Binding(get: { editor.lyricEditorID != nil }, set: { if !$0 && !editor.locked { editor.lyricEditorID = nil } })) {
             if let id = editor.lyricEditorID { LyricsEditorView(editor: editor, clipID: id) }
         }
+        .sheet(isPresented: $editor.showExportSettings) { ExportSettingsView(editor: editor) }
         .overlay {
             if let progress = editor.exportProgress {
                 busyPanel("Exporting movie") {

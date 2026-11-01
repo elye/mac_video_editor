@@ -26,6 +26,8 @@ final class EditorStore: ObservableObject {
     @Published var notice: String?
     @Published var dirty = false
     @Published var exportProgress: Double?
+    @Published var showExportSettings = false
+    @Published var exportSettings = ExportSettings()
     @Published var sourceName: String?
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
@@ -34,7 +36,6 @@ final class EditorStore: ObservableObject {
     private var undoStack: [Project] = []
     private var redoStack: [Project] = []
     private var previewTask: Task<Void, Never>?
-    private var exportSession: AVAssetExportSession?
     private var exportTask: Task<Void, Never>?
     private var lyricTask: Task<Void, Never>?
     private let lyricTranscriber = OfflineLyricTranscriber()
@@ -716,41 +717,52 @@ final class EditorStore: ObservableObject {
 
     func exportMovie() {
         guard !locked, project.duration > 0 else { return }
+        guard lyricEditorID == nil else { return }
+        showExportSettings = true
+    }
+
+    func chooseExportDestination() {
+        guard !locked else { return }
+        do { try exportSettings.validate() } catch { self.error = error.localizedDescription; return }
+        let settings = exportSettings
+        showExportSettings = false
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.mpeg4Movie]
-        panel.nameFieldStringValue = project.name + ".mp4"
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        panel.allowedContentTypes = settings.format.fileExtension == "mp4" ? [.mpeg4Movie] : [.quickTimeMovie]
+        panel.nameFieldStringValue = project.name + "." + settings.format.fileExtension
+        panel.begin { [weak self] response in
+            guard response == .OK, let destination = panel.url else { return }
+            Task { @MainActor in self?.startExport(to: destination, settings: settings) }
+        }
+    }
+
+    func startExport(to destination: URL, settings: ExportSettings, reveal: Bool = true) {
+        guard !locked, project.duration > 0 else { return }
+        do { try settings.validate() } catch { self.error = error.localizedDescription; return }
         player.pause()
+        isPlaying = false
         exportProgress = 0
         let snapshot = project
         exportTask = Task {
-            let temporary = destination.deletingLastPathComponent().appendingPathComponent(".cutroom-export-\(UUID().uuidString).mp4")
-            defer { try? FileManager.default.removeItem(at: temporary); exportSession = nil; exportProgress = nil; exportTask = nil }
+            let temporary = destination.deletingLastPathComponent().appendingPathComponent(".cutroom-export-\(UUID().uuidString).\(settings.format.fileExtension)")
+            defer { try? FileManager.default.removeItem(at: temporary); exportProgress = nil; exportTask = nil }
             do {
-                let bundle = try await CompositionBuilder.build(snapshot)
+                let bundle = try await CompositionBuilder.build(snapshot, exportSettings: settings)
                 try Task.checkCancellation()
-                let session = try bundle.exporter(to: temporary)
-                exportSession = session
-                let progressTask = Task {
-                    while !Task.isCancelled {
-                        exportProgress = Double(session.progress)
-                        try? await Task.sleep(for: .milliseconds(100))
-                    }
+                try await MovieExporter().write(bundle, to: temporary, settings: settings) { progress in
+                    await MainActor.run { self.exportProgress = progress }
                 }
-                await session.export()
-                progressTask.cancel()
-                if session.status == .cancelled { notice = "Export cancelled"; return }
-                guard session.status == .completed else { throw session.error ?? ProjectError.invalid("Export failed.") }
+                try Task.checkCancellation()
                 if FileManager.default.fileExists(atPath: destination.path) {
                     _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
                 } else { try FileManager.default.moveItem(at: temporary, to: destination) }
-                notice = "Exported \(destination.lastPathComponent)"
-                NSWorkspace.shared.activateFileViewerSelecting([destination])
+                let bytes = (try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                notice = "Exported \(destination.lastPathComponent) (\(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)))"
+                if reveal { NSWorkspace.shared.activateFileViewerSelecting([destination]) }
             } catch is CancellationError {
                 notice = "Export cancelled"
             } catch { self.error = error.localizedDescription }
         }
     }
 
-    func cancelExport() { exportTask?.cancel(); exportSession?.cancelExport() }
+    func cancelExport() { exportTask?.cancel() }
 }

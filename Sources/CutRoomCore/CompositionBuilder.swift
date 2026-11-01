@@ -31,15 +31,16 @@ public struct RenderBundle {
 public enum CompositionBuilder {
     private static var canvasURL: URL?
 
-    public static func build(_ project: Project, renderScale: Double = 1) async throws -> RenderBundle {
+    public static func build(_ project: Project, renderScale: Double = 1, exportSettings: ExportSettings? = nil) async throws -> RenderBundle {
         try project.validate()
+        try exportSettings?.validate()
         guard project.duration >= 1.0 / 30 else { throw ProjectError.invalid("Add video or music before previewing or exporting.") }
         let composition = AVMutableComposition()
           guard let firstTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let secondTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw ProjectError.invalid("Cannot create a video track.")
         }
-        let size = CGSize(width: Double(project.format.width) * renderScale, height: Double(project.format.height) * renderScale)
+        let size = exportSettings?.size(for: project.format) ?? CGSize(width: Double(project.format.width) * renderScale, height: Double(project.format.height) * renderScale)
         let tracks = [firstTrack, secondTrack]
         let schedule = project.schedule
         var sources: [FrameSource] = []
@@ -161,11 +162,12 @@ public enum CompositionBuilder {
         let video = AVMutableVideoComposition()
         let lyrics = project.timedLyrics
         for instruction in instructions {
+            instruction.fillCanvas = exportSettings?.fillFrame ?? false
             instruction.lyrics = lyrics.filter { $0.start < CMTimeRangeGetEnd(instruction.timeRange).seconds && $0.end > instruction.timeRange.start.seconds }
         }
         video.customVideoCompositorClass = FrameCompositor.self
         video.renderSize = size
-        video.frameDuration = CMTime(value: 1, timescale: 30)
+        video.frameDuration = CMTime(value: 1, timescale: CMTimeScale(exportSettings?.frameRate ?? 30))
         video.instructions = instructions
         let mix = AVMutableAudioMix()
         mix.inputParameters = audioParameters

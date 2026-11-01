@@ -31,7 +31,34 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 5. Adjust speed, exposure, saturation, look, centered zoom, title, source volume, mute, and fades in the inspector. Use the inspector's settings icon to edit the project name and canvas format.
 6. Add audio from the library. Each audio item has independent start, source trim, volume, and fades. Drag its timeline block to move it. With main video, audio is clipped to that video's duration. Without main video, the longest audio/overlay end determines duration and a local black video canvas is created. Music-only projects export as MP4 videos, not standalone audio files.
 7. Save with Command-S. A `.cutroom` package contains a versioned project document and copies of all imported media, including unused library items. Open packages with Command-O or Finder.
-8. Export with Command-E to render a real MP4 through the same composition and effects pipeline used for preview. Exports use 30 fps and the project's canvas: 1920x1080, 1080x1920, or 1080x1080. Export progress and cancellation are available.
+8. Export with Command-E, choose a preset or custom settings, then choose a destination. MP4 and MOV exports use the same effects and audio mix as preview, with selectable resolution, framing, bitrate, and frame rate. Export progress and cancellation are available.
+
+## Export Formats And Presets
+
+All encoding runs locally. **MP4 / H.264 + AAC** is the recommended sharing format. The presets below use it unless noted; platform names are convenient starting points, not upload certification or automatic publishing.
+
+| Preset | Output / video bitrate | Audio |
+| --- | --- | --- |
+| WhatsApp / Compact | 480 short edge, 1 Mbps | AAC 96 kbps |
+| Small | 360 short edge, 0.6 Mbps | AAC 96 kbps |
+| Standard | 480 short edge, 2 Mbps | AAC 128 kbps |
+| HD | 720 short edge, 4 Mbps | AAC 128 kbps |
+| Full HD | 1080 short edge, 8 Mbps | AAC 128 kbps |
+| QHD | 1440 short edge, 16 Mbps | AAC 128 kbps |
+| 4K | 2160 short edge, 35 Mbps | AAC 128 kbps |
+| Instagram Reels / Stories; YouTube Shorts | 1080x1920, 8 Mbps | AAC 128 kbps |
+| Instagram Portrait Feed | 1080x1350, 8 Mbps | AAC 128 kbps |
+| Instagram / Facebook Square | 1080x1080, 8 Mbps | AAC 128 kbps |
+| Facebook Landscape | 1280x720, 4 Mbps | AAC 128 kbps |
+| YouTube Full HD / 4K | 1920x1080 / 3840x2160, 8 / 35 Mbps | AAC 128 kbps |
+| Editing Master | 1080 short edge, MOV / ProRes 422 LT | AAC 256 kbps |
+
+- General presets preserve the project's aspect ratio; social presets select their listed aspect. Choose **Fit / Letterbox** (default) or **Fill / Crop** for the main video. Titles, lyrics and normalized overlay layouts are rendered for the output canvas. Export settings do not change the saved project.
+- All presets default to 30 fps; custom output supports 24, 25, 30 and 60 fps. Higher frame rates do not synthesize new motion, and upscaling does not restore source detail. Output is SDR, not HDR.
+- Custom formats also include **MP4 / HEVC** and **MOV / H.264**. HEVC may achieve acceptable quality at lower bitrates, but is less universally compatible. ProRes produces much larger editing files, still with AAC audio and the existing SDR rendering pipeline; it is not a lossless original-media archive.
+- The video bitrate slider/numeric field supports 0.25-100 Mbps for H.264/HEVC; ProRes controls its own bitrate. Audio options range from 64 to 320 kbps at 48 kHz stereo. The dialog estimates file size and reports the actual size after export. Estimates are approximate, especially for ProRes and simple/static content.
+- Compact targets roughly **8.5 MB per minute** including estimated overhead. There is **no enforced file-size cap**: long movies can still exceed a destination's limits. WhatsApp, Instagram, Facebook and YouTube may impose changing duration, size, account or upload-route restrictions and may recompress uploads. Select a lower bitrate/resolution or shorten the movie when necessary. These outputs have been decoded locally, not uploaded to those services for certification.
+- Cancellation/failure removes the temporary export and leaves an existing destination intact. Settings are retained for the current app session, not stored in the project.
 
 The app also keeps local recovery state under `~/Library/Application Support/CutRoom`. Recovery references source files until the project is saved; moving or deleting unsaved sources breaks those references. Saved packages are self-contained. Save stages a replacement before replacing the old project, so budget free space for another full copy of the media. Quitting or closing a modified project prompts to save, discard, or cancel.
 
@@ -103,12 +130,12 @@ Up to **eight overlay clips per project** are supported, including split pieces 
 - Nineteen transitions with frame-based duration and audio crossfade controls.
 - Picture-in-picture, split-screen, rotation, opacity, four blend modes, transparent fades, and layer ordering.
 - Main video, overlay video, and music volume envelopes with on-clip draggable lines/points, linear ramps, numeric adjustments, and undo/redo.
-- Portable projects, local recovery, and MP4 rendering.
+- Portable projects, local recovery, and MP4/MOV rendering from compact 360p through 4K, with social presets and custom encoding controls.
 - Music-only lyric videos, on-device automatic lyric generation, local LRC import, timed text editing, and shared preview/export text rendering.
 
 ## Scope And Roadmap
 
-This is a working core with transitions, layered video, and timed lyrics. **It does not implement all iMovie features.** Still-photo clips/Ken Burns, masks, green screen, stabilization, voiceover recording, automatic ducking, SRT export, word-highlighted karaoke, motion keyframes, trailers, 4K/HDR output, and iMovie project import are not included. Overlay placement uses Inspector controls, not on-viewer drag/resize handles.
+This is a working core with transitions, layered video, and timed lyrics. **It does not implement all iMovie features.** Still-photo clips/Ken Burns, masks, green screen, stabilization, voiceover recording, automatic ducking, SRT export, word-highlighted karaoke, motion keyframes, trailers, HDR output, and iMovie project import are not included. Overlay placement uses Inspector controls, not on-viewer drag/resize handles.
 
 See the [evidence and feature roadmap](docs/reverse-engineering.md) for precise implementation boundaries. Media compatibility is determined by the installed AVFoundation decoders. Protected media is not supported. Large-project performance, broad codec coverage, and audio pitch quality still need testing with representative real footage.
 
@@ -143,3 +170,5 @@ Transition checks cover migration, overlap timing/limits, invalid boundaries, co
 Native cached-view screenshots omit the AVPlayer video layer. The smoke saves separate `preview.png` and `overlay-preview.png` files from the actual player's video output. It mixes direct controller calls with selected real mouse gestures, not exhaustive mouse/keyboard testing of every control or file dialog. See [validation limitations](docs/reverse-engineering.md#validation) before relying on broader parity claims.
 
 Lyric checks cover local LRC/grouping, source-time split mapping, schema migration, music-only duration, timed pixels, music-only MP4 video/audio, preview/export agreement, and lyrics on portrait video. Native checks cover edits/undo, portable save/reopen, music-only playback, the Lyrics panel, unsupported-language rejection, and `lyrics-preview.png`. The normal smoke intentionally does not request Speech permission. Permission-enabled automatic recognition and singing accuracy have not been verified by that test; acceptance requires generating lyrics from representative local recordings in the packaged app, preferably with networking disabled.
+
+Export checks encode every preset, all four codec/container options, AAC audio, 24/30/60-fps examples, actual output dimensions through 4K, relative compact/HD file sizes, and fit/crop pixels. The native smoke opens export settings and the save panel, exports music with visible lyrics, cancels an active 4K export, checks destination preservation and temporary-file cleanup, and confirms the project is unchanged. Captures include `export-settings.png`, `export-compact.png`, and `export-preview.png`. Long-form footage, broad hardware encoder coverage, and uploads to social platforms still need manual acceptance.

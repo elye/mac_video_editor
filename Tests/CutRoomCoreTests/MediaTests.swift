@@ -107,6 +107,112 @@ final class MediaTests: XCTestCase {
     }
 
     @MainActor
+    func testConfiguredMovieExport() async throws {
+        let directory = try temporaryDirectory()
+        let source = directory.appendingPathComponent("source.mov")
+        try await DemoMedia.create(at: source, seconds: 1, width: 320, height: 180)
+        var project = Project()
+        let media = MediaItem(name: "Source", path: source.path, duration: 1, kind: .video)
+        project.media = [media]
+        project.clips = [Clip(mediaID: media.id, sourceOut: 1)]
+        project.clips[0].title = "EXPORT CHECK"
+        let toneURL = directory.appendingPathComponent("tone.wav")
+        let toneFormat = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1))
+        let samples = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: toneFormat, frameCapacity: 44100))
+        samples.frameLength = 44100
+        for index in 0..<44100 { samples.floatChannelData![0][index] = Float(sin(Double(index) * 440 * 2 * .pi / 44100) * 0.1) }
+        do { let file = try AVAudioFile(forWriting: toneURL, settings: toneFormat.settings); try file.write(from: samples) }
+        let music = MediaItem(name: "Tone", path: toneURL.path, duration: 1, kind: .audio)
+        project.media.append(music)
+        project.audio = [AudioClip(mediaID: music.id, sourceOut: 1)]
+        for format in ExportFormat.allCases {
+            var settings = ExportPreset.whatsapp.settings
+            settings.format = format
+            settings.frameRate = 24
+            let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+            let output = directory.appendingPathComponent("\(format.codec.rawValue)-\(format.fileExtension).\(format.fileExtension)")
+            try await MovieExporter().write(bundle, to: output, settings: settings) { _ in }
+            let asset = AVURLAsset(url: output)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let size = try await track.load(.naturalSize)
+            XCTAssertEqual(size, CGSize(width: 854, height: 480))
+            let fps = try await track.load(.nominalFrameRate)
+            XCTAssertEqual(fps, 24, accuracy: 0.1)
+            let descriptions = try await track.load(.formatDescriptions)
+            let codec = CMFormatDescriptionGetMediaSubType(try XCTUnwrap(descriptions.first))
+            XCTAssertEqual(codec, format == .hevc ? kCMVideoCodecType_HEVC : format == .proRes ? kCMVideoCodecType_AppleProRes422LT : kCMVideoCodecType_H264)
+            let duration = try await asset.load(.duration)
+            XCTAssertEqual(duration.seconds, 1, accuracy: 0.08)
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            XCTAssertEqual(audioTracks.count, 1)
+            let audioDescriptions = try await XCTUnwrap(audioTracks.first).load(.formatDescriptions)
+            XCTAssertEqual(CMFormatDescriptionGetMediaSubType(try XCTUnwrap(audioDescriptions.first)), kAudioFormatMPEG4AAC)
+            let expectedRMS = try audioRMS(bundle, from: 0.3, to: 0.7, channels: 2)
+            XCTAssertEqual(try audioRMS(asset: asset, tracks: audioTracks, mix: nil, from: 0.3, to: 0.7, channels: 2), expectedRMS, accuracy: 0.01)
+            let image = try await AVAssetImageGenerator(asset: asset).image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image
+            XCTAssertGreaterThan(Set(rgba(image)).count, 25)
+        }
+    }
+
+    @MainActor
+    func testExportPresetSizesFramingAndCompression() async throws {
+        let directory = try temporaryDirectory()
+        let source = directory.appendingPathComponent("source.mov")
+        try await DemoMedia.create(at: source, seconds: 1, width: 960, height: 540)
+        var project = Project()
+        let media = MediaItem(name: "Source", path: source.path, duration: 1, kind: .video)
+        project.media = [media]
+        project.clips = [Clip(mediaID: media.id, sourceOut: 1)]
+        var fileSizes: [ExportPreset: Int] = [:]
+        for (index, preset) in ExportPreset.allCases.enumerated() {
+            let settings = preset.settings
+            try settings.validate()
+            let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+            let destination = directory.appendingPathComponent("preset-\(index).\(settings.format.fileExtension)")
+            try await MovieExporter().write(bundle, to: destination, settings: settings) { _ in }
+            let asset = AVURLAsset(url: destination)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let size = try await XCTUnwrap(tracks.first).load(.naturalSize)
+            XCTAssertEqual(size, settings.size(for: .landscape), preset.rawValue)
+            fileSizes[preset] = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            XCTAssertGreaterThan(fileSizes[preset] ?? 0, 1000)
+        }
+        XCTAssertLessThan(try XCTUnwrap(fileSizes[.whatsapp]), try XCTUnwrap(fileSizes[.fullHD]))
+        var settings = ExportPreset.instagram.settings
+        settings.resolution = 360
+        settings.frameRate = 60
+        var edgeLevels: [Double] = []
+        for fill in [false, true] {
+            settings.fillFrame = fill
+            let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+            let output = directory.appendingPathComponent("fill-\(fill).mp4")
+            try await MovieExporter().write(bundle, to: output, settings: settings) { _ in }
+            let asset = AVURLAsset(url: output)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let fps = try await XCTUnwrap(tracks.first).load(.nominalFrameRate)
+            XCTAssertEqual(fps, 60, accuracy: 0.1)
+            let image = try await AVAssetImageGenerator(asset: asset).image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image
+            let pixels = rgba(image)
+            let offset = (image.width * image.height / 10 + image.width / 2) * 4
+            edgeLevels.append(pixels[offset..<offset + 3].reduce(0.0) { $0 + Double($1) } / 3)
+        }
+        XCTAssertLessThan(edgeLevels[0], 5, "Fit must preserve the landscape source with letterboxing")
+        XCTAssertGreaterThan(edgeLevels[1], 15, "Fill must crop the source to cover the portrait canvas")
+        XCTAssertEqual(project.format, .landscape)
+        XCTAssertEqual(ExportPreset.whatsapp.settings.estimatedBytes(duration: 60, canvas: .landscape), 8_466_600, accuracy: 1)
+        for canvas in CanvasFormat.allCases {
+            for preset in ExportPreset.allCases {
+                let size = preset.settings.size(for: canvas)
+                XCTAssertEqual(Int(size.width) % 2, 0)
+                XCTAssertEqual(Int(size.height) % 2, 0)
+            }
+        }
+        settings.videoMbps = .nan
+        XCTAssertThrowsError(try settings.validate())
+    }
+
+    @MainActor
     func testPortraitMultiClipPreviewMatchesExport() async throws {
         let directory = try temporaryDirectory()
         let source = directory.appendingPathComponent("portrait.mov")
@@ -541,14 +647,14 @@ final class MediaTests: XCTestCase {
         XCTAssertGreaterThan(orderDifference, 2, "Layer order must determine the visible foreground")
     }
 
-    private func audioRMS(_ bundle: RenderBundle, from start: Double, to end: Double) throws -> Double {
-        try audioRMS(asset: bundle.composition, tracks: bundle.audioMix.inputParameters.compactMap { bundle.composition.track(withTrackID: $0.trackID) }, mix: bundle.audioMix, from: start, to: end)
+    private func audioRMS(_ bundle: RenderBundle, from start: Double, to end: Double, channels: Int = 1) throws -> Double {
+        try audioRMS(asset: bundle.composition, tracks: bundle.audioMix.inputParameters.compactMap { bundle.composition.track(withTrackID: $0.trackID) }, mix: bundle.audioMix, from: start, to: end, channels: channels)
     }
 
-    private func audioRMS(asset: AVAsset, tracks: [AVAssetTrack], mix: AVAudioMix?, from start: Double, to end: Double) throws -> Double {
+    private func audioRMS(asset: AVAsset, tracks: [AVAssetTrack], mix: AVAudioMix?, from start: Double, to end: Double, channels: Int = 1) throws -> Double {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1,
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44100, AVNumberOfChannelsKey: channels,
             AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false
         ])
         output.audioMix = mix
@@ -564,7 +670,7 @@ final class MediaTests: XCTestCase {
             XCTAssertEqual(result, kCMBlockBufferNoErr)
             let timestamp = CMSampleBufferGetPresentationTimeStamp(sample).seconds
             for (index, value) in values.enumerated() {
-                let position = timestamp + Double(index) / 44100
+                let position = timestamp + Double(index / channels) / 44100
                 if position >= start && position < end { power += Double(value * value); count += 1 }
             }
         }

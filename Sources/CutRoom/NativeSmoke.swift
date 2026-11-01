@@ -147,8 +147,9 @@ enum NativeSmoke {
             try await timelineMouseChecks(editor, window: window)
             try await overlayChecks(editor, window: window)
             try await lyricChecks(editor, window: window)
+            try await exportChecks(editor, window: window)
             if let error = editor.error { throw ProjectError.invalid(error) }
-            print("NATIVE SMOKE PASS: timeline mouse editing, transitions/overlays, music-only lyrics/edit/history/save/reopen/playback, fail-closed offline recognition, desktop/compact layouts. Automatic transcription accuracy requires separate permission-enabled testing.")
+            print("NATIVE SMOKE PASS: timeline mouse editing, transitions/overlays, music-only lyrics/edit/history/save/reopen/playback, fail-closed offline recognition, desktop/compact layouts, export dialog, compact export, cancellation and destination preservation. Automatic transcription accuracy requires separate permission-enabled testing.")
             print("Evidence: \(directory.path)")
             fflush(stdout)
             exit(0)
@@ -341,6 +342,70 @@ enum NativeSmoke {
         window.setContentSize(NSSize(width: 1000, height: 700))
         try await Task.sleep(for: .milliseconds(250))
         try capture(window, to: directory.appendingPathComponent("lyrics-compact.png"))
+    }
+
+    private static func exportChecks(_ editor: EditorStore, window: NSWindow) async throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let original = try encoder.encode(editor.project)
+        editor.exportMovie()
+        try await Task.sleep(for: .milliseconds(300))
+        try require(editor.showExportSettings && !window.sheets.isEmpty, "Export settings opens at minimum editor size")
+        if let sheet = window.sheets.first { try capture(sheet, to: directory.appendingPathComponent("export-settings.png")) }
+        editor.exportSettings = ExportPreset.whatsapp.settings
+        editor.exportSettings.aspect = .portrait
+        try await Task.sleep(for: .milliseconds(100))
+        if let sheet = window.sheets.first { try capture(sheet, to: directory.appendingPathComponent("export-compact.png")) }
+        editor.chooseExportDestination()
+        try await Task.sleep(for: .milliseconds(400))
+        guard let savePanel = NSApp.windows.compactMap({ $0 as? NSSavePanel }).first(where: \.isVisible) else {
+            throw ProjectError.invalid("Export destination panel did not open")
+        }
+        try require(savePanel.allowedContentTypes == [.mpeg4Movie], "Save panel matches selected container")
+        try require(savePanel.nameFieldStringValue.hasSuffix(".mp4"), "Save panel uses selected extension")
+        savePanel.cancel(nil)
+        try await Task.sleep(for: .milliseconds(200))
+        let destination = directory.appendingPathComponent("compact-export.mp4")
+        editor.startExport(to: destination, settings: editor.exportSettings, reveal: false)
+        try require(editor.locked, "Export locks timeline editing")
+        try await exportFinished(editor)
+        let asset = AVURLAsset(url: destination)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        guard let track = tracks.first else { throw ProjectError.invalid("Exported video missing") }
+        let size = try await track.load(.naturalSize)
+        try require(size == CGSize(width: 480, height: 854), "Compact portrait export uses selected dimensions")
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        try require(audio.count == 1, "Music-only export includes audio")
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let frame = try await generator.image(at: CMTime(seconds: 0.8, preferredTimescale: 600)).image
+        try require(Set(frame.dataProvider!.data! as Data).count > 25, "Music-only export includes lyrics")
+        try NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("export-preview.png"))
+        let saved = try Data(contentsOf: destination)
+        editor.startExport(to: destination, settings: ExportPreset.ultraHD.settings, reveal: false)
+        for _ in 0..<200 {
+            if (editor.exportProgress ?? 0) > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try require(editor.exportProgress != nil, "Long export remains active for cancellation check")
+        editor.cancelExport()
+        try await exportFinished(editor)
+        try require(editor.notice == "Export cancelled", "Cancellation reports its outcome")
+        try require(try Data(contentsOf: destination) == saved, "Cancellation preserves existing destination")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix(".cutroom-export-") }
+        try require(leftovers.isEmpty, "Temporary export files are removed")
+        try require(try encoder.encode(editor.project) == original, "Export leaves saved project settings unchanged")
+    }
+
+    private static func exportFinished(_ editor: EditorStore) async throws {
+        for _ in 0..<600 {
+            if let error = editor.error { throw ProjectError.invalid(error) }
+            if editor.exportProgress == nil { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        editor.cancelExport()
+        throw ProjectError.invalid("Export timed out")
     }
 
     private static func mouse(_ window: NSWindow, type: NSEvent.EventType, at location: CGPoint, clicks: Int = 1) async throws {

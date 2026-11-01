@@ -99,6 +99,7 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let transitionRange: CMTimeRange
     let overlays: [OverlayFrame]
     var lyrics: [TimedLyric] = []
+    var fillCanvas = false
 
     init(timeRange: CMTimeRange, sources: [FrameSource], transition: ClipTransition? = nil, transitionRange: CMTimeRange? = nil, overlays: [OverlayFrame] = []) {
         self.timeRange = timeRange
@@ -153,7 +154,7 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                         request.finish(with: ProjectError.invalid("A transition source frame is unavailable."))
                         return
                     }
-                    images.append(prepare(buffer, source: source, at: request.compositionTime, bounds: bounds))
+                    images.append(prepare(buffer, source: source, at: request.compositionTime, bounds: bounds, fill: instruction.fillCanvas))
                 }
                 guard var image = images.first else { request.finish(with: ProjectError.invalid("Missing render source.")); return }
                 if let boundary = instruction.transition, images.count == 2 {
