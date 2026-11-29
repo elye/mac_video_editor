@@ -14,6 +14,45 @@ enum NativeSmoke {
         return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/NativeSmoke")
     }
 
+    private static func insertionChecks(_ editor: EditorStore, media: MediaItem) async throws {
+        let original = editor.project
+        var fixture = original
+        fixture.clips[0].sourceIn = 1
+        fixture.clips[0].sourceOut = 5
+        fixture.clips[0].speed = 2
+        fixture.clips[0].volumePoints = [VolumePoint(time: 1, gain: 0.2), VolumePoint(time: 5, gain: 1)]
+        let tail = Clip(mediaID: media.id, sourceOut: 2)
+        fixture.clips.append(tail)
+        fixture.transitions = [ClipTransition(from: fixture.clips[0].id, to: tail.id, durationFrames: 15)]
+        fixture.lyrics = [LyricTrack(clipID: fixture.clips[0].id, cues: [LyricCue(start: 2, end: 4, text: "INSERTION CHECK")])]
+        editor.edit("Insertion fixture") { $0 = fixture }
+        try await ready(editor)
+        editor.seek(0.75)
+        try require(editor.insertVideoRange(media, sourceIn: 4, sourceOut: 4.5, at: editor.playhead), "Insert a selected source range")
+        let inserted = editor.project
+        try require(inserted.clips.count == 4 && inserted.duration == 4, "Range insertion splits and extends the timeline")
+        try require(editor.selectedClipID == inserted.clips[1].id, "Inserted range is selected")
+        editor.undo()
+        try require(editor.project == fixture, "One undo restores split, transition and lyric state together")
+        editor.redo()
+        try require(editor.project == inserted, "Redo restores the exact inserted clip identities")
+        try require(editor.insertVideoRange(media, sourceIn: 0, sourceOut: 0.5, at: inserted.duration), "A second insertion succeeds")
+        editor.undo()
+        try require(editor.project == inserted, "Consecutive insertions have separate undo entries")
+        try require(!editor.insertVideoRange(media, sourceIn: 0, sourceOut: 1, at: 2.25), "Inserting in an overlap fails")
+        try require(editor.error != nil && editor.project == inserted, "Failed insertion reports an error without mutation")
+        editor.error = nil
+        editor.undo()
+        try require(editor.project == fixture, "Failed insertion does not add undo history")
+        editor.redo()
+        try require(editor.project == inserted, "Redo after rejected insertion preserves the successful edit")
+        try await ready(editor)
+        editor.edit("Restore smoke fixture") { $0 = original }
+        editor.selectClip(original.clips[0].id)
+        try await ready(editor)
+        print("RANGE INSERTION PASS: source trim/speed, atomic undo/redo, separate history entries, overlap rejection, preview rebuild")
+    }
+
     static func run(_ editor: EditorStore) async {
         guard !started else { return }
         started = true
@@ -25,6 +64,7 @@ enum NativeSmoke {
             await editor.importURLs([source])
             guard let media = editor.project.media.last else { throw ProjectError.invalid("Import did not add media") }
             editor.add(media)
+            try await insertionChecks(editor, media: media)
             editor.updateClip(\.title, "FIRST LIGHT", label: "Smoke title")
             editor.edit("Smoke name") { $0.name = "First light" }
             try await ready(editor)

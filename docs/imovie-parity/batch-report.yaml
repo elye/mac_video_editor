@@ -1,0 +1,147 @@
+batch_id: B01-phase1-timing-and-insertion
+scope: "P1.1 only; the other 36 tasks are not implemented by this batch"
+completed_tasks: [T001, T002]
+blocked_tasks: []
+files_changed:
+  T001:
+    - file: docs/development.md
+      change_type: modified
+      description: "Document source/clip/project time, 600-tick editing, legacy transition units, reproducible fixtures and baseline results"
+  T002:
+    - file: Sources/CutRoomCore/TimeMapping.swift
+      change_type: created
+      description: "Shared constant-speed time conversion and schedule quantization"
+    - file: Sources/CutRoomCore/TimelineEditing.swift
+      change_type: created
+      description: "Atomic video range insertion preserving split, transition, lyric and absolute placement contracts"
+    - file: Sources/CutRoomCore/Project.swift
+      change_type: modified
+      description: "Use shared source mapping during main-video split"
+    - file: Sources/CutRoomCore/Transitions.swift
+      change_type: modified
+      description: "Reuse existing 600-tick rounding through TimeMapping; no export-rate reinterpretation"
+    - file: Sources/CutRoomCore/Lyrics.swift
+      change_type: modified
+      description: "Share source-to-project mapping for trimmed lyric cues"
+    - file: Sources/CutRoomCore/CompositionBuilder.swift
+      change_type: modified
+      description: "Share project/source mapping for video gain automation"
+    - file: Sources/CutRoom/EditorStore.swift
+      change_type: modified
+      description: "Insert via existing validated edit transaction with separate undo entries"
+    - file: Sources/CutRoom/EditorView.swift
+      change_type: modified
+      description: "Add library context-menu entry and sheet presentation"
+    - file: Sources/CutRoom/VideoRangeInsertionView.swift
+      change_type: created
+      description: "Numeric source-range input, validation feedback, cancel and insert"
+    - file: Sources/CutRoom/NativeSmoke.swift
+      change_type: modified
+      description: "Verify insertion, atomic undo/redo, separate history, rejected edits and preview readiness"
+    - file: Tests/CutRoomCoreTests/ProjectTests.swift
+      change_type: modified
+      description: "Three insertion regressions covering mapping, preservation, boundaries and atomic rejection"
+    - file: Tests/CutRoomCoreTests/MediaTests.swift
+      change_type: modified
+      description: "Saved-project/rendered-boundary test at four output rates and source-gain regression"
+    - file: README.md
+      change_type: modified
+      description: "Document how to insert a range and distinguish later graphical editing work"
+    - file: docs/imovie-parity/plan.md
+      change_type: modified
+      description: "Mark only T001/T002 complete and record observed evidence and remaining gates"
+    - file: docs/imovie-parity/spec.md
+      change_type: modified
+      description: "Clarify that the inventory is the pre-implementation baseline"
+    - file: docs/imovie-parity/checkpoints/plan-to-tasks.yaml
+      change_type: modified
+      description: "Point implementation status to the new implementation checkpoint"
+    - file: docs/imovie-parity/checkpoints/tasks-to-impl.yaml
+      change_type: created
+      description: "Record two completed and 36 pending tasks"
+    - file: docs/imovie-parity/batch-report.yaml
+      change_type: created
+      description: "Record batch scope, evidence and limitations"
+upstream_artifacts_consumed:
+  T001:
+    - artifact: docs/imovie-parity/plan.md
+      used_for: "P1.1 acceptance, Constitution Check, architecture and native validation strategy"
+    - artifact: docs/development.md
+      used_for: "Existing model/render/persistence contracts and fixture strategy"
+  T002:
+    - artifact: docs/imovie-parity/spec.md
+      used_for: "REQ-001 preservation, source-time cues, timing and export compatibility"
+    - artifact: docs/imovie-parity/plan.md
+      used_for: "T002 vertical slice and scope boundaries; no attachments or graphical-range overhaul"
+evidence_mapping:
+  T001:
+    - upstream: "plan.md#P1.1 / T001"
+      output: docs/development.md
+      evidence: "Unmodified baseline swift test: 26 passed; existing generated media/package tests inspected"
+  T002:
+    - upstream: "spec.md#REQ-001 / plan.md#P1.1"
+      output: "TimeMapping.swift, TimelineEditing.swift, EditorStore.insertVideoRange"
+      evidence: "ProjectTests.testRangeInsertion*; MediaTests.testRangeInsertionSaveReopenAndRenderedBoundaries; MediaTests.testTransitionAudioEnvelopes; NativeSmoke.insertionChecks"
+traceability:
+  - requirement: REQ-001
+    plan_item: "1.1"
+    task: T001
+    files: [docs/development.md]
+    status: completed
+  - requirement: REQ-001
+    plan_item: "1.1"
+    task: T002
+    files: [Sources/CutRoomCore/TimeMapping.swift, Sources/CutRoomCore/TimelineEditing.swift, Sources/CutRoom/EditorStore.swift, Sources/CutRoom/VideoRangeInsertionView.swift]
+    status: completed
+protocol_violation: false
+errors: []
+warnings:
+  - severity: LOW
+    message: "Native smoke logged a nonfatal SwiftUI AttributeGraph cycle; the harness completed successfully. Cause not established."
+  - severity: INFO
+    message: "Numeric-sheet context-menu invocation, focus, and accessibility require manual acceptance; smoke exercises the controller, not the new sheet gestures."
+  - severity: INFO
+    message: "Minimum-supported macOS and broad hardware/media performance were not tested. No full iMovie parity is claimed."
+  - severity: INFO
+    message: "No standalone constitution exists; the plan's Constitution Check and docs/development.md supplied the native architecture and preservation constraints."
+test_results:
+  T001:
+    command: swift test
+    stage: pre-change baseline
+    exit_code: 0
+    passed: 26
+    failed: 0
+    skipped: 0
+    failures: []
+  T002:
+    command: swift test
+    stage: final release check
+    exit_code: 0
+    passed: 30
+    failed: 0
+    skipped: 0
+    failures: []
+additional_checks:
+  - command: "swift test --filter ProjectTests.testRangeInsertion"
+    stage: red-before-implementation
+    exit_code: 1
+    outcome: "Expected compilation failure: insertVideoRange and timeMapping did not yet exist"
+  - command: "swift test --filter ProjectTests"
+    exit_code: 0
+    passed: 17
+    failed: 0
+    skipped: 0
+  - command: "swift test --filter 'MediaTests.testRangeInsertionSaveReopenAndRenderedBoundaries|MediaTests.testTransitionAudioEnvelopes'"
+    exit_code: 0
+    passed: 2
+    failed: 0
+    skipped: 0
+  - command: "zsh scripts/build-app.sh"
+    exit_code: 0
+    outcome: "Native app built and ad-hoc signed"
+  - command: "CUTROOM_SMOKE_DIRECTORY=<unique-local-directory> dist/CutRoom.app/Contents/MacOS/CutRoom --smoke-test"
+    exit_code: 0
+    outcome: "RANGE INSERTION PASS and NATIVE SMOKE PASS"
+    evidence: ".build/NativeSmoke/Phase1-20261129-140735"
+  - command: "VS Code diagnostics for the 12 modified/new Swift files"
+    outcome: "No errors reported"

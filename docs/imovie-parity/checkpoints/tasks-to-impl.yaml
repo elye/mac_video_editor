@@ -1,0 +1,398 @@
+---
+metadata:
+  generated: '2026-11-29'
+  source_tasks: "../plan.md"
+  last_updated: '2026-11-29'
+  batch: B01-phase1-timing-and-insertion
+summary:
+  total_tasks: 38
+  completed_tasks: 2
+  in_progress_tasks: 0
+  pending_tasks: 36
+  completion_percentage: 5.26
+tasks:
+- task_id: T001
+  description: Record existing test results and representative saved-project/render
+    fixtures; document source/clip/project time and 30-fps legacy transition-unit
+    contracts in `docs/development.md`, using `Project.swift`, `Transitions.swift`,
+    `Lyrics.swift`, and existing model/media tests as the baseline. Do not change
+    export rate semantics to make a test pass.
+  status: completed
+  implementation:
+    files_changed:
+    - file: docs/development.md
+      change_type: modified
+      description: Document source/clip/project time, 600-tick editing, legacy transition
+        units, reproducible fixtures and baseline results
+  verification:
+    build_passed: true
+    test_results:
+      command: swift test
+      stage: pre-change baseline
+      exit_code: 0
+      passed: 26
+      failed: 0
+      skipped: 0
+      failures: []
+    notes: See ../batch-report.yaml for targeted checks, native smoke, and manual
+      verification gaps.
+  upstream_trace:
+    plan_item: '1.1'
+    requirements:
+    - REQ-001
+    full_trace: REQ-001 → P1.1 → T001
+- task_id: T002
+  description: Introduce narrowly scoped `Sources/CutRoomCore/TimeMapping.swift` and
+    `TimelineEditing.swift` helpers for current constant-speed mapping and atomic
+    range insertion; route through `EditorStore.edit`, preserve migrations, and execute
+    the vertical-slice acceptance check before expanding functionality.
+  status: completed
+  implementation:
+    files_changed:
+    - file: Sources/CutRoomCore/TimeMapping.swift
+      change_type: created
+      description: Shared constant-speed time conversion and schedule quantization
+    - file: Sources/CutRoomCore/TimelineEditing.swift
+      change_type: created
+      description: Atomic video range insertion preserving split, transition, lyric
+        and absolute placement contracts
+    - file: Sources/CutRoomCore/Project.swift
+      change_type: modified
+      description: Use shared source mapping during main-video split
+    - file: Sources/CutRoomCore/Transitions.swift
+      change_type: modified
+      description: Reuse existing 600-tick rounding through TimeMapping; no export-rate
+        reinterpretation
+    - file: Sources/CutRoomCore/Lyrics.swift
+      change_type: modified
+      description: Share source-to-project mapping for trimmed lyric cues
+    - file: Sources/CutRoomCore/CompositionBuilder.swift
+      change_type: modified
+      description: Share project/source mapping for video gain automation
+    - file: Sources/CutRoom/EditorStore.swift
+      change_type: modified
+      description: Insert via existing validated edit transaction with separate undo
+        entries
+    - file: Sources/CutRoom/EditorView.swift
+      change_type: modified
+      description: Add library context-menu entry and sheet presentation
+    - file: Sources/CutRoom/VideoRangeInsertionView.swift
+      change_type: created
+      description: Numeric source-range input, validation feedback, cancel and insert
+    - file: Sources/CutRoom/NativeSmoke.swift
+      change_type: modified
+      description: Verify insertion, atomic undo/redo, separate history, rejected
+        edits and preview readiness
+    - file: Tests/CutRoomCoreTests/ProjectTests.swift
+      change_type: modified
+      description: Three insertion regressions covering mapping, preservation, boundaries
+        and atomic rejection
+    - file: Tests/CutRoomCoreTests/MediaTests.swift
+      change_type: modified
+      description: Saved-project/rendered-boundary test at four output rates and source-gain
+        regression
+    - file: README.md
+      change_type: modified
+      description: Document how to insert a range and distinguish later graphical
+        editing work
+    - file: docs/imovie-parity/plan.md
+      change_type: modified
+      description: Mark only T001/T002 complete and record observed evidence and remaining
+        gates
+    - file: docs/imovie-parity/spec.md
+      change_type: modified
+      description: Clarify that the inventory is the pre-implementation baseline
+    - file: docs/imovie-parity/checkpoints/plan-to-tasks.yaml
+      change_type: modified
+      description: Point implementation status to the new implementation checkpoint
+    - file: docs/imovie-parity/checkpoints/tasks-to-impl.yaml
+      change_type: created
+      description: Record two completed and 36 pending tasks
+    - file: docs/imovie-parity/batch-report.yaml
+      change_type: created
+      description: Record batch scope, evidence and limitations
+  verification:
+    build_passed: true
+    test_results:
+      command: swift test
+      stage: final release check
+      exit_code: 0
+      passed: 30
+      failed: 0
+      skipped: 0
+      failures: []
+    notes: See ../batch-report.yaml for targeted checks, native smoke, and manual
+      verification gaps.
+  upstream_trace:
+    plan_item: '1.1'
+    requirements:
+    - REQ-001
+    full_trace: REQ-001 → P1.1 → T002
+pending_tasks:
+- task_id: T003
+  plan_item: '2.1'
+  description: Add bounded, cancellable `Sources/CutRoom/MediaAnalysisCache.swift`
+    for time-sampled thumbnails and decoded audio peaks; replace repeated thumbnails
+    in `TimelineView.swift` and add clearly distinct waveform/volume rendering. Check
+    trim/speed/zoom cache invalidation and stereo/silent media.
+  status: pending
+- task_id: T004
+  plan_item: '2.1'
+  description: Add selection/range state to `EditorStore.swift`, source-range UI to
+    `EditorView.swift`, snapping/frame navigation to `TimelineView.swift` and shortcuts
+    to `CutRoomApp.swift`; keep text-field typing and existing commands unaffected.
+  status: pending
+- task_id: T005
+  plan_item: '2.1'
+  description: Complete `TimelineEditing.swift` range insert/replace/copy and fixed-duration
+    source-shift operations; expose a focused `PrecisionEditorView.swift` and adjustment
+    copying. Verify short replacements, absent handles, invalid overlap splits and
+    atomic undo rather than silently clamping away edits.
+  status: pending
+- task_id: T006
+  plan_item: '2.2'
+  description: Add optional attachment metadata and resolution to `Project.swift`,
+    `Overlay.swift` and `TimelineEditing.swift`; assign a new schema version, preserve
+    legacy absolute starts, and define split/move/replace/delete remapping with no
+    orphan references.
+  status: pending
+- task_id: T007
+  plan_item: '2.2'
+  description: Connect placement UI and independent audio/video boundaries in `TimelineView.swift`,
+    `InspectorView.swift` and `EditorStore.swift`; have `CompositionBuilder.swift`
+    and lyric scheduling consume resolved placements. Verify reordering/ripple with
+    transition overlap, linked overlays and J/L-cut preparation.
+  status: pending
+- task_id: T008
+  plan_item: '3.1'
+  description: Add `Sources/CutRoomCore/LibraryCatalog.swift` and `Sources/CutRoom/ProjectBrowserView.swift`;
+    implement projects/events, media review/reject and event copy/move/merge/split
+    operations; adapt `EditorView.swift` while maintaining project-local media compatibility.
+  status: pending
+- task_id: T009
+  plan_item: '3.1'
+  description: Extend `ProjectStorage.swift` for incremental staged saves, structured
+    unavailable-media reports and explicit relink verification; add per-project recovery/debounced
+    saved-project autosave in `EditorStore.swift`. Exercise disk-full, interrupted
+    replacement, moved packages and metadata-only saves with unchanged assets.
+  status: pending
+- task_id: T010
+  plan_item: '3.2'
+  description: Extend `MediaKind`/source-duration rules in `Project.swift`, importer
+    types in `EditorStore.swift` and portable storage; add image metadata/orientation
+    and a user-set presentation duration without requiring an AV video track.
+  status: pending
+- task_id: T011
+  plan_item: '3.2'
+  description: Add a bounded still-image render source/cache in `CompositionBuilder.swift`
+    and `Effects.swift`, retaining continuous composition timestamps. Support transitions,
+    titles and overlays on stills; verify portrait orientation, alpha, huge inputs
+    and save/reopen. Do not decode the image afresh every output frame.
+  status: pending
+- task_id: T012
+  plan_item: '3.3'
+  description: Add `Sources/CutRoom/PhotosImporter.swift` with a native authorized
+    picker and cancellable asset acquisition; update `EditorView.swift` and `Resources/Info.plist`
+    only for permissions actually used. Validate denied access, offline iCloud media
+    and revoked access after selection.
+  status: pending
+- task_id: T013
+  plan_item: '3.3'
+  description: Prototype supported built-in-camera capture and device/card ingestion
+    in `Sources/CutRoom/CameraImporter.swift`; implement recording/import controls
+    and permission/disconnect handling after a macOS 14 API/device check. Publish
+    tested devices and unsupported legacy formats in `docs/development.md`; do not
+    imply universal device support.
+  status: pending
+- task_id: T014
+  plan_item: '4.1'
+  description: Add normalized orientation-aware crop/rotation and start/end framing
+    settings in `Sources/CutRoomCore/Framing.swift` and versioned `Project.swift`;
+    apply them at composition time in `Effects.swift`, maintaining legacy centered
+    zoom by default.
+  status: pending
+- task_id: T015
+  plan_item: '4.1'
+  description: Add crop/start/end handles and safe numeric alternatives in `EditorView.swift`/`InspectorView.swift`;
+    preview outside-crop areas without changing export pixels. Verify a moving framing
+    rectangle at start/middle/end on photos/video and at different output aspects.
+  status: pending
+- task_id: T016
+  plan_item: '4.2'
+  description: Extend `TimeMapping.swift`/`Project.swift` and add `Sources/CutRoomCore/RetimingRenderer.swift`
+    for custom/range speed, silent freeze and reverse; update `CompositionBuilder.swift`
+    and `Lyrics.swift`. Validate discontinuities, transition handles, repeated frames
+    and reverse source order.
+  status: pending
+- task_id: T017
+  plan_item: '4.2'
+  description: Add range-speed/freeze/reverse and preserve-pitch controls in `InspectorView.swift`/`TimelineView.swift`;
+    share the pitch decision with `CompositionBuilder.swift` and `MovieExporter.swift`.
+    Verify synchronized source audio, detached retimed audio and automation after
+    split/trim/reopen.
+  status: pending
+- task_id: T018
+  plan_item: '5.1'
+  description: Add detach to `EditorStore.swift`/`TimelineEditing.swift`, retaining
+    original source range, timing/gain/fades and attachment. Extend `AudioClip` as
+    needed for retiming—copying `Clip.sourceIn/out` alone loses speed. Disable source
+    contribution atomically and support independent trims/J/L edits in `TimelineView.swift`.
+  status: pending
+- task_id: T019
+  plan_item: '5.1'
+  description: Add `Sources/CutRoom/VoiceoverRecorder.swift` and `VoiceoverView.swift`,
+    microphone usage description in `Resources/Info.plist`, and recorded-media insertion
+    through `EditorStore.swift`; include device/meter/countdown/mute/monitor/cancel
+    flows and local take cleanup.
+  status: pending
+- task_id: T020
+  plan_item: '5.2'
+  description: Add foreground/ducking settings and deterministic gain composition
+    in `Project.swift`/`CompositionBuilder.swift`; support range gain gestures in
+    `TimelineVolumeView.swift`. Check overlap of several foreground clips and interaction
+    with existing volume points/fades.
+  status: pending
+- task_id: T021
+  plan_item: '5.2'
+  description: Prototype then implement `Sources/CutRoomCore/AudioProcessor.swift`
+    for level enhancement, EQ, noise-reduction and audio effects; connect settings
+    to `InspectorView.swift` and use identical processed audio for playback/export.
+    Document measurable clipping, latency and noise-reduction limits.
+  status: pending
+- task_id: T022
+  plan_item: '5.2'
+  description: Add a small explicitly licensed/original sound catalog under `Resources/Audio/`
+    with a license manifest; wire resources in `Package.swift`/`scripts/build-app.sh`
+    as needed and expose preview/insertion in `EditorView.swift`. Verify packaged-app
+    access and background-music duration handling.
+  status: pending
+- task_id: T023
+  plan_item: '6.1'
+  description: Add `Sources/CutRoomCore/Titles.swift` and `TitleRenderer.swift` for
+    independent ranges, typography, credits and deterministic animations; integrate
+    migrations/validation in `Project.swift` and compose using `Effects.swift`. Preserve
+    legacy static titles and lyric layering rules.
+  status: pending
+- task_id: T024
+  plan_item: '6.1'
+  description: Add `Sources/CutRoom/TitleEditorView.swift`, a timed title lane in
+    `TimelineView.swift`, and formatted text controls; verify long/Unicode text and
+    minimum-window/keyboard usability at each supported canvas size.
+  status: pending
+- task_id: T025
+  plan_item: '6.1'
+  description: Add `Sources/CutRoomCore/Backgrounds.swift` and generated-content selection
+    in `EditorView.swift`; implement solid/gradient/pattern sources, then an original
+    or redistributable map with route/label animation. Bundle any required assets/license
+    metadata and verify offline/package relocation behavior.
+  status: pending
+- task_id: T026
+  plan_item: '7.1'
+  description: Extend `ColorEffect` in `Effects.swift` with typed settings in `Project.swift`
+    and manual/sampled/reference controls in `InspectorView.swift`; add cancellable
+    auto/match analysis and reset behavior. Validate neutral color charts, mismatched
+    exposures and scene changes without promising algorithmic identity to iMovie.
+  status: pending
+- task_id: T027
+  plan_item: '7.1'
+  description: Extend `Overlay.swift`/`Effects.swift` for PiP position keyframes,
+    border/shadow, entry/exit presets and split slide-in; add viewer handles in `EditorView.swift`
+    with numeric/keyboard equivalents. Preserve old static layouts and the eight-overlay
+    limit until separately changed.
+  status: pending
+- task_id: T028
+  plan_item: '7.1'
+  description: Add `Sources/CutRoomCore/ChromaKeyEffect.swift` with green/blue selection,
+    softness, spill handling and crop/cleanup controls in `InspectorView.swift`; verify
+    semitransparent edges, both clip audio policies, overlay transitions and decoded
+    preview/export frames.
+  status: pending
+- task_id: T029
+  plan_item: '7.2'
+  description: Prototype separate stabilization and rolling-shutter analyses in `Sources/CutRoomCore/StabilizationAnalyzer.swift`;
+    record quality, memory, duration and minimum-OS/API findings in `docs/development.md`.
+    Obtain approval of the algorithm/dependency/quality tradeoff before production
+    integration.
+  status: pending
+- task_id: T030
+  plan_item: '7.2'
+  description: On successful feasibility approval, add versioned settings/cache identity
+    in `Project.swift`, frame transforms in `Effects.swift` and strength/crop/progress/cancel
+    controls in `InspectorView.swift`/`EditorStore.swift`; verify restart, invalidation
+    and export. Otherwise record the capability as deferred, not passed.
+  status: pending
+- task_id: T031
+  plan_item: '8.1'
+  description: Add `Sources/CutRoom/TransitionBrowserView.swift` and atomic batch/automatic
+    application in `EditorStore.swift` with selection/all, preserve/replace policy,
+    ineligible-boundary summary, one-step undo and optional loop preview. Reuse `Transitions.swift`/`Effects.swift`
+    and update `docs/transitions-plan.md` status rather than rebuilding implemented
+    styles.
+  status: pending
+- task_id: T032
+  plan_item: '8.1'
+  description: Add `Sources/CutRoomCore/Templates.swift` for original coordinated
+    title/background/transition/music themes; include a versioned asset manifest,
+    preview and explicit application policy so existing user edits are not silently
+    overwritten.
+  status: pending
+- task_id: T033
+  plan_item: '8.1'
+  description: Add `Sources/CutRoom/TrailerEditorView.swift` with outline, credits
+    and timed shot placeholders, completion checks and editable movie conversion;
+    integrate project type/storage migrations in `Project.swift`/`ProjectStorage.swift`
+    and offer duplication before one-way conversion.
+  status: pending
+- task_id: T034
+  plan_item: '9.1'
+  description: Extend `ExportSettings.swift`, `ExportSettingsView.swift`, `MovieExporter.swift`
+    and `CompositionBuilder.swift` to support audio-only output without a video/carrier
+    track; preserve common mixing/processing/cancellation and destination replacement
+    safeguards.
+  status: pending
+- task_id: T035
+  plan_item: '9.1'
+  description: Add native sharing of a completed local output in `EditorStore.swift`/`EditorView.swift`;
+    keep social presets clearly separate from uploads/certification. Qualify existing
+    4K30/1080p60 and advertised codec profiles, and add explicit source color detection/tone-mapping
+    or rejection in `Effects.swift`/`MovieExporter.swift` for HDR input.
+  status: pending
+- task_id: T036
+  plan_item: '9.2'
+  description: Investigate public Cinematic framework APIs and create a bounded `Sources/CutRoomCore/CinematicAdapter.swift`
+    prototype only if macOS 14+/supported-footage access is viable; report depth/focus/retiming
+    interactions and permission/media needs. Implement and expose focus/depth controls
+    only after the feasibility decision; retain clearly labeled ordinary-video fallback.
+  status: pending
+- task_id: T037
+  plan_item: '9.2'
+  description: Add capability-checked app-preview presets/validation in `ExportSettings.swift`/`ExportSettingsView.swift`;
+    distinguish generic portrait social export from app-preview delivery requirements.
+    Verify current destination requirements at execution time rather than freezing
+    presumed App Store limits here.
+  status: pending
+- task_id: T038
+  plan_item: '9.2'
+  description: Investigate a documented Final Cut-compatible interchange route and
+    publish a mapping/loss report in `docs/development.md`; if approved, implement
+    `Sources/CutRoomCore/ProjectInterchange.swift` and verify round-trip in the receiving
+    application. Keep proprietary mobile-iMovie/project import explicitly deferred
+    unless a supported authorized format/API is found.
+  status: pending
+untracked_changes: []
+traceability_chain:
+- requirement: REQ-001
+  plan_phase: Phase-1
+  plan_item: '1.1'
+  tasks:
+  - T001
+  - T002
+  status: complete-for-this-batch
+validation:
+  passed: true
+  scope: P1.1 only; not overall parity or approval of deferred behavior policies
+  errors: []
+  warnings:
+  - 36 tasks remain pending
+  - Manual numeric-sheet accessibility/focus and minimum-OS checks remain unverified
+  blocking_issues: []

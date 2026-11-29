@@ -117,9 +117,10 @@ extension Project {
     public var timedLyrics: [TimedLyric] {
         lyrics.filter(\.enabled).flatMap { track -> [TimedLyric] in
             guard let source = lyricSources.first(where: { $0.clipID == track.clipID }) else { return [] }
+            let mapping = TimeMapping(sourceIn: source.sourceIn, speed: source.speed, start: source.start)
             return track.cues.compactMap { cue in
-                let start = max(0, source.start + (max(cue.start, source.sourceIn) - source.sourceIn) / source.speed)
-                let end = min(duration, source.start + (min(cue.end, source.sourceOut) - source.sourceIn) / source.speed)
+                let start = max(0, mapping.projectTime(atSourceTime: max(cue.start, source.sourceIn)))
+                let end = min(duration, mapping.projectTime(atSourceTime: min(cue.end, source.sourceOut)))
                 guard end > start else { return nil }
                 return TimedLyric(trackID: track.id, cue: cue, start: start, end: end, position: track.position, fontScale: track.fontScale)
             }

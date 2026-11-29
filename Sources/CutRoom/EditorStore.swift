@@ -368,6 +368,32 @@ final class EditorStore: ObservableObject {
     }
 
     @discardableResult
+    func insertVideoRange(_ media: MediaItem, sourceIn: Double, sourceOut: Double, at time: Double) -> Bool {
+        guard !locked else { return false }
+        guard sourceName == nil else {
+            error = "Return to the timeline before inserting a video range."
+            return false
+        }
+        var candidate = project
+        do {
+            let id = try candidate.insertVideoRange(mediaID: media.id, sourceIn: sourceIn, sourceOut: sourceOut, at: time)
+            lastEdit = ""
+            edit("Insert video range") { $0 = candidate }
+            guard project.clips.contains(where: { $0.id == id }) else { return false }
+            selectedClipID = id
+            selectedAudioID = nil
+            selectedOverlayID = nil
+            selectedBoundaryFrom = nil
+            playhead = project.start(of: id)
+            notice = "Video inserted; existing music and overlays keep their absolute start times."
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
     func setVolumePoint(_ id: UUID? = nil, time: Double, gain: Double) -> UUID? {
         guard let clip = selectedEnvelope, time.isFinite, gain.isFinite, clip.duration >= 1.0 / 600 else { return nil }
         var points = clip.volumePoints ?? []

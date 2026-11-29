@@ -85,9 +85,9 @@ extension Project {
         return clips.map { clip in
             let incoming = transitions.first { $0.to == clip.id }
             let outgoing = transitions.first { $0.from == clip.id }
-            let duration = (clip.duration * 600).rounded() / 600
+            let duration = TimeMapping.quantized(clip.duration)
             let timing = ClipTiming(clip: clip, start: position, duration: duration, incoming: incoming, outgoing: outgoing)
-            position = ((position + duration - (outgoing?.duration ?? 0)) * 600).rounded() / 600
+            position = TimeMapping.quantized(position + duration - (outgoing?.duration ?? 0))
             return timing
         }
     }

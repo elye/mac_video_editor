@@ -107,6 +107,86 @@ final class MediaTests: XCTestCase {
     }
 
     @MainActor
+    func testRangeInsertionSaveReopenAndRenderedBoundaries() async throws {
+        let directory = try temporaryDirectory()
+        let source = directory.appendingPathComponent("source.mov")
+        try await DemoMedia.create(at: source, seconds: 6, width: 320, height: 180)
+        var baseline = Project()
+        let media = MediaItem(name: "Original fixture", path: source.path, duration: 6, kind: .video)
+        baseline.media = [media]
+        var clip = Clip(mediaID: media.id, sourceOut: 5)
+        clip.sourceIn = 1
+        clip.speed = 2
+        clip.exposure = 1
+        var tail = Clip(mediaID: media.id, sourceOut: 2)
+        tail.exposure = -1
+        baseline.clips = [clip, tail]
+        baseline.transitions = [ClipTransition(from: clip.id, to: tail.id, durationFrames: 15)]
+        baseline.lyrics = [LyricTrack(clipID: clip.id, cues: [LyricCue(start: 2, end: 4, text: "ORIGINAL WORDS")])]
+        var inserted = baseline
+        try inserted.insertVideoRange(mediaID: media.id, sourceIn: 4, sourceOut: 4.5, at: 0.75)
+        let package = directory.appendingPathComponent("Insertion.cutroom")
+        try ProjectStorage.save(inserted, to: package)
+        let reopened = try ProjectStorage.load(from: package)
+        XCTAssertEqual(reopened.clips, inserted.clips)
+        XCTAssertEqual(reopened.lyrics, inserted.lyrics)
+        XCTAssertEqual(reopened.transitions, inserted.transitions)
+        XCTAssertEqual(reopened.version, 6)
+        var rangeOnly = Project()
+        rangeOnly.media = reopened.media
+        rangeOnly.clips = [reopened.clips[1]]
+
+        func generator(_ bundle: RenderBundle) -> AVAssetImageGenerator {
+            let result = AVAssetImageGenerator(asset: bundle.composition)
+            result.videoComposition = bundle.videoComposition
+            result.requestedTimeToleranceBefore = .zero
+            result.requestedTimeToleranceAfter = .zero
+            return result
+        }
+        for fps in [24, 25, 30, 60] {
+            var settings = ExportPreset.whatsapp.settings
+            settings.resolution = 360
+            settings.frameRate = fps
+            let oldBundle = try await CompositionBuilder.build(baseline, exportSettings: settings)
+            let rangeBundle = try await CompositionBuilder.build(rangeOnly, exportSettings: settings)
+            let bundle = try await CompositionBuilder.build(reopened, exportSettings: settings)
+            XCTAssertEqual(bundle.composition.duration.seconds, 4, accuracy: 1.0 / 600)
+            let transitionInstructions = bundle.videoComposition.instructions.compactMap { $0 as? FrameInstruction }.filter { $0.transition != nil }
+            XCTAssertEqual(transitionInstructions.count, 1)
+            XCTAssertEqual(try XCTUnwrap(transitionInstructions.first).timeRange.duration.seconds, 0.5, accuracy: 1.0 / 600)
+            let output = directory.appendingPathComponent("inserted-\(fps).mp4")
+            try await MovieExporter().write(bundle, to: output, settings: settings) { _ in }
+            let asset = AVURLAsset(url: output)
+            let duration = try await asset.load(.duration)
+            XCTAssertEqual(duration.seconds, 4, accuracy: 1.0 / Double(fps))
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let rate = try await track.load(.nominalFrameRate)
+            XCTAssertEqual(rate, Float(fps), accuracy: 0.1)
+            let oldFrames = generator(oldBundle)
+            let rangeFrames = generator(rangeBundle)
+            let exported = AVAssetImageGenerator(asset: asset)
+            exported.requestedTimeToleranceBefore = .zero
+            exported.requestedTimeToleranceAfter = .zero
+            let frameRate = Double(fps)
+            let frames = [floor(0.75 * frameRate) - 1, ceil(0.75 * frameRate) + 1,
+                          floor(1.25 * frameRate) - 1, ceil(1.25 * frameRate) + 1,
+                          round(2.25 * frameRate), round(3.2 * frameRate)]
+            for frame in frames {
+                let time = frame / frameRate
+                let inRange = time >= 0.75 && time < 1.25
+                let reference = inRange ? rangeFrames : oldFrames
+                let referenceTime = inRange ? time - 0.75 : (time < 0.75 ? time : time - 0.5)
+                let expected = rgba(try await reference.image(at: CMTime(seconds: referenceTime, preferredTimescale: 600)).image)
+                let actual = rgba(try await exported.image(at: CMTime(seconds: time, preferredTimescale: 600)).image)
+                XCTAssertEqual(actual.count, expected.count)
+                let difference = zip(expected, actual).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(expected.count)
+                XCTAssertLessThan(difference, 8, "Insertion changed source/lyric/transition pixels at \(time)s, \(fps) fps")
+            }
+        }
+    }
+
+    @MainActor
     func testConfiguredMovieExport() async throws {
         let directory = try temporaryDirectory()
         let source = directory.appendingPathComponent("source.mov")
@@ -371,6 +451,13 @@ final class MediaTests: XCTestCase {
         videoAutomation.clips[0].volumePoints = [VolumePoint(time: 0, gain: 0), VolumePoint(time: 2, gain: 1)]
         let fastAutomation = try await CompositionBuilder.build(videoAutomation, renderScale: 1.0 / 6)
         XCTAssertEqual(try audioRMS(fastAutomation, from: 0.48, to: 0.52), 0.03535, accuracy: 0.006)
+        var insertion = videoAutomation
+        insertion.clips[0].sourceIn = 0.2
+        let beforeInsertion = try await CompositionBuilder.build(insertion, renderScale: 1.0 / 6)
+        try insertion.insertVideoRange(mediaID: media.id, sourceIn: 0, sourceOut: 0.3, at: 0.4)
+        let afterInsertion = try await CompositionBuilder.build(insertion, renderScale: 1.0 / 6)
+        XCTAssertEqual(try audioRMS(afterInsertion, from: 0.18, to: 0.22), try audioRMS(beforeInsertion, from: 0.18, to: 0.22), accuracy: 0.006)
+        XCTAssertEqual(try audioRMS(afterInsertion, from: 0.88, to: 0.92), try audioRMS(beforeInsertion, from: 0.58, to: 0.62), accuracy: 0.006, "Source gain must follow the retimed right half after insertion")
         videoAutomation.clips[0].speed = 1
         videoAutomation.clips[0].fadeIn = 1
         videoAutomation.clips[0].volumePoints = [VolumePoint(time: 0, gain: 1), VolumePoint(time: 1, gain: 0), VolumePoint(time: 2, gain: 1)]

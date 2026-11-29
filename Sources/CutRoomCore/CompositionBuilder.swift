@@ -243,8 +243,9 @@ public enum CompositionBuilder {
         let end = timing.end
         let incomingFade = min(timing.clip.fadeIn, timing.duration / 2)
         let outgoingFade = min(timing.clip.fadeOut, timing.duration / 2)
+        let mapping = timing.timeMapping
         var boundaries = [availableStart, availableEnd, start + incomingFade, end - outgoingFade]
-        boundaries += (timing.clip.volumePoints ?? []).map { start + ($0.time - timing.clip.sourceIn) / timing.clip.speed }
+        boundaries += (timing.clip.volumePoints ?? []).map { mapping.projectTime(atSourceTime: $0.time) }
         if let transition = timing.incoming {
             boundaries += [start, start + transition.duration]
             if transition.audio == .cut { boundaries.append(start + transition.duration / 2) }
@@ -257,7 +258,7 @@ public enum CompositionBuilder {
         func gain(_ seconds: Double) -> Float {
             var value = timing.clip.volume
             let elapsed = seconds - start
-            value *= timing.clip.audioEnvelope.envelopeGain(at: timing.clip.sourceIn + elapsed * timing.clip.speed)
+            value *= timing.clip.audioEnvelope.envelopeGain(at: mapping.sourceTime(atProjectTime: seconds))
             if incomingFade > 0 { value *= max(0, min(1, elapsed / incomingFade)) }
             if outgoingFade > 0 { value *= max(0, min(1, (end - seconds) / outgoingFade)) }
             if let transition = timing.incoming {

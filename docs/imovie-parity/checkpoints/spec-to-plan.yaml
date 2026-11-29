@@ -1,0 +1,199 @@
+metadata:
+  generated: "2026-11-29"
+  source_spec: "../spec.md"
+  target_plan: "../plan.md"
+summary:
+  total_requirements: 26
+  covered_requirements: 26
+  missing_requirements: 0
+  coverage_percentage: 100.0
+requirements:
+  - req_id: "REQ-001"
+    req_description: "Existing behavior/time contracts"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "1.1"
+          description: "Timing/migration contract and smallest vertical slice"
+  - req_id: "REQ-002"
+    req_description: "Autosave/recovery/relink"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "3.1"
+          description: "Libraries/events, durable autosave and relinking"
+  - req_id: "REQ-003"
+    req_description: "Libraries/events/projects"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "3.1"
+          description: "Libraries/events, durable autosave and relinking"
+  - req_id: "REQ-004"
+    req_description: "Filmstrips/waveforms/skimming"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "2.1"
+          description: "Real filmstrips, waveforms, selection and precision edits"
+  - req_id: "REQ-005"
+    req_description: "Ranges/frame precision"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "2.1"
+          description: "Real filmstrips, waveforms, selection and precision edits"
+  - req_id: "REQ-006"
+    req_description: "Insert/replace/copy"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "2.1"
+          description: "Real filmstrips, waveforms, selection and precision edits"
+  - req_id: "REQ-007"
+    req_description: "Attachments/J-L edits"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "2.2"
+          description: "Connected audio/video and explicit edit consequences"
+  - req_id: "REQ-008"
+    req_description: "Still photos"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "3.2"
+          description: "Still-image clips"
+  - req_id: "REQ-009"
+    req_description: "Photos access"
+    priority: "P2"
+    plan_mapping:
+      items:
+        - item_id: "3.3"
+          description: "Photos, devices and camera capture"
+  - req_id: "REQ-010"
+    req_description: "Device/camera"
+    priority: "P3"
+    plan_mapping:
+      items:
+        - item_id: "3.3"
+          description: "Photos, devices and camera capture"
+  - req_id: "REQ-011"
+    req_description: "Crop/rotate/Ken Burns"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "4.1"
+          description: "Crop, rotate and Ken Burns"
+  - req_id: "REQ-012"
+    req_description: "Retime/reverse/freeze"
+    priority: "P2"
+    plan_mapping:
+      items:
+        - item_id: "4.2"
+          description: "Freeze, reverse and variable speed"
+  - req_id: "REQ-013"
+    req_description: "Detach audio"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "5.1"
+          description: "Detach and record voiceover"
+  - req_id: "REQ-014"
+    req_description: "Voiceover"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "5.1"
+          description: "Detach and record voiceover"
+  - req_id: "REQ-015"
+    req_description: "Ducking/range gain"
+    priority: "P1"
+    plan_mapping:
+      items:
+        - item_id: "5.2"
+          description: "Ducking, range gain, enhancement and audio library"
+  - req_id: "REQ-016"
+    req_description: "Cleanup/effects/audio catalog"
+    priority: "P2"
+    plan_mapping:
+      items:
+        - item_id: "5.2"
+          description: "Ducking, range gain, enhancement and audio library"
+  - req_id: "REQ-017"
+    req_description: "Independent animated titles"
+    priority: "P2"
+    plan_mapping:
+      items:
+        - item_id: "6.1"
+          description: "Independent titles and original generated content"
+  - req_id: "REQ-018"
+    req_description: "Backgrounds/maps"
+    priority: "P2"
+    plan_mapping:
+      items:
+        - item_id: "6.1"
+          description: "Independent titles and original generated content"
+  - req_id: "REQ-019"
+    req_description: "Themes/trailers"
+    priority: "P2"
+    plan_mapping:
+      items:
+        - item_id: "8.1"
+          description: "Reuse the transition engine and add original templates"
+  - req_id: "REQ-020"
+    req_description: "Color tools/matching"
+    priority: "P2"
+    plan_mapping:
+      items:
+        - item_id: "7.1"
+          description: "Color tools, keyed overlays and PiP motion"
+  - req_id: "REQ-021"
+    req_description: "Keying/PiP motion"
+    priority: "P2"
+    plan_mapping:
+      items:
+        - item_id: "7.1"
+          description: "Color tools, keyed overlays and PiP motion"
+  - req_id: "REQ-022"
+    req_description: "Stabilization/rolling shutter"
+    priority: "P3"
+    plan_mapping:
+      items:
+        - item_id: "7.2"
+          description: "Stabilization and rolling-shutter feasibility → implementation"
+  - req_id: "REQ-023"
+    req_description: "Transition workflows"
+    priority: "P2"
+    plan_mapping:
+      items:
+        - item_id: "8.1"
+          description: "Reuse the transition engine and add original templates"
+  - req_id: "REQ-024"
+    req_description: "Delivery completeness"
+    priority: "P2"
+    plan_mapping:
+      items:
+        - item_id: "9.1"
+          description: "Audio-only export, sharing and SDR qualification"
+  - req_id: "REQ-025"
+    req_description: "Cinematic focus/depth"
+    priority: "P3 / conditional"
+    plan_mapping:
+      items:
+        - item_id: "9.2"
+          description: "Cinematic, app previews and editable interchange"
+  - req_id: "REQ-026"
+    req_description: "App preview/interchange"
+    priority: "P3 / conditional"
+    plan_mapping:
+      items:
+        - item_id: "9.2"
+          description: "Cinematic, app previews and editable interchange"
+missing_requirements: []
+orphan_plan_items: []
+validation:
+  passed: true
+  scope: "Document traceability only; implementation and runtime parity not validated"
+  errors: []
+  warnings: ["Specialized features remain feasibility-gated; no implementation approval implied"]

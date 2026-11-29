@@ -177,7 +177,8 @@ public struct Project: Codable, Equatable, Sendable {
         }) else { throw ProjectError.invalid("Place the playhead inside a clip to split it.") }
         let original = clips[index]
         let previous = self
-        let sourceSplit = original.sourceIn + (time - start(of: original.id)) * original.speed
+        let mapping = TimeMapping(sourceIn: original.sourceIn, speed: original.speed, start: start(of: original.id))
+        let sourceSplit = mapping.sourceTime(atProjectTime: time)
         var right = original
         right.id = UUID()
         right.sourceIn = sourceSplit

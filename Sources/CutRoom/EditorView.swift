@@ -29,6 +29,8 @@ struct EditorView: View {
     @State private var search = ""
     @State private var mediaFilter = "All"
     @State private var isDropTarget = false
+    @State private var insertionMedia: MediaItem?
+    @State private var insertionPosition = 0.0
 
     var filteredMedia: [MediaItem] {
         editor.project.media.filter {
@@ -60,6 +62,9 @@ struct EditorView: View {
             if let id = editor.lyricEditorID { LyricsEditorView(editor: editor, clipID: id) }
         }
         .sheet(isPresented: $editor.showExportSettings) { ExportSettingsView(editor: editor) }
+        .sheet(item: $insertionMedia) { media in
+            VideoRangeInsertionView(editor: editor, media: media, position: insertionPosition)
+        }
         .overlay {
             if let progress = editor.exportProgress {
                 busyPanel("Exporting movie") {
@@ -179,6 +184,13 @@ struct EditorView: View {
             Button("Add to Timeline") { editor.add(media) }
             Button { editor.add(media); if let id = editor.selectedAudioID ?? editor.selectedClipID { editor.openLyrics(for: id) } } label: { Label("Add with Lyrics...", systemImage: "text.quote") }
             if media.kind == .video {
+                Button("Insert Range at Playhead…") {
+                    editor.player.pause()
+                    editor.isPlaying = false
+                    insertionPosition = editor.project.clips.isEmpty ? 0 : editor.playhead
+                    insertionMedia = media
+                }
+                .disabled(editor.locked || editor.sourceName != nil)
                 Button { editor.addOverlay(media) } label: { Label("Add as Video Overlay", systemImage: "rectangle.on.rectangle") }
                     .disabled(editor.project.duration <= 0 || editor.project.overlays.count >= 8)
             }

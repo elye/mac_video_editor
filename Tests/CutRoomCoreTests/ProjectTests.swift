@@ -23,6 +23,100 @@ final class ProjectTests: XCTestCase {
         try project.validate()
     }
 
+    func testRangeInsertionPreservesRetimingTransitionsAndSourceAnchors() throws {
+        var project = fixture()
+        project.clips[0].sourceIn = 2
+        project.clips[0].speed = 2
+        project.clips[0].fadeIn = 0.2
+        project.clips[0].fadeOut = 0.3
+        project.clips[0].volumePoints = [VolumePoint(time: 2, gain: 0), VolumePoint(time: 10, gain: 2)]
+        let original = project.clips[0]
+        let tail = Clip(mediaID: original.mediaID, sourceOut: 4)
+        project.clips.append(tail)
+        let transition = ClipTransition(from: original.id, to: tail.id, durationFrames: 15)
+        project.transitions = [transition]
+        project.lyrics = [LyricTrack(clipID: original.id, cues: [LyricCue(start: 4, end: 8, text: "Source anchored")])]
+        var music = AudioClip(mediaID: original.mediaID, sourceOut: 4)
+        music.start = 1
+        project.audio = [music]
+        var overlay = OverlayClip(mediaID: original.mediaID, sourceOut: 2)
+        overlay.start = 2
+        project.overlays = [overlay]
+        let before = project
+
+        let insertedID = try project.insertVideoRange(mediaID: original.mediaID, sourceIn: 6, sourceOut: 7, at: 1.5)
+        XCTAssertEqual(project.clips.count, 4)
+        XCTAssertEqual(project.clips.map(\.sourceIn), [2, 6, 5, 0])
+        XCTAssertEqual(project.clips.map(\.sourceOut), [5, 7, 10, 4])
+        XCTAssertEqual(project.clips.map(\.speed), [2, 1, 2, 1])
+        XCTAssertEqual(project.clips[1].id, insertedID)
+        XCTAssertEqual(project.clips[0].id, original.id)
+        XCTAssertEqual(project.clips[0].fadeIn, 0.2)
+        XCTAssertEqual(project.clips[0].fadeOut, 0)
+        XCTAssertEqual(project.clips[2].fadeIn, 0)
+        XCTAssertEqual(project.clips[2].fadeOut, 0.3)
+        XCTAssertEqual(project.start(of: insertedID), 1.5)
+        XCTAssertEqual(project.start(of: tail.id), before.start(of: tail.id) + 1)
+        XCTAssertEqual(project.duration, before.duration + 1)
+        var expectedTransition = transition
+        expectedTransition.from = project.clips[2].id
+        XCTAssertEqual(project.transitions, [expectedTransition])
+        XCTAssertEqual(project.audio, before.audio)
+        XCTAssertEqual(project.overlays, before.overlays)
+        XCTAssertEqual(project.clips[0].volumePoints, original.volumePoints)
+        XCTAssertEqual(project.clips[2].volumePoints, original.volumePoints)
+        let mapping = project.schedule[2].timeMapping
+        XCTAssertEqual(mapping.sourceTime(atProjectTime: 3), 6)
+        XCTAssertEqual(mapping.projectTime(atSourceTime: 6), 3)
+        XCTAssertEqual(project.clips[2].audioEnvelope.envelopeGain(at: mapping.sourceTime(atProjectTime: 3)), 1)
+        XCTAssertEqual(project.timedLyrics.map(\.start), [1, 2.5])
+        XCTAssertEqual(project.timedLyrics.map(\.end), [1.5, 4])
+        XCTAssertEqual(project.lyrics[0].cues, project.lyrics[1].cues)
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project)), project)
+        try project.validate()
+    }
+
+    func testRangeInsertionRejectsInvalidEditsAtomically() throws {
+        var project = fixture()
+        try project.split(at: 5)
+        project.transitions = [ClipTransition(from: project.clips[0].id, to: project.clips[1].id, durationFrames: 30)]
+        let before = project
+        let mediaID = project.media[0].id
+        for time in [Double.nan, .infinity, -1, 10, 4, 4.5, 0.01, 3.5] {
+            XCTAssertThrowsError(try project.insertVideoRange(mediaID: mediaID, sourceIn: 1, sourceOut: 2, at: time))
+            XCTAssertEqual(project, before, "Invalid time/overlap/shortened transition must not partially split")
+        }
+        for (start, end) in [(Double.nan, 2.0), (0, .infinity), (-1, 2), (2, 2), (3, 2), (0, 11), (0, 0.0001)] {
+            XCTAssertThrowsError(try project.insertVideoRange(mediaID: mediaID, sourceIn: start, sourceOut: end, at: 2))
+            XCTAssertEqual(project, before)
+        }
+        XCTAssertThrowsError(try project.insertVideoRange(mediaID: UUID(), sourceIn: 0, sourceOut: 1, at: 2))
+        XCTAssertEqual(project, before)
+        let audio = MediaItem(name: "Music", path: "/tmp/music.wav", duration: 10, kind: .audio)
+        project.media.append(audio)
+        let withAudio = project
+        XCTAssertThrowsError(try project.insertVideoRange(mediaID: audio.id, sourceIn: 0, sourceOut: 1, at: 2))
+        XCTAssertEqual(project, withAudio)
+    }
+
+    func testRangeInsertionAtCutsEndsAndQuantizedTime() throws {
+        var project = fixture()
+        let mediaID = project.media[0].id
+        project.clips = []
+        let first = try project.insertVideoRange(mediaID: mediaID, sourceIn: 1, sourceOut: 3, at: 0)
+        let last = try project.insertVideoRange(mediaID: mediaID, sourceIn: 4, sourceOut: 6, at: 2)
+        let middle = try project.insertVideoRange(mediaID: mediaID, sourceIn: 6, sourceOut: 7, at: 2)
+        let opening = try project.insertVideoRange(mediaID: mediaID, sourceIn: 8, sourceOut: 9, at: 0)
+        XCTAssertEqual(project.clips.map(\.id), [opening, first, middle, last])
+        XCTAssertEqual(project.duration, 6)
+        let quantized = try project.insertVideoRange(mediaID: mediaID, sourceIn: 0, sourceOut: 1, at: 1.5001)
+        XCTAssertEqual(project.start(of: quantized), 1.5)
+        XCTAssertEqual(project.clips[1].sourceOut, 1.5)
+        XCTAssertEqual(project.clips[3].sourceIn, 1.5)
+        XCTAssertEqual(project.duration, 7)
+        try project.validate()
+    }
+
     func testSplitRejectsEdgesWithoutMutation() {
         var project = fixture()
         let original = project
