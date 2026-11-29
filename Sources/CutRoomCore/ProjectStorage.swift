@@ -4,6 +4,7 @@ public enum ProjectStorage {
     public static func load(from directory: URL) throws -> Project {
         let data = try Data(contentsOf: directory.appendingPathComponent("project.json"))
         var project = try JSONDecoder().decode(Project.self, from: data)
+        project.simplifyFraming()
         try project.validate()
         let root = directory.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         for index in project.media.indices {

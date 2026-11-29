@@ -126,6 +126,9 @@ final class MediaTests: XCTestCase {
         baseline.lyrics = [LyricTrack(clipID: clip.id, cues: [LyricCue(start: 2, end: 4, text: "ORIGINAL WORDS")])]
         var inserted = baseline
         try inserted.insertVideoRange(mediaID: media.id, sourceIn: 4, sourceOut: 4.5, at: 0.75)
+        XCTAssertNil(try XCTUnwrap(inserted.clips[0].framingKeyframes?.last).linkID,
+                     "Insertion separates the split halves, so their old boundary must be unlinked before saving")
+        XCTAssertNil(try XCTUnwrap(inserted.clips[2].framingKeyframes?.first).linkID)
         let package = directory.appendingPathComponent("Insertion.cutroom")
         try ProjectStorage.save(inserted, to: package)
         let reopened = try ProjectStorage.load(from: package)

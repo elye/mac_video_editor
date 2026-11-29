@@ -105,9 +105,9 @@ Requirements: REQ-006, REQ-007, REQ-008. Depends on P1–P3.
 
 **Overall: PASS within the stated coverage boundaries.** User projects/media were not altered.
 
-## Follow-up: explicit links, easing and slider dots
+## Historical follow-up: explicit links, easing and slider dots
 
-The original first-release scope above is historical. The confirmed follow-up supports any selected frame linked to any frame in the previous/next clip, separately editable incoming/outgoing easing, an advanced dot curve, and selectable/draggable frame dots in the editor and timeline.
+This follow-up is historical and superseded by the simplification below. It supported any selected frame linked to any frame in the previous/next clip, separately editable incoming/outgoing easing, an advanced dot curve, and selectable/draggable frame dots in the editor and timeline.
 
 - Explicit links merge existing groups. Differing camera poses require choosing the current or target pose; unlink detaches only the selected frame. Neighbor discovery stays in the same lane (main timeline order, or overlays ordered by start time).
 - Schema 8 preserves old linear keyframes and defaults new keys to ease/ease. Linear and exponential presets and normalized monotone custom progress dots share the preview/export interpolation path. Split timing slices preserve existing animation rather than restarting its easing.
@@ -126,4 +126,24 @@ The original first-release scope above is historical. The confirmed follow-up su
 
 Early native runs identified an incomplete synthetic double-click, desktop activation contention, and a motion-picker binding indexing a removed clip. The double-click now sends both clicks, activation checks the test window, and the picker captures its rendered frame list. Final focused and full runs pass, including changing projects after closing the motion panel.
 
-The link conflict alert's individual buttons, every preset combination's exported pixels, exhaustive keyboard/VoiceOver controls, overlapping-overlay neighbor choices, and all timeline zoom levels have not received exhaustive UI acceptance. Advanced curves are piecewise linear without reverse progress or overshoot. Tests use only generated media and isolated projects; ordinary user projects are untouched.
+The link conflict alert's individual buttons, every preset combination's exported pixels, exhaustive keyboard/VoiceOver controls, overlapping-overlay neighbor choices, and all timeline zoom levels have not received exhaustive UI acceptance. Advanced curves were piecewise linear without reverse progress or overshoot. Tests use only generated media and isolated projects; ordinary user projects are untouched.
+
+## Current follow-up: simplified boundary links and motion controls
+
+- Removed the Advanced Motion Curve editor; retained independent Ease, Linear and Exponential presets.
+- Restricted links to this clip's start ↔ previous clip's end and this clip's end ↔ next clip's start. Separate named Previous/Next rows show the neighbor and link state, offer independent removal, and ask which boundary pose to retain when poses differ. Intermediate frames cannot link.
+- Per the user's migration choice, opening or recovering projects converts custom curves to stored presets and removes unsupported links. Legacy groups become independent valid endpoint pairs. Preset split timing slices remain intact. Normal edits only normalize links; insertion also clears pairs separated by the new clip before publishing the core candidate.
+- Fixed final-dot loss from strict source-range filtering and narrow rail layout. The frame list and rail share tolerant visible keys; clamped positions, adaptive hit insets and end-dot stacking keep the final dot selectable.
+
+### Simplification validation
+
+| Tier | Result | Evidence |
+|---|---|---|
+| Packaged native build | PASS | `.build/framing-simplify-build.log`, exit 0 |
+| Full core regression suite | PASS | **66 tests, zero failures**; `.build/framing-simplify-tests.log`, exit 0 |
+| Focused native framing | PASS | `.build/framing-simplify-smoke.log`, explicit `NATIVE SMOKE PASS` |
+| Full native regression suite | PASS | `.build/framing-simplify-full.log`, explicit `NATIVE SMOKE PASS`, exit 0 |
+
+Native checks cover preset undo/redo, independent previous/next link removal, and selecting the final dot with a `sourceOut + 1e-7` key on clipped 180px and 24px rails. Existing camera gestures, split, persistence, decoded export, speed/transition preview and audio checks remain passing. Core regressions cover link restrictions, migration, independent pairs, invalid-link cleanup and boundary roundoff. The initial full core run exposed insertion retaining a link between separated split halves; insertion now normalizes before validation, and the original save/reopen regression passes with added pre-save unlink assertions.
+
+No exhaustive UI acceptance of every conflict-alert button, VoiceOver navigation, every timeline zoom or every exported easing combination is claimed. Only generated fixtures and isolated projects were used; personal projects were not modified.

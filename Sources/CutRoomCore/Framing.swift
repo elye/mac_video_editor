@@ -28,6 +28,12 @@ public struct FramingTransform: Codable, Equatable, Sendable {
     }
 }
 
+public enum FramingLinkDirection: Sendable {
+    case previous, next
+}
+
+private let framingBoundaryTolerance = 1e-6
+
 public enum FramingEasing: String, CaseIterable, Codable, Sendable {
     case ease, linear, exponential
 
@@ -120,6 +126,19 @@ public struct FramingKeyframe: Identifiable, Codable, Equatable, Sendable {
 }
 
 extension Clip {
+    /// Actual stored keys within the visible range, including floating-point endpoint roundoff.
+    public var visibleFramingKeyframes: [FramingKeyframe] {
+        (framingKeyframes ?? []).filter {
+            $0.time >= sourceIn - framingBoundaryTolerance && $0.time <= sourceOut + framingBoundaryTolerance
+        }.sorted { $0.time < $1.time }
+    }
+
+    fileprivate func framingBoundary(_ direction: FramingLinkDirection) -> FramingKeyframe? {
+        let time = direction == .previous ? sourceIn : sourceOut
+        return (framingKeyframes ?? []).filter { abs($0.time - time) <= framingBoundaryTolerance }
+            .min { abs($0.time - time) < abs($1.time - time) }
+    }
+
     public func framingProgress(from left: FramingKeyframe, to right: FramingKeyframe, fraction: Double) -> Double {
         let t = fraction.isNaN ? 0 : max(0, min(1, fraction))
         if t == 0 || t == 1 { return t }
@@ -207,6 +226,92 @@ extension Clip {
 }
 
 extension Project {
+    private var framingLanes: [[Clip]] {
+        [clips, overlays.enumerated().sorted {
+            $0.element.start == $1.element.start ? $0.offset < $1.offset : $0.element.start < $1.element.start
+        }.map { $0.element.clip }]
+    }
+
+    /// Neighbors are lane-local: main array order, or stable overlay start-time order.
+    public func framingNeighbor(clipID: UUID, direction: FramingLinkDirection) -> Clip? {
+        for lane in framingLanes {
+            if let index = lane.firstIndex(where: { $0.id == clipID }) {
+                let neighbor = index + (direction == .previous ? -1 : 1)
+                return lane.indices.contains(neighbor) ? lane[neighbor] : nil
+            }
+        }
+        return nil
+    }
+
+    public func linkedFramingNeighbor(clipID: UUID, direction: FramingLinkDirection) -> Clip? {
+        guard let clip = try? visualClip(clipID),
+              let neighbor = framingNeighbor(clipID: clipID, direction: direction),
+              let point = clip.framingBoundary(direction), let link = point.linkID,
+              let peer = neighbor.framingBoundary(direction == .previous ? .next : .previous),
+              peer.linkID == link, peer.transform == point.transform else { return nil }
+        return neighbor
+    }
+
+    /// Opening-project migration only. Regular edits should call normalizeFramingLinks instead.
+    public mutating func simplifyFraming() {
+        for var clip in clips + overlays.map(\.clip) {
+            for index in (clip.framingKeyframes ?? []).indices where clip.framingKeyframes![index].outgoingCurve != nil {
+                clip.framingKeyframes![index].outgoingCurve = nil
+                clip.framingKeyframes![index].outgoingTimingSlice = nil
+            }
+            replaceVisualClip(clip)
+        }
+        normalizeFramingLinks()
+    }
+
+    /// Keep only adjacent end/start pairs, splitting legacy groups without altering poses or timing.
+    public mutating func normalizeFramingLinks() {
+        var retained: [UUID: [UUID: UUID]] = [:]
+        var usedLinks = Set<UUID>()
+        for lane in framingLanes {
+            for (left, right) in zip(lane, lane.dropFirst()) {
+                guard let end = left.framingBoundary(.next), let start = right.framingBoundary(.previous),
+                      let oldLink = end.linkID, start.linkID == oldLink, end.transform == start.transform else { continue }
+                let link = usedLinks.insert(oldLink).inserted ? oldLink : UUID()
+                retained[left.id, default: [:]][end.id] = link
+                retained[right.id, default: [:]][start.id] = link
+            }
+        }
+        for var clip in clips + overlays.map(\.clip) {
+            for index in (clip.framingKeyframes ?? []).indices {
+                clip.framingKeyframes![index].linkID = retained[clip.id]?[clip.framingKeyframes![index].id]
+            }
+            replaceVisualClip(clip)
+        }
+    }
+
+    /// Materializes missing boundary anchors and links the pair as one atomic mutation.
+    public mutating func linkFramingBoundary(clipID: UUID, direction: FramingLinkDirection, useOtherTransform: Bool) throws {
+        var candidate = self
+        var clip = try candidate.visualClip(clipID)
+        guard var neighbor = candidate.framingNeighbor(clipID: clipID, direction: direction) else {
+            throw ProjectError.invalid("There is no neighboring clip in this lane to link.")
+        }
+        func materialize(_ target: inout Clip, direction: FramingLinkDirection) -> UUID {
+            if (target.framingKeyframes ?? []).isEmpty {
+                let pose = target.framingTransform(at: target.sourceIn)
+                target.framingKeyframes = [FramingKeyframe(time: target.sourceIn, transform: pose),
+                                          FramingKeyframe(time: target.sourceOut, transform: pose)]
+            }
+            if let point = target.framingBoundary(direction) { return point.id }
+            let time = direction == .previous ? target.sourceIn : target.sourceOut
+            target.framingKeyframes = target.insertingFramingAnchor(in: target.framingKeyframes!, at: time)
+            return target.framingBoundary(direction)!.id
+        }
+        let key = materialize(&clip, direction: direction)
+        let otherKey = materialize(&neighbor, direction: direction == .previous ? .next : .previous)
+        candidate.replaceVisualClip(clip)
+        candidate.replaceVisualClip(neighbor)
+        try candidate.linkFramingKeyframes(clipID: clipID, keyframeID: key, otherClipID: neighbor.id,
+                                          otherKeyframeID: otherKey, useOtherTransform: useOtherTransform)
+        self = candidate
+    }
+
     /// Number of other frames sharing this transform, independent of stale single-member IDs.
     public func framingLinkPeerCount(clipID: UUID, keyframeID: UUID) -> Int {
         let visual = clips + overlays.map(\.clip)
@@ -276,25 +381,29 @@ extension Project {
         return id
     }
 
-    /// Merge entire pose groups. Timing, easing and curve data remain local to each key.
+    /// Links only one adjacent end/start pair; timing settings remain local to each key.
     public mutating func linkFramingKeyframes(clipID: UUID, keyframeID: UUID, otherClipID: UUID,
                                               otherKeyframeID: UUID, useOtherTransform: Bool) throws {
         let clip = try visualClip(clipID), other = try visualClip(otherClipID)
-        guard let point = clip.framingKeyframes?.first(where: { $0.id == keyframeID }),
-              let otherPoint = other.framingKeyframes?.first(where: { $0.id == otherKeyframeID }),
-              clipID != otherClipID || keyframeID != otherKeyframeID else {
-            throw ProjectError.invalid("Choose two different framing keyframes to link.")
+        let validPair = [FramingLinkDirection.previous, .next].contains { direction in
+            framingNeighbor(clipID: clipID, direction: direction)?.id == otherClipID
+                && clip.framingBoundary(direction)?.id == keyframeID
+                && other.framingBoundary(direction == .previous ? .next : .previous)?.id == otherKeyframeID
+        }
+        guard validPair,
+              let point = clip.framingKeyframes?.first(where: { $0.id == keyframeID }),
+              let otherPoint = other.framingKeyframes?.first(where: { $0.id == otherKeyframeID }) else {
+            throw ProjectError.invalid("Link a clip's start to the previous clip's end, or its end to the next clip's start in the same lane.")
         }
         var candidate = self
-        let groups = Set([point.linkID, otherPoint.linkID].compactMap { $0 })
-        let link = point.linkID ?? otherPoint.linkID ?? UUID()
+        candidate.normalizeFramingLinks()
+        let link = (try candidate.visualClip(clipID)).framingKeyframes?.first { $0.id == keyframeID }?.linkID ?? UUID()
         let pose = useOtherTransform ? otherPoint.transform : point.transform
-        for var target in clips + overlays.map(\.clip) {
+        for var target in candidate.clips + candidate.overlays.map(\.clip) {
             for index in (target.framingKeyframes ?? []).indices {
                 let key = target.framingKeyframes![index]
                 if (target.id == clipID && key.id == keyframeID)
-                    || (target.id == otherClipID && key.id == otherKeyframeID)
-                    || key.linkID.map({ groups.contains($0) }) == true {
+                    || (target.id == otherClipID && key.id == otherKeyframeID) {
                     target.framingKeyframes![index].linkID = link
                     target.framingKeyframes![index].transform = pose
                 }
@@ -408,12 +517,21 @@ extension Project {
         let scale = duration / clip.duration
         if var points = clip.framingKeyframes, !points.isEmpty {
             // Materialize visible endpoints before stretching; preserve hidden trim anchors outside it.
-            for time in [clip.sourceIn, oldEnd] where !points.contains(where: { abs($0.time - time) < 1e-9 }) {
+            for time in [clip.sourceIn, oldEnd] where !points.contains(where: { abs($0.time - time) <= framingBoundaryTolerance }) {
                 points = clip.insertingFramingAnchor(in: points, at: time)
             }
             let newEnd = clip.sourceIn + duration * clip.speed
+            let startID = points.filter { abs($0.time - clip.sourceIn) <= framingBoundaryTolerance }
+                .min { abs($0.time - clip.sourceIn) < abs($1.time - clip.sourceIn) }?.id
+            let endID = points.filter { abs($0.time - oldEnd) <= framingBoundaryTolerance }
+                .min { abs($0.time - oldEnd) < abs($1.time - oldEnd) }?.id
             for index in points.indices {
-                if points[index].time >= clip.sourceIn && points[index].time <= oldEnd {
+                if points[index].id == startID {
+                    points[index].time = clip.sourceIn
+                } else if points[index].id == endID {
+                    // Pin, rather than multiply, so rounding never pushes the endpoint offscreen.
+                    points[index].time = newEnd
+                } else if points[index].time >= clip.sourceIn && points[index].time <= oldEnd {
                     points[index].time = clip.sourceIn + (points[index].time - clip.sourceIn) * scale
                 } else if points[index].time > oldEnd {
                     points[index].time += newEnd - oldEnd

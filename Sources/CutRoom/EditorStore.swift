@@ -127,8 +127,10 @@ final class EditorStore: ObservableObject {
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
             if !ProcessInfo.processInfo.arguments.contains("--smoke-test"), FileManager.default.fileExists(atPath: recoveryURL.path) {
                 let recovery = try JSONDecoder().decode(Recovery.self, from: Data(contentsOf: recoveryURL))
-                try recovery.project.validate()
-                project = recovery.project
+                var recovered = recovery.project
+                recovered.simplifyFraming()
+                try recovered.validate()
+                project = recovered
                 projectURL = recovery.savedURL
                 dirty = true
                 notice = "Recovered unsaved project"
@@ -236,7 +238,7 @@ final class EditorStore: ObservableObject {
         operation(&candidate)
         candidate.removeOrphanedTransitions()
         candidate.removeOrphanedLyrics()
-        candidate.removeOrphanedFramingLinks()
+        candidate.normalizeFramingLinks()
         guard candidate != project else { return }
         do { try candidate.validate() } catch { self.error = error.localizedDescription; return }
         if lastEdit != label || Date().timeIntervalSince(lastEditTime) > 0.5 {
@@ -261,7 +263,7 @@ final class EditorStore: ObservableObject {
         var candidate = project
         do {
             try operation(&candidate)
-            candidate.removeOrphanedFramingLinks()
+            candidate.normalizeFramingLinks()
             try candidate.validate()
             lastEdit = ""
             edit(label) { $0 = candidate }

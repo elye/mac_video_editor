@@ -10,13 +10,11 @@ struct FramingEditorView: View {
     @State private var imageError: String?
     @State private var cursor = 0.0
     @State private var draft: FramingTransform?
-    @State private var showLink = false
-    @State private var showMotion = false
 
     private var clip: Clip? { editor.visualClip(clipID) }
     private var points: [FramingKeyframe] {
         guard let clip else { return [] }
-        return (clip.framingKeyframes ?? []).filter { $0.time >= clip.sourceIn - 0.000001 && $0.time <= clip.sourceOut + 0.000001 }.sorted { $0.time < $1.time }
+        return clip.visibleFramingKeyframes
     }
     private var selected: FramingKeyframe? { points.first { $0.id == editor.selectedFramingID } }
     private var sourceTime: Double { selected?.time ?? ((clip?.sourceIn ?? 0) + cursor * (clip?.speed ?? 1)) }
@@ -79,12 +77,6 @@ struct FramingEditorView: View {
             editor.seekFraming(clipID, sourceTime: time)
         }
         .task(id: imageKey) { await loadImage() }
-        .sheet(isPresented: $showLink) {
-            if let selected { FramingLinkView(editor: editor, clipID: clipID, keyframeID: selected.id) }
-        }
-        .sheet(isPresented: $showMotion) {
-            if let selected { FramingMotionView(editor: editor, clipID: clipID, initialID: selected.id) }
-        }
     }
 
     private var cameraCanvas: some View {
@@ -127,8 +119,12 @@ struct FramingEditorView: View {
                         HStack(spacing: 4) {
                             Image(systemName: editor.project.framingLinkPeerCount(clipID: clipID, keyframeID: point.id) > 0 ? "link" : "diamond.fill")
                             Text(timecode((point.time - (clip?.sourceIn ?? 0)) / (clip?.speed ?? 1)))
+                            if let clip, let label = editor.framingLinkLabel(clip, point: point) {
+                                Text(label).font(.caption2)
+                            }
                         }.padding(8).background(selected?.id == point.id ? studioAccent.opacity(0.25) : Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
                     }.buttonStyle(.plain).accessibilityLabel("Select framing keyframe at \(timecode((point.time - (clip?.sourceIn ?? 0)) / (clip?.speed ?? 1)))")
+                        .accessibilityValue(clip.flatMap { editor.framingLinkLabel($0, point: point) } ?? "Not linked")
                 }
             }
         }.frame(height: 44)
@@ -139,7 +135,7 @@ struct FramingEditorView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(editor.media(clip.mediaID)?.name ?? "Clip").font(.headline).lineLimit(2)
             if let point = selected {
-                Text(point.time == clip.sourceIn ? "Start frame" : (point.time == clip.sourceOut ? "End frame" : "Intermediate frame"))
+                Text(abs(point.time - clip.sourceIn) < 0.000001 ? "Start frame" : (abs(point.time - clip.sourceOut) < 0.000001 ? "End frame" : "Intermediate frame"))
                     .font(.subheadline).foregroundStyle(studioAccent)
                 FramingNumberControl(title: "Time (s)", value: (point.time - clip.sourceIn) / clip.speed, range: 0...clip.duration, slider: false) { seconds in
                     editor.setFramingKeyframe(clipID, id: point.id, time: clip.sourceIn + seconds * clip.speed, transform: point.transform)
@@ -164,14 +160,6 @@ struct FramingEditorView: View {
                     editor.setFramingEasing(clipID, point: point, incoming: point.incomingEasing, outgoing: $0)
                 })) { ForEach(FramingEasing.allCases, id: \.self) { Text($0.title).tag($0) } }
                     .disabled(point.id == points.last?.id)
-                Button("Advanced Motion Curve…") { showMotion = true }
-                Button("Link to Previous / Next…") { showLink = true }
-                    .disabled(editor.adjacentFramingClips(clipID).isEmpty)
-                if editor.project.framingLinkPeerCount(clipID: clipID, keyframeID: point.id) > 0 {
-                    Label("Linked camera pose", systemImage: "link").font(.caption).foregroundStyle(studioAccent)
-                    Button("Unlink This Frame") { editor.unlinkFramingKeyframe(clipID, id: point.id) }
-                    Text("Pose changes update all linked frames. Timing and motion curves stay independent.").font(.caption).foregroundStyle(.secondary)
-                }
                 Button("Remove Frame", role: .destructive) {
                     editor.removeFramingKeyframe(clipID, id: point.id)
                     editor.selectedFramingID = nil
@@ -179,7 +167,8 @@ struct FramingEditorView: View {
             } else {
                 Text("Select a frame below, or add one at the current time to adjust the camera.").foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
+            Divider()
+            FramingLinkView(editor: editor, clipID: clipID)
             Button("Reset Framing") {
                 editor.resetFraming(clipID)
                 editor.showFramingEditor = false

@@ -1,72 +1,68 @@
 import SwiftUI
 import CutRoomCore
 
-struct FramingLinkTarget: Identifiable {
-    let clipID: UUID
-    let keyframeID: UUID?
-    let time: Double
-    let transform: FramingTransform
-    let label: String
-    var id: String { "\(clipID)-\(time)" }
+extension FramingEasing {
+    var title: String {
+        switch self {
+        case .ease: return "Ease"
+        case .linear: return "Linear"
+        case .exponential: return "Exponential"
+        }
+    }
 }
 
 struct FramingLinkView: View {
     @ObservedObject var editor: EditorStore
     let clipID: UUID
-    let keyframeID: UUID
-    @Environment(\.dismiss) private var dismiss
-    @State private var conflict: FramingLinkTarget?
-
-    private var targets: [FramingLinkTarget] {
-        editor.adjacentFramingClips(clipID).flatMap { neighbor in
-            let clip = neighbor.clip
-            var points = (clip.framingKeyframes ?? []).filter { $0.time >= clip.sourceIn && $0.time <= clip.sourceOut }
-            for time in [clip.sourceIn, clip.sourceOut] where !points.contains(where: { abs($0.time - time) < 0.000001 }) {
-                points.append(FramingKeyframe(time: time, transform: clip.framingTransform(at: time)))
-            }
-            return points.sorted { $0.time < $1.time }.map { point in
-                FramingLinkTarget(clipID: clip.id,
-                                  keyframeID: clip.framingKeyframes?.first(where: { $0.id == point.id })?.id,
-                                  time: point.time, transform: point.transform,
-                                  label: "\(neighbor.label): \(editor.media(clip.mediaID)?.name ?? "Clip") · \(timecode((point.time - clip.sourceIn) / clip.speed))")
-            }
-        }
-    }
+    @State private var conflict: FramingLinkDirection?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Link to Another Frame").font(.title2)
-            Text("Choose any frame in the previous or next clip in this lane. Linked groups share the camera pose, not timing or motion curves.")
-                .font(.callout).foregroundStyle(.secondary)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(targets) { target in
-                        Button(target.label) { choose(target) }.buttonStyle(.bordered)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if targets.isEmpty { Text("There is no adjacent clip in this lane.").foregroundStyle(.secondary) }
-            HStack { Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
-        }.padding(20).frame(width: 510, height: 330)
-        .alert("Which frame should the linked group use?", isPresented: Binding(get: { conflict != nil }, set: { if !$0 { conflict = nil } })) {
-            if let target = conflict {
-                Button("Use This Frame") { link(target, useOther: false) }
-                Button("Use Other Frame") { link(target, useOther: true) }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Boundary Links").font(.headline)
+            linkRow(.previous)
+            linkRow(.next)
+        }
+        .alert("Which boundary frame should be used?", isPresented: Binding(get: { conflict != nil }, set: { if !$0 { conflict = nil } })) {
+            if let direction = conflict {
+                Button(direction == .previous ? "Use This Start Frame" : "Use This End Frame") {
+                    editor.linkFramingBoundary(clipID, direction: direction, useOther: false)
+                }
+                Button(direction == .previous ? "Use Previous End Frame" : "Use Next Start Frame") {
+                    editor.linkFramingBoundary(clipID, direction: direction, useOther: true)
+                }
                 Button("Cancel", role: .cancel) { conflict = nil }
             }
         } message: {
-            Text("The camera poses differ. The chosen pose will update every frame in both linked groups. Timing and motion curves remain independent.")
+            Text("The two camera poses differ. Only these touching boundary frames will share the chosen pose. The other end of this clip stays independent.")
         }
     }
 
-    private func choose(_ target: FramingLinkTarget) {
-        guard let point = editor.visualClip(clipID)?.framingKeyframes?.first(where: { $0.id == keyframeID }) else { return }
-        if point.transform == target.transform { link(target, useOther: false) }
-        else { conflict = target }
+    private func linkRow(_ direction: FramingLinkDirection) -> some View {
+        let previous = direction == .previous
+        let neighbor = editor.project.framingNeighbor(clipID: clipID, direction: direction)
+        let linked = editor.project.linkedFramingNeighbor(clipID: clipID, direction: direction) != nil
+        return VStack(alignment: .leading, spacing: 5) {
+            Label(previous ? "Start → Previous clip’s end" : "End → Next clip’s start", systemImage: previous ? "arrow.left" : "arrow.right")
+                .font(.caption).fontWeight(.medium)
+            if let neighbor {
+                Text("\(linked ? "Linked" : "Not linked"): \(editor.media(neighbor.mediaID)?.name ?? "Clip")")
+                    .font(.caption).foregroundStyle(linked ? studioAccent : .secondary)
+                    .lineLimit(2)
+                Button(linked ? (previous ? "Unlink Previous" : "Unlink Next") : (previous ? "Link Previous" : "Link Next")) {
+                    if linked { editor.unlinkFramingBoundary(clipID, direction: direction) }
+                    else { choose(direction) }
+                }
+            } else {
+                Text(previous ? "No previous clip" : "No next clip").font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
-    private func link(_ target: FramingLinkTarget, useOther: Bool) {
-        editor.linkFraming(clipID, keyframeID: keyframeID, target: target, useOther: useOther)
-        dismiss()
+    private func choose(_ direction: FramingLinkDirection) {
+        guard let clip = editor.visualClip(clipID), let other = editor.project.framingNeighbor(clipID: clipID, direction: direction) else { return }
+        let current = clip.framingTransform(at: direction == .previous ? clip.sourceIn : clip.sourceOut)
+        let target = other.framingTransform(at: direction == .previous ? other.sourceOut : other.sourceIn)
+        if current == target { editor.linkFramingBoundary(clipID, direction: direction, useOther: false) }
+        else { conflict = direction }
     }
 }

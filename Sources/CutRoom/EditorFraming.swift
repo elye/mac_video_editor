@@ -72,25 +72,16 @@ extension EditorStore {
         atomicEdit("Unlink framing boundary") { try $0.unlinkFramingKeyframe(clipID: clipID, keyframeID: id) }
     }
 
-    func adjacentFramingClips(_ clipID: UUID) -> [(label: String, clip: Clip)] {
-        let lane: [Clip]
-        if project.clips.contains(where: { $0.id == clipID }) { lane = project.clips }
-        else { lane = project.overlays.sorted { $0.start < $1.start }.map(\.clip) }
-        guard let index = lane.firstIndex(where: { $0.id == clipID }) else { return [] }
-        var result: [(label: String, clip: Clip)] = []
-        if index > 0 { result.append(("Previous", lane[index - 1])) }
-        if index + 1 < lane.count { result.append(("Next", lane[index + 1])) }
-        return result
+    func linkFramingBoundary(_ clipID: UUID, direction: FramingLinkDirection, useOther: Bool) {
+        atomicEdit(direction == .previous ? "Link previous frame" : "Link next frame") {
+            try $0.linkFramingBoundary(clipID: clipID, direction: direction, useOtherTransform: useOther)
+        }
     }
 
-    func linkFraming(_ clipID: UUID, keyframeID: UUID, target: FramingLinkTarget, useOther: Bool) {
-        atomicEdit("Link framing frames") { candidate in
-            let otherID: UUID
-            if let id = target.keyframeID { otherID = id }
-            else { otherID = try candidate.setFramingKeyframe(clipID: target.clipID, at: target.time, transform: target.transform) }
-            try candidate.linkFramingKeyframes(clipID: clipID, keyframeID: keyframeID,
-                                              otherClipID: target.clipID, otherKeyframeID: otherID, useOtherTransform: useOther)
-        }
+    func unlinkFramingBoundary(_ clipID: UUID, direction: FramingLinkDirection) {
+        guard let clip = visualClip(clipID),
+              let point = clip.framingKeyframes?.first(where: { abs($0.time - (direction == .previous ? clip.sourceIn : clip.sourceOut)) < 0.000001 }) else { return }
+        unlinkFramingKeyframe(clipID, id: point.id)
     }
 
     func moveFramingPoint(_ clipID: UUID, keyframeID: UUID, time: Double) {
@@ -103,8 +94,12 @@ extension EditorStore {
         }
     }
 
-    func setFramingCurve(_ clipID: UUID, keyframeID: UUID, points: [FramingCurvePoint]?) {
-        atomicEdit("Edit framing motion curve") { try $0.setFramingCurve(clipID: clipID, keyframeID: keyframeID, points: points) }
+    func framingLinkLabel(_ clip: Clip, point: FramingKeyframe) -> String? {
+        if abs(point.time - clip.sourceIn) < 0.000001,
+           project.linkedFramingNeighbor(clipID: clip.id, direction: .previous) != nil { return "Linked to Previous" }
+        if abs(point.time - clip.sourceOut) < 0.000001,
+           project.linkedFramingNeighbor(clipID: clip.id, direction: .next) != nil { return "Linked to Next" }
+        return nil
     }
 
     func resetFraming(_ clipID: UUID) {

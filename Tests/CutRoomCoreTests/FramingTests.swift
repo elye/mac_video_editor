@@ -10,36 +10,23 @@ final class FramingTests: XCTestCase {
         return project
     }
 
-    func testExplicitLinksMergeGroupsWithSelectedWinningPoseAndUnlinkOneMember() throws {
-        for useOther in [false, true] {
+    func testLinkingMaterializesTrimmedBoundaryWithoutChangingSelectedMotion() throws {
+        for direction in [FramingLinkDirection.previous, .next] {
             var project = project()
-            let mediaID = project.media[0].id
-            project.clips = (0..<3).map { _ in Clip(mediaID: mediaID, sourceOut: 10) }
-            project.overlays = [OverlayClip(mediaID: mediaID, sourceOut: 10)]
-            let ids = project.clips.map(\.id) + [project.overlays[0].id]
-            var keys: [UUID] = []
-            for (index, id) in ids.enumerated() {
-                keys.append(try project.setFramingKeyframe(clipID: id, at: Double(index + 1), transform: .init(zoom: Double(index + 1))))
+            let id = project.clips[0].id
+            try project.setFramingKeyframe(clipID: id, at: 0, transform: .init())
+            try project.setFramingKeyframe(clipID: id, at: 10, transform: .init(zoom: 5))
+            project.clips[0].sourceIn = 2
+            project.clips[0].sourceOut = 8
+            let original = project.clips[0]
+            let other = Clip(mediaID: project.media[0].id, sourceOut: 10)
+            project.clips.insert(other, at: direction == .previous ? 0 : 1)
+            try project.linkFramingBoundary(clipID: id, direction: direction, useOtherTransform: false)
+            let clip = project.clips.first { $0.id == id }!
+            for time in stride(from: 2.0, through: 8, by: 0.125) {
+                XCTAssertEqual(clip.framingTransform(at: time).zoom, original.framingTransform(at: time).zoom, accuracy: 1e-12)
             }
-            try project.linkFramingKeyframes(clipID: ids[0], keyframeID: keys[0], otherClipID: ids[1], otherKeyframeID: keys[1], useOtherTransform: false)
-            try project.linkFramingKeyframes(clipID: ids[2], keyframeID: keys[2], otherClipID: ids[3], otherKeyframeID: keys[3], useOtherTransform: false)
-            let before = project
-            XCTAssertThrowsError(try project.linkFramingKeyframes(clipID: ids[0], keyframeID: keys[0], otherClipID: ids[1], otherKeyframeID: UUID(), useOtherTransform: true))
-            XCTAssertEqual(project, before)
-            try project.linkFramingKeyframes(clipID: ids[0], keyframeID: keys[0], otherClipID: ids[3], otherKeyframeID: keys[3], useOtherTransform: useOther)
-            let winningZoom = useOther ? 3.0 : 1.0
-            let visual = project.clips + project.overlays.map(\.clip)
-            for (index, clip) in visual.enumerated() {
-                let key = try XCTUnwrap(clip.framingKeyframes?.first { $0.id == keys[index] })
-                XCTAssertEqual(key.transform.zoom, winningZoom)
-                XCTAssertEqual(key.time, Double(index + 1))
-                XCTAssertEqual(project.framingLinkPeerCount(clipID: clip.id, keyframeID: key.id), 3)
-            }
-            try project.unlinkFramingKeyframe(clipID: ids[1], keyframeID: keys[1])
-            try project.updateFramingKeyframe(clipID: ids[0], keyframeID: keys[0], transform: .init(zoom: 7))
-            XCTAssertEqual(project.clips[1].framingTransform(at: 2).zoom, winningZoom)
-            XCTAssertEqual(project.overlays[0].clip.framingTransform(at: 4).zoom, 7)
-            XCTAssertEqual(project.framingLinkPeerCount(clipID: ids[2], keyframeID: keys[2]), 2)
+            XCTAssertEqual(project.linkedFramingNeighbor(clipID: id, direction: direction)?.id, other.id)
         }
     }
 
@@ -112,7 +99,10 @@ final class FramingTests: XCTestCase {
         var other = project.clips[0].independentFramingCopy()
         other.framingKeyframes![1].time = 4
         project.clips.append(other)
-        try project.linkFramingKeyframes(clipID: id, keyframeID: middle, otherClipID: other.id, otherKeyframeID: other.framingKeyframes![1].id, useOtherTransform: false)
+        // Legacy arbitrary-link fixture: timing edits must never propagate to another key.
+        let legacyLink = UUID()
+        project.clips[0].framingKeyframes![1].linkID = legacyLink
+        project.clips[1].framingKeyframes![1].linkID = legacyLink
         let peer = project.clips[1]
         let before = project
         try project.setFramingEasing(clipID: id, keyframeID: middle, incoming: .ease, outgoing: .ease)
@@ -172,6 +162,10 @@ final class FramingTests: XCTestCase {
                     let original = project.clips[0]
                     for time in [1.0, 3.0, 5.0, 6.0, 8.0] { try project.split(at: time) }
                     project = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+                    let beforeCleanup = project
+                    project.normalizeFramingLinks()
+                    if !custom { project.simplifyFraming() }
+                    XCTAssertEqual(project, beforeCleanup, "Valid split pairs and internal preset timing slices survive cleanup")
                     for clip in project.clips {
                         for time in stride(from: clip.sourceIn, through: clip.sourceOut, by: 0.125) {
                             XCTAssertEqual(clip.framingTransform(at: time).zoom, original.framingTransform(at: time).zoom, accuracy: 1e-10)
@@ -331,7 +325,8 @@ final class FramingTests: XCTestCase {
         XCTAssertEqual(project.clips[0].framingTransform(at: 24).zoom, 3)
         try project.insertVideoRange(mediaID: project.media[0].id, sourceIn: 12, sourceOut: 18, at: 2)
         XCTAssertEqual(project.clips.count, 3)
-        XCTAssertEqual(project.clips[0].framingKeyframes!.last?.linkID, project.clips[2].framingKeyframes!.first?.linkID)
+        XCTAssertNil(project.clips[0].framingKeyframes!.last?.linkID)
+        XCTAssertNil(project.clips[2].framingKeyframes!.first?.linkID)
         try project.validate()
         let before = project
         XCTAssertThrowsError(try project.setStillDuration(clipID: id, duration: -.infinity))

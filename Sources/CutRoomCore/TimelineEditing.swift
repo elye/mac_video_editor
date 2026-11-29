@@ -35,6 +35,7 @@ extension Project {
         var inserted = Clip(mediaID: mediaID, sourceOut: sourceOut)
         inserted.sourceIn = sourceIn
         candidate.clips.insert(inserted, at: index)
+        candidate.normalizeFramingLinks()
         try candidate.validate()
         self = candidate
         return inserted.id

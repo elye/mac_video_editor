@@ -11,7 +11,6 @@ enum NativeSmoke {
     static var inspectorEnvelopeViews: [UUID: NSView] = [:]
     static weak var cameraFrameView: NSView?
     static weak var framingRailView: NSView?
-    static weak var framingCurveView: NSView?
     static var directory: URL {
         if let path = ProcessInfo.processInfo.environment["CUTROOM_SMOKE_DIRECTORY"] {
             return URL(fileURLWithPath: path, isDirectory: true)
@@ -428,21 +427,26 @@ enum NativeSmoke {
         editor.setFramingKeyframe(videoClip.id, time: videoClip.sourceOut, transform: changed)
         editor.add(picture)
         let neighbor = editor.selectedClip!
-        let videoEnd = editor.visualClip(videoClip.id)!.framingKeyframes!.last!
-        let unkeyedTarget = FramingLinkTarget(clipID: neighbor.id, keyframeID: nil, time: neighbor.sourceOut,
-                                            transform: neighbor.framingTransform(at: neighbor.sourceOut), label: "Next picture end")
         let beforeLink = editor.project
-        editor.linkFraming(videoClip.id, keyframeID: videoEnd.id, target: unkeyedTarget, useOther: false)
-        try require(editor.visualClip(neighbor.id)!.framingKeyframes!.last!.transform == changed, "Explicit video-to-picture link uses chosen current pose")
+        editor.linkFramingBoundary(videoClip.id, direction: .next, useOther: false)
+        try require(editor.visualClip(neighbor.id)!.framingKeyframes!.first!.transform == changed, "Next link joins video end to picture start")
         editor.undo()
         try require(editor.project == beforeLink, "Linking an unkeyed neighbor and seeding endpoints is atomic")
         editor.redo()
-        let neighborEnd = editor.visualClip(neighbor.id)!.framingKeyframes!.last!
-        editor.setFramingKeyframe(neighbor.id, id: neighborEnd.id, time: neighborEnd.time, transform: FramingTransform(zoom: 1.4))
-        try require(editor.visualClip(videoClip.id)!.framingKeyframes!.last!.transform.zoom == 1.4, "Explicit adjacent link propagates in reverse")
-        editor.unlinkFramingKeyframe(neighbor.id, id: neighborEnd.id)
-        editor.setFramingKeyframe(neighbor.id, id: neighborEnd.id, time: neighborEnd.time, transform: FramingTransform(zoom: 2))
-        try require(editor.visualClip(videoClip.id)!.framingKeyframes!.last!.transform.zoom == 1.4, "Explicit unlink isolates adjacent frames")
+        let neighborStart = editor.visualClip(neighbor.id)!.framingKeyframes!.first!
+        editor.setFramingKeyframe(neighbor.id, id: neighborStart.id, time: neighborStart.time, transform: FramingTransform(zoom: 1.4))
+        try require(editor.visualClip(videoClip.id)!.framingKeyframes!.last!.transform.zoom == 1.4, "Previous link propagates in reverse")
+        editor.add(picture)
+        let tail = editor.selectedClip!
+        editor.linkFramingBoundary(neighbor.id, direction: .next, useOther: false)
+        try require(editor.project.linkedFramingNeighbor(clipID: neighbor.id, direction: .previous)?.id == videoClip.id && editor.project.linkedFramingNeighbor(clipID: neighbor.id, direction: .next)?.id == tail.id, "Previous and next links have independent directional state")
+        let bothLinked = editor.project
+        editor.unlinkFramingBoundary(neighbor.id, direction: .previous)
+        try require(editor.project.linkedFramingNeighbor(clipID: neighbor.id, direction: .previous) == nil && editor.project.linkedFramingNeighbor(clipID: neighbor.id, direction: .next)?.id == tail.id, "Unlink Previous preserves Next")
+        editor.undo()
+        try require(editor.project == bothLinked, "Directional unlink undoes atomically")
+        editor.unlinkFramingBoundary(neighbor.id, direction: .next)
+        try require(editor.project.linkedFramingNeighbor(clipID: neighbor.id, direction: .previous)?.id == videoClip.id && editor.project.linkedFramingNeighbor(clipID: neighbor.id, direction: .next) == nil, "Unlink Next preserves Previous")
         editor.seek(0)
         editor.addOverlay(picture)
         let overlayID = editor.selectedOverlay!.id
@@ -467,33 +471,36 @@ enum NativeSmoke {
     private static func framingMotionChecks(_ editor: EditorStore, clipID: UUID) async throws {
         let first = editor.visualClip(clipID)!.framingKeyframes!.first!
         try require(first.outgoingEasing == .ease, "New framing defaults to eased motion")
+        let before = editor.project
         editor.setFramingEasing(clipID, point: first, incoming: .ease, outgoing: .exponential)
-        let window = NSWindow(contentRect: NSRect(x: 150, y: 150, width: 650, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: FramingMotionView(editor: editor, clipID: clipID, initialID: first.id))
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        defer { window.close() }
-        try await Task.sleep(for: .milliseconds(700))
-        guard let graph = framingCurveView, graph.window === window else { throw ProjectError.invalid("Motion graph did not appear") }
-        try capture(window, to: directory.appendingPathComponent("motion-before-click.png"))
-        let center = graph.convert(CGPoint(x: graph.bounds.midX, y: graph.bounds.midY), to: nil)
-        try await mouse(window, type: .leftMouseDown, at: center)
-        try await mouse(window, type: .leftMouseUp, at: center)
-        try await mouse(window, type: .leftMouseDown, at: center, clicks: 2)
-        try await mouse(window, type: .leftMouseUp, at: center, clicks: 2)
-        let withDot = editor.project
-        try require(editor.visualClip(clipID)!.framingKeyframes!.first!.outgoingCurve?.count == 1, "Double-clicking motion graph adds a custom dot (\(editor.error ?? "no model error"))")
-        try await mouse(window, type: .leftMouseDown, at: center)
-        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: center.x + 30, y: center.y + 25))
-        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: center.x + 30, y: center.y + 25))
-        let moved = editor.visualClip(clipID)!.framingKeyframes!.first!.outgoingCurve!.first!
-        try require(moved.time > 0.5 && moved.progress > 0.5, "Motion graph dot drag changes time and progress")
+        try require(editor.visualClip(clipID)!.framingKeyframes!.first!.outgoingEasing == .exponential, "Outgoing preset remains editable")
         editor.undo()
-        try require(editor.project == withDot, "Motion graph dot drag is atomic")
+        try require(editor.project == before, "Preset changes undo atomically")
         editor.redo()
-        try capture(window, to: directory.appendingPathComponent("framing-motion-curve.png"))
-        print("FRAMING MOTION PASS: default ease, outgoing exponential preset, native graph dot insertion/drag and atomic undo")
+        var fixture = editor.visualClip(clipID)!
+        let lastIndex = fixture.framingKeyframes!.count - 1
+        fixture.framingKeyframes![lastIndex].time = fixture.sourceOut + 0.0000001
+        let endID = fixture.framingKeyframes![lastIndex].id
+        let window = NSWindow(contentRect: NSRect(x: 150, y: 150, width: 240, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        for width in [180.0, 24.0] {
+            var selected: UUID?
+            var probe: NSView?
+            window.contentView = NSHostingView(rootView:
+                FramingTimeRail(editor: editor, clip: fixture, select: { selected = $0.id })
+                    .frame(width: width, height: 28).clipped()
+                    .background(FramingControlProbe { probe = $0 }))
+            window.makeKeyAndOrderFront(nil)
+            NSRunningApplication.current.activate(options: [.activateAllWindows])
+            try await Task.sleep(for: .milliseconds(500))
+            guard let rail = probe else { throw ProjectError.invalid("Endpoint rail not visible") }
+            let end = rail.convert(CGPoint(x: rail.bounds.width - 8, y: rail.bounds.midY), to: nil)
+            try await mouse(window, type: .leftMouseDown, at: end)
+            try await mouse(window, type: .leftMouseUp, at: end)
+            try require(selected == endID, "Final dot remains visible and selectable with boundary roundoff at width \(width)")
+        }
+        print("FRAMING SIMPLIFICATION PASS: preset history, final-dot selection with boundary roundoff and narrow clipped rails")
     }
 
     private static func readyAfterRecovery(_ editor: EditorStore) async throws {

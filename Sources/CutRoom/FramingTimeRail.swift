@@ -18,18 +18,19 @@ struct FramingTimeRail: View {
     @State private var draggingTime: Double?
 
     private var points: [FramingKeyframe] {
-        (clip.framingKeyframes ?? []).filter { $0.time >= clip.sourceIn && $0.time <= clip.sourceOut }.sorted { $0.time < $1.time }
+        clip.visibleFramingKeyframes
     }
 
     var body: some View {
         GeometryReader { geometry in
-            let width = max(1, geometry.size.width - 16)
+            let hitWidth = min(16, max(1, geometry.size.width))
+            let width = max(0, geometry.size.width - hitWidth)
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.25)).frame(height: 3).padding(.horizontal, 8)
+                Capsule().fill(Color.white.opacity(0.25)).frame(height: 3).padding(.horizontal, hitWidth / 2)
                 if let seek {
                     Rectangle().fill(.clear).contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                            seek(min(clip.duration, max(0, (value.location.x - 8) / width * clip.duration)))
+                            seek(min(clip.duration, max(0, (value.location.x - hitWidth / 2) / max(1, width) * clip.duration)))
                         })
                         .accessibilityLabel("Framing time within clip")
                         .accessibilityValue(timecode(cursor ?? 0))
@@ -39,21 +40,23 @@ struct FramingTimeRail: View {
                 }
                 if let cursor {
                     Rectangle().fill(Color.white).frame(width: 2, height: 24)
-                        .offset(x: 8 + min(1, max(0, cursor / clip.duration)) * width)
+                        .offset(x: max(0, hitWidth / 2 - 1 + min(1, max(0, cursor / clip.duration)) * width))
                         .allowsHitTesting(false)
                 }
                 ForEach(points) { point in
                     let time = draggingID == point.id ? (draggingTime ?? point.time) : point.time
-                    let linked = editor.project.framingLinkPeerCount(clipID: clip.id, keyframeID: point.id) > 0
+                    let linkLabel = editor.framingLinkLabel(clip, point: point)
+                    let linked = linkLabel != nil
                     Circle().fill(editor.selectedFramingID == point.id ? Color.yellow : studioAccent)
                         .overlay(Circle().stroke(linked ? Color.white : Color.clear, lineWidth: 2))
-                        .frame(width: 10, height: 10).frame(width: 16, height: 28).contentShape(Rectangle())
-                        .offset(x: (time - clip.sourceIn) / (clip.sourceOut - clip.sourceIn) * width)
+                        .frame(width: min(10, hitWidth), height: 10).frame(width: hitWidth, height: 28).contentShape(Rectangle())
+                        .offset(x: min(1, max(0, (time - clip.sourceIn) / (clip.sourceOut - clip.sourceIn))) * width)
+                        .zIndex(abs(point.time - clip.sourceOut) < 0.000001 ? 1 : 0)
                         .gesture(DragGesture(minimumDistance: 0)
                             .onChanged { value in
                                 guard abs(value.translation.width) > 3, let range = moveRange(point) else { return }
                                 draggingID = point.id
-                                draggingTime = min(range.upperBound, max(range.lowerBound, point.time + value.translation.width / width * (clip.sourceOut - clip.sourceIn)))
+                                draggingTime = min(range.upperBound, max(range.lowerBound, point.time + value.translation.width / max(1, width) * (clip.sourceOut - clip.sourceIn)))
                             }
                             .onEnded { _ in
                                 if draggingID == point.id, let time = draggingTime {
@@ -61,8 +64,8 @@ struct FramingTimeRail: View {
                                 } else { select(point) }
                                 draggingID = nil; draggingTime = nil
                             })
-                        .help("\(linked ? "Linked frame" : "Frame") at \(timecode((time - clip.sourceIn) / clip.speed)). Drag to move; endpoints stay fixed.")
-                        .accessibilityElement().accessibilityLabel("Framing point at \(timecode((time - clip.sourceIn) / clip.speed))")
+                        .help("\(linkLabel ?? "Frame") at \(timecode((time - clip.sourceIn) / clip.speed)). Drag to move; endpoints stay fixed.")
+                        .accessibilityElement().accessibilityLabel("\(linkLabel ?? "Framing point") at \(timecode((time - clip.sourceIn) / clip.speed))")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { select(point) }
                         .accessibilityAdjustableAction { direction in
@@ -71,7 +74,7 @@ struct FramingTimeRail: View {
                                                     time: min(range.upperBound, max(range.lowerBound, point.time + (direction == .increment ? 0.1 : -0.1) * clip.speed)))
                         }
                 }
-            }.frame(height: geometry.size.height)
+            }.frame(width: max(0, geometry.size.width), height: geometry.size.height, alignment: .leading)
         }.frame(minHeight: 28)
         .background {
             if cursor != nil && ProcessInfo.processInfo.arguments.contains("--smoke-test") {
