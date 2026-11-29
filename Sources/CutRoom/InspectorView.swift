@@ -20,7 +20,8 @@ struct InspectorView: View {
             }.padding(.horizontal, 16).frame(height: 42)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if let id = editor.selectedAudioID ?? editor.selectedClipID ?? editor.selectedOverlayID {
+                    if let id = editor.selectedAudioID ?? editor.selectedClipID ?? editor.selectedOverlayID,
+                       editor.framingClip.flatMap({ editor.media($0.mediaID)?.kind }) != .image {
                         Button { editor.openLyrics(for: id) } label: { Label("Lyrics...", systemImage: "text.quote") }
                     }
                     if let from = editor.selectedBoundaryFrom { transitionSettings(after: from) }
@@ -65,28 +66,37 @@ struct InspectorView: View {
                 Label("Transition to Next Clip", systemImage: "rectangle.on.rectangle")
             }
         }
-        section("Source audio") {
-            numeric("Volume", value: clipBinding(\.volume, "Volume"), range: 0...2, suffix: "x")
-            Toggle("Mute", isOn: Binding(get: { clip.volume == 0 }, set: { editor.updateClip(\.volume, $0 ? 0 : 1, label: "Mute") }))
-            DisclosureGroup("Volume points") { VolumeEnvelopeView(editor: editor, clip: clip.audioEnvelope).id(clip.id) }
+        if editor.media(clip.mediaID)?.kind != .image {
+            section("Source audio") {
+                numeric("Volume", value: clipBinding(\.volume, "Volume"), range: 0...2, suffix: "x")
+                Toggle("Mute", isOn: Binding(get: { clip.volume == 0 }, set: { editor.updateClip(\.volume, $0 ? 0 : 1, label: "Mute") }))
+                DisclosureGroup("Volume points") { VolumeEnvelopeView(editor: editor, clip: clip.audioEnvelope).id(clip.id) }
+            }
         }
         section("Start & end transitions") {
             numeric("Fade in from black", value: clipBinding(\.fadeIn, "Fade in"), range: 0...max(0.01, min(3, clip.duration / 2)), suffix: "s")
             numeric("Fade out to black", value: clipBinding(\.fadeOut, "Fade out"), range: 0...max(0.01, min(3, clip.duration / 2)), suffix: "s")
         }
         section("Timing") {
-            numeric("In", value: clipBinding(\.sourceIn, "Trim start"), range: 0...max(0, clip.sourceOut - 0.05), suffix: "s")
-            numeric("Out", value: clipBinding(\.sourceOut, "Trim end"), range: min(clip.sourceIn + 0.05, clip.sourceOut)...max(clip.sourceOut, editor.media(clip.mediaID)?.duration ?? 0), suffix: "s")
-            ClipSpeedInput(speed: clipBinding(\.speed, "Speed")).id(clip.id)
-            LabeledContent("Duration", value: timecode(clip.duration))
+            if editor.media(clip.mediaID)?.kind == .image {
+                PictureDurationInput(editor: editor, clip: clip).id(clip.id)
+            } else {
+                numeric("In", value: clipBinding(\.sourceIn, "Trim start"), range: 0...max(0, clip.sourceOut - 0.05), suffix: "s")
+                numeric("Out", value: clipBinding(\.sourceOut, "Trim end"), range: min(clip.sourceIn + 0.05, clip.sourceOut)...max(clip.sourceOut, editor.media(clip.mediaID)?.duration ?? 0), suffix: "s")
+                ClipSpeedInput(speed: clipBinding(\.speed, "Speed")).id(clip.id)
+                LabeledContent("Duration", value: timecode(clip.duration))
+            }
         }
+        framingSettings(clip)
         section("Color & framing") {
             Picker("Look", selection: clipBinding(\.look, "Look")) {
                 ForEach(Look.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             numeric("Exposure", value: clipBinding(\.exposure, "Exposure"), range: -2...2, suffix: "EV")
             numeric("Saturation", value: clipBinding(\.saturation, "Saturation"), range: 0...2, suffix: "x")
-            numeric("Zoom", value: clipBinding(\.zoom, "Zoom"), range: 1...3, suffix: "x")
+            if (clip.framingKeyframes ?? []).isEmpty {
+                numeric("Zoom", value: clipBinding(\.zoom, "Zoom"), range: 1...3, suffix: "x")
+            }
         }
         section("Title") {
             TextField("Title text", text: Binding(get: { clip.title }, set: { editor.updateClip(\.title, String($0.prefix(160)), label: "Title") }), axis: .vertical)
@@ -211,21 +221,38 @@ struct InspectorView: View {
             numeric("Fade in", value: overlayBinding(\.clip.fadeIn, "Overlay fade in"), range: 0...max(0.01, min(5, overlay.duration / 2)), suffix: "s")
             numeric("Fade out", value: overlayBinding(\.clip.fadeOut, "Overlay fade out"), range: 0...max(0.01, min(5, overlay.duration / 2)), suffix: "s")
         }
+        framingSettings(overlay.clip)
         section("Source") {
-            numeric("In", value: overlayBinding(\.clip.sourceIn, "Overlay trim start"), range: 0...max(0, overlay.clip.sourceOut - 0.05), suffix: "s")
-            numeric("Out", value: overlayBinding(\.clip.sourceOut, "Overlay trim end"), range: (overlay.clip.sourceIn + 0.05)...max(overlay.clip.sourceOut, editor.media(overlay.clip.mediaID)?.duration ?? 0), suffix: "s")
-            ClipSpeedInput(speed: overlayBinding(\.clip.speed, "Overlay speed")).id(overlay.id)
+            if editor.media(overlay.clip.mediaID)?.kind == .image {
+                PictureDurationInput(editor: editor, clip: overlay.clip).id(overlay.id)
+            } else {
+                numeric("In", value: overlayBinding(\.clip.sourceIn, "Overlay trim start"), range: 0...max(0, overlay.clip.sourceOut - 0.05), suffix: "s")
+                numeric("Out", value: overlayBinding(\.clip.sourceOut, "Overlay trim end"), range: (overlay.clip.sourceIn + 0.05)...max(overlay.clip.sourceOut, editor.media(overlay.clip.mediaID)?.duration ?? 0), suffix: "s")
+                ClipSpeedInput(speed: overlayBinding(\.clip.speed, "Overlay speed")).id(overlay.id)
+            }
             Picker("Look", selection: overlayBinding(\.clip.look, "Overlay look")) {
                 ForEach(Look.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             numeric("Exposure", value: overlayBinding(\.clip.exposure, "Overlay exposure"), range: -2...2, suffix: "EV")
             numeric("Saturation", value: overlayBinding(\.clip.saturation, "Overlay saturation"), range: 0...2, suffix: "x")
-            numeric("Zoom", value: overlayBinding(\.clip.zoom, "Overlay zoom"), range: 1...3, suffix: "x")
+            if (overlay.clip.framingKeyframes ?? []).isEmpty {
+                numeric("Zoom", value: overlayBinding(\.clip.zoom, "Overlay zoom"), range: 1...3, suffix: "x")
+            }
         }
-        section("Source audio") {
-            numeric("Volume", value: overlayBinding(\.clip.volume, "Overlay volume"), range: 0...2, suffix: "x")
-            Toggle("Mute", isOn: Binding(get: { overlay.clip.volume == 0 }, set: { editor.updateOverlay(\.clip.volume, $0 ? 0 : 1, label: "Mute overlay") }))
-            DisclosureGroup("Volume points") { VolumeEnvelopeView(editor: editor, clip: overlay.clip.audioEnvelope).id(overlay.id) }
+        if editor.media(overlay.clip.mediaID)?.kind != .image {
+            section("Source audio") {
+                numeric("Volume", value: overlayBinding(\.clip.volume, "Overlay volume"), range: 0...2, suffix: "x")
+                Toggle("Mute", isOn: Binding(get: { overlay.clip.volume == 0 }, set: { editor.updateOverlay(\.clip.volume, $0 ? 0 : 1, label: "Mute overlay") }))
+                DisclosureGroup("Volume points") { VolumeEnvelopeView(editor: editor, clip: overlay.clip.audioEnvelope).id(overlay.id) }
+            }
+        }
+    }
+
+    private func framingSettings(_ clip: Clip) -> some View {
+        section("Animated framing") {
+            Button { editor.openFramingEditor() } label: { Label("Edit Pan, Zoom & Rotation…", systemImage: "viewfinder") }
+            Text("Set start, end and intermediate frames. Split boundaries stay linked until you unlink them.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 

@@ -1,0 +1,27 @@
+metadata:
+  generated: '2026-11-29'
+  source_plan: docs/framing/plan.md
+  target_tasks: docs/framing/plan.md
+summary:
+  total_plan_items: 4
+  covered_plan_items: 4
+  missing_plan_items: 0
+  coverage_percentage: 100
+  total_tasks_generated: 13
+  orphan_tasks: 0
+phases:
+  - {phase_id: P1, phase_name: Foundation, tasks: [T001, T002, T003]}
+  - {phase_id: P2, phase_name: Still rendering, tasks: [T004, T005, T006]}
+  - {phase_id: P3, phase_name: Native editor, tasks: [T007, T008, T009, T010]}
+  - {phase_id: P4, phase_name: Integration, tasks: [T011, T012, T013]}
+missing_plan_items: []
+orphan_tasks: []
+upstream_trace:
+  - {plan_item: P1, source_requirements: [REQ-003, REQ-005, REQ-006, REQ-007], tasks: [T001, T002, T003]}
+  - {plan_item: P2, source_requirements: [REQ-001, REQ-002, REQ-007, REQ-008], tasks: [T004, T005, T006]}
+  - {plan_item: P3, source_requirements: [REQ-001, REQ-002, REQ-003, REQ-004, REQ-005, REQ-006], tasks: [T007, T008, T009, T010]}
+  - {plan_item: P4, source_requirements: [REQ-006, REQ-007, REQ-008], tasks: [T011, T012, T013]}
+validation:
+  passed: true
+  errors: []
+  warnings: []

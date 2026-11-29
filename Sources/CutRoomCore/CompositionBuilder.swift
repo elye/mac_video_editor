@@ -63,23 +63,15 @@ public enum CompositionBuilder {
         var sources: [FrameSource] = []
         var instructions: [FrameInstruction] = []
         var audioTracks: [AudioTrackBinding] = []
+        var pictures: [UUID: CIImage] = [:]
+        func picture(_ media: MediaItem) throws -> CIImage {
+            if let image = pictures[media.id] { return image }
+            let image = CIImage(cgImage: try StillImage.image(at: URL(fileURLWithPath: media.path)))
+            pictures[media.id] = image
+            return image
+        }
         if schedule.isEmpty {
-            let url: URL
-            if let cached = canvasURL, FileManager.default.fileExists(atPath: cached.path) { url = cached }
-            else {
-                url = FileManager.default.temporaryDirectory.appendingPathComponent("CutRoom-canvas-\(UUID().uuidString).mov")
-                try await DemoMedia.create(at: url, seconds: 10, width: 32, height: 32, solidBlack: true)
-                canvasURL = url
-            }
-            let asset = AVURLAsset(url: url)
-            guard let source = try await asset.loadTracks(withMediaType: .video).first else { throw ProjectError.invalid("Cannot create music canvas.") }
-            var cursor = CMTime.zero
-            while cursor < time(project.duration) {
-                try Task.checkCancellation()
-                let length = min(time(10), CMTimeSubtract(time(project.duration), cursor))
-                try firstTrack.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: source, at: cursor)
-                cursor = CMTimeAdd(cursor, length)
-            }
+            try await insertCanvas(into: firstTrack, at: .zero, duration: time(project.duration))
             let range = CMTimeRange(start: .zero, duration: time(project.duration))
             let canvas = FrameSource(trackID: firstTrack.trackID, transform: .identity, clip: Clip(mediaID: UUID(), sourceOut: project.duration), timeRange: range, titleImage: nil)
             instructions.append(FrameInstruction(timeRange: range, sources: [canvas]))
@@ -90,6 +82,14 @@ public enum CompositionBuilder {
             let videoTrack = tracks[index % 2]
             let cursor = time(timing.start)
             guard let media = project.media.first(where: { $0.id == clip.mediaID }) else { continue }
+            if media.kind == .image {
+                let pixels = try picture(media)
+                let duration = time(timing.duration)
+                try await insertCanvas(into: videoTrack, at: cursor, duration: duration)
+                sources.append(FrameSource(trackID: videoTrack.trackID, transform: .identity, clip: clip,
+                                           timeRange: CMTimeRange(start: cursor, duration: duration), titleImage: makeTitle(clip, size: size), stillImage: pixels))
+                continue
+            }
             let asset = AVURLAsset(url: URL(fileURLWithPath: media.path))
             guard let source = try await asset.loadTracks(withMediaType: .video).first else {
                 throw ProjectError.invalid("No video track in \(media.name). Relink or reimport the media.")
@@ -124,6 +124,20 @@ public enum CompositionBuilder {
             try Task.checkCancellation()
             let clip = overlay.clip
             guard let media = project.media.first(where: { $0.id == clip.mediaID }) else { continue }
+            if media.kind == .image {
+                let pixels = try picture(media)
+                guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                    throw ProjectError.invalid("Cannot create a picture overlay track.")
+                }
+                let duration = time(min(overlay.duration, project.duration - overlay.start))
+                let start = time(overlay.start)
+                try await insertCanvas(into: track, at: start, duration: duration)
+                let targetSize = CGSize(width: size.width * overlay.width, height: size.height * overlay.height)
+                let frame = FrameSource(trackID: track.trackID, transform: .identity, clip: clip,
+                                        timeRange: CMTimeRange(start: start, duration: duration), titleImage: makeTitle(clip, size: targetSize), stillImage: pixels)
+                overlayFrames.append(OverlayFrame(source: frame, overlay: overlay))
+                continue
+            }
             let asset = AVURLAsset(url: URL(fileURLWithPath: media.path))
             guard let source = try await asset.loadTracks(withMediaType: .video).first,
                   let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -189,6 +203,32 @@ public enum CompositionBuilder {
         try Task.checkCancellation()
         return RenderBundle(composition: composition, videoComposition: video, audioMix: audioMix(for: project, tracks: audioTracks),
                             project: project, audioTracks: audioTracks)
+    }
+
+    private static func insertCanvas(into track: AVMutableCompositionTrack, at start: CMTime, duration: CMTime) async throws {
+        let url: URL
+        if let cached = canvasURL, FileManager.default.fileExists(atPath: cached.path) { url = cached }
+        else {
+            let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("CutRoom/RenderCarriers")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            url = directory.appendingPathComponent("canvas-v1.mov")
+            if !FileManager.default.fileExists(atPath: url.path) {
+                let staging = directory.appendingPathComponent("canvas-\(UUID().uuidString).mov")
+                defer { try? FileManager.default.removeItem(at: staging) }
+                try await DemoMedia.create(at: staging, seconds: 1, width: 32, height: 32, solidBlack: true)
+                // Concurrent preview builds can both reach this await; publish only a finished carrier.
+                if !FileManager.default.fileExists(atPath: url.path) { try FileManager.default.moveItem(at: staging, to: url) }
+            }
+            canvasURL = url
+        }
+        let asset = AVURLAsset(url: url)
+        guard let source = try await asset.loadTracks(withMediaType: .video).first else {
+            throw ProjectError.invalid("Cannot create picture or music canvas.")
+        }
+        // Scaling a real carrier track gives AVFoundation decodable samples for every still request.
+        let range = CMTimeRange(start: .zero, duration: time(1))
+        try track.insertTimeRange(range, of: source, at: start)
+        track.scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: duration)
     }
 
     private static func insertAudio(_ source: AVAssetTrack, into composition: AVMutableComposition,

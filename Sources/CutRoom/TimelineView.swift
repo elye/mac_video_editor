@@ -209,6 +209,7 @@ struct ClipStrip: View {
     let clip: Clip
     let pixelsPerSecond: Double
     @State private var trimOrigin: Double?
+    @State private var pictureDurationDraft: Double?
     @State private var showSettings = false
 
     var body: some View {
@@ -225,10 +226,10 @@ struct ClipStrip: View {
             VStack(spacing: 0) {
                 HStack(spacing: 4) {
                     if !clip.title.isEmpty { Image(systemName: "textformat") }
-                    Image(systemName: clip.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2")
+                    Image(systemName: editor.media(clip.mediaID)?.kind == .image ? "photo" : (clip.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2"))
                     Text(editor.media(clip.mediaID)?.name ?? "Clip").lineLimit(1)
                     Spacer(minLength: 0)
-                    Text("\(Int(clip.volume * 100))%").monospacedDigit()
+                    if editor.media(clip.mediaID)?.kind != .image { Text("\(Int(clip.volume * 100))%").monospacedDigit() }
                     if clip.speed != 1 { Text("\(clip.speed, specifier: "%.2g")x") }
                 }.font(.system(size: 10, weight: .medium)).padding(.horizontal, 10)
                     .frame(height: 52).frame(maxWidth: .infinity, alignment: .leading).background(.black.opacity(0.45))
@@ -236,8 +237,12 @@ struct ClipStrip: View {
                     .onTapGesture(count: 2) { editor.selectClip(clip.id); showSettings = true }
                     .onTapGesture { editor.selectClip(clip.id) }
                     .draggable("clip:\(clip.id.uuidString)")
-                TimelineVolumeView(editor: editor, clip: clip.audioEnvelope) { editor.selectClip(clip.id) }
-                    .frame(height: 44).padding(.horizontal, 8)
+                if editor.media(clip.mediaID)?.kind == .image {
+                    FramingTimelineView(editor: editor, clip: clip).frame(height: 44).padding(.horizontal, 8)
+                } else {
+                    TimelineVolumeView(editor: editor, clip: clip.audioEnvelope) { editor.selectClip(clip.id) }
+                        .frame(height: 44).padding(.horizontal, 8)
+                }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -258,12 +263,19 @@ struct ClipStrip: View {
                 .onChanged { value in
                     if trimOrigin == nil { trimOrigin = leading ? clip.sourceIn : clip.sourceOut }
                     let position = (trimOrigin ?? 0) + value.translation.width / pixelsPerSecond * clip.speed
-                    if leading {
+                    if editor.media(clip.mediaID)?.kind == .image {
+                        let duration = leading ? (clip.sourceOut - position) / clip.speed : (position - clip.sourceIn) / clip.speed
+                        pictureDurationDraft = max(0.05, duration)
+                    } else if leading {
                         editor.updateClip(\.sourceIn, max(0, min(position, clip.sourceOut - 0.05)), label: "Trim start")
                     } else {
                         editor.updateClip(\.sourceOut, max(clip.sourceIn + 0.05, min(position, editor.media(clip.mediaID)?.duration ?? clip.sourceOut)), label: "Trim end")
                     }
-                }.onEnded { _ in trimOrigin = nil })
+                }.onEnded { _ in
+                    if let duration = pictureDurationDraft { editor.setPictureDuration(clip.id, duration: duration) }
+                    pictureDurationDraft = nil
+                    trimOrigin = nil
+                })
     }
 }
 
@@ -286,7 +298,7 @@ private struct OverlayTimelineStrip: View {
                 Image(systemName: "rectangle.on.rectangle")
                 Text(editor.media(overlay.clip.mediaID)?.name ?? "Overlay").lineLimit(1)
                 Spacer(minLength: 0)
-                Image(systemName: overlay.clip.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2")
+                Image(systemName: editor.media(overlay.clip.mediaID)?.kind == .image ? "photo" : (overlay.clip.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2"))
                 Text("\(Int(overlay.opacity * 100))%").monospacedDigit()
             }.font(.system(size: 10)).padding(.horizontal, 8).frame(height: 26)
                 .background(alignment: .leading) {
@@ -302,23 +314,32 @@ private struct OverlayTimelineStrip: View {
                         if dragStart == nil { dragStart = overlay.start; editor.selectOverlay(overlay.id); editor.beginVolumeGesture() }
                         editor.updateOverlay(\.start, max(0, min(editor.project.duration, (dragStart ?? 0) + value.translation.width / pixelsPerSecond)), label: "Move overlay")
                     }.onEnded { _ in dragStart = nil })
-            TimelineVolumeView(editor: editor, clip: visibleEnvelope) { editor.selectOverlay(overlay.id) }
-                .frame(height: 44).padding(.horizontal, 3)
+            if editor.media(overlay.clip.mediaID)?.kind == .image {
+                FramingTimelineView(editor: editor, clip: overlay.clip).frame(height: 44).padding(.horizontal, 3)
+            } else {
+                TimelineVolumeView(editor: editor, clip: visibleEnvelope) { editor.selectOverlay(overlay.id) }
+                    .frame(height: 44).padding(.horizontal, 3)
+            }
         }.background(Color.cyan.opacity(0.22), in: RoundedRectangle(cornerRadius: 4))
             .clipShape(RoundedRectangle(cornerRadius: 4))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedOverlayID == overlay.id ? Color.yellow : Color.cyan.opacity(0.65)))
             .contextMenu {
                 Button { selected { showSettings = true } } label: { Label("Overlay Settings", systemImage: "slider.horizontal.3") }
-                Button { selected { editor.openLyrics(for: overlay.id) } } label: { Label("Lyrics...", systemImage: "text.quote") }
+                Button { selected { editor.openFramingEditor() } } label: { Label("Edit Pan, Zoom & Rotation…", systemImage: "viewfinder") }
+                if editor.media(overlay.clip.mediaID)?.kind != .image {
+                    Button { selected { editor.openLyrics(for: overlay.id) } } label: { Label("Lyrics...", systemImage: "text.quote") }
+                }
                 Menu("Layout") {
                     ForEach(OverlayPreset.allCases, id: \.self) { preset in Button(preset.rawValue) { selected { editor.setOverlayPreset(preset) } } }
                 }
                 Button { selected { editor.split() } } label: { Label("Split at Playhead", systemImage: "scissors") }
-                Button { selected { editor.updateOverlay(\.clip.volume, overlay.clip.volume == 0 ? 1 : 0, label: "Mute overlay") } } label: {
-                    Label(overlay.clip.volume == 0 ? "Unmute" : "Mute", systemImage: overlay.clip.volume == 0 ? "speaker.wave.2" : "speaker.slash")
-                }
-                Button("Add Volume Point at Playhead") {
-                    selected { editor.setVolumePoint(time: overlay.clip.sourceIn + (editor.playhead - overlay.start) * overlay.clip.speed, gain: 1) }
+                if editor.media(overlay.clip.mediaID)?.kind != .image {
+                    Button { selected { editor.updateOverlay(\.clip.volume, overlay.clip.volume == 0 ? 1 : 0, label: "Mute overlay") } } label: {
+                        Label(overlay.clip.volume == 0 ? "Unmute" : "Mute", systemImage: overlay.clip.volume == 0 ? "speaker.wave.2" : "speaker.slash")
+                    }
+                    Button("Add Volume Point at Playhead") {
+                        selected { editor.setVolumePoint(time: overlay.clip.sourceIn + (editor.playhead - overlay.start) * overlay.clip.speed, gain: 1) }
+                    }
                 }
                 Divider()
                 Button("Move Layer Forward") { selected { editor.moveOverlay(1) } }

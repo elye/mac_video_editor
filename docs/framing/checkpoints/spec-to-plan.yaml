@@ -1,0 +1,24 @@
+metadata:
+  generated: '2026-11-29'
+  source_spec: docs/framing/spec.md
+  target_plan: docs/framing/plan.md
+summary:
+  total_requirements: 8
+  covered_requirements: 8
+  missing_requirements: 0
+  coverage_percentage: 100
+requirements:
+  - {req_id: REQ-001, plan_items: [P2, P3]}
+  - {req_id: REQ-002, plan_items: [P2, P3]}
+  - {req_id: REQ-003, plan_items: [P1, P2, P3]}
+  - {req_id: REQ-004, plan_items: [P3]}
+  - {req_id: REQ-005, plan_items: [P1, P3]}
+  - {req_id: REQ-006, plan_items: [P1, P3, P4]}
+  - {req_id: REQ-007, plan_items: [P1, P2, P4]}
+  - {req_id: REQ-008, plan_items: [P2, P4]}
+missing_requirements: []
+orphan_plan_items: []
+validation:
+  passed: true
+  errors: []
+  warnings: []

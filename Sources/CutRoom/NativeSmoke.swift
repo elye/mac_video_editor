@@ -8,6 +8,7 @@ enum NativeSmoke {
     static var started = false
     static var volumeViews: [UUID: NSView] = [:]
     static var inspectorEnvelopeViews: [UUID: NSView] = [:]
+    static weak var cameraFrameView: NSView?
     static var directory: URL {
         if let path = ProcessInfo.processInfo.environment["CUTROOM_SMOKE_DIRECTORY"] {
             return URL(fileURLWithPath: path, isDirectory: true)
@@ -276,6 +277,157 @@ enum NativeSmoke {
         print("FRACTIONAL TIMING PASS: speed and transition-frame edits, moving frames before/during/after overlap, reload without lost settings")
     }
 
+    private static func framingChecks(_ editor: EditorStore) async throws {
+        let original = editor.project
+        let imageURL = directory.appendingPathComponent("Original-picture.png")
+        let gradient = CIFilter(name: "CILinearGradient", parameters: [
+            "inputPoint0": CIVector(x: 0, y: 0), "inputPoint1": CIVector(x: 640, y: 360),
+            "inputColor0": CIColor(red: 0.9, green: 0.15, blue: 0.1),
+            "inputColor1": CIColor(red: 0.1, green: 0.6, blue: 1)
+        ])!.outputImage!.cropped(to: CGRect(x: 0, y: 0, width: 640, height: 360))
+        let cgImage = CIContext().createCGImage(gradient, from: gradient.extent)!
+        try NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])!.write(to: imageURL)
+        editor.edit("Picture smoke fixture") { $0 = Project() }
+        await editor.importURLs([imageURL])
+        guard let picture = editor.project.media.last else { throw ProjectError.invalid("Picture import failed") }
+        try require(picture.kind == .image && editor.thumbnails[picture.id] != nil, "Pictures import with oriented thumbnails")
+        editor.preview(picture)
+        try await ready(editor)
+        try require(editor.sourceName == picture.name, "Picture source preview loads")
+        editor.add(picture)
+        let id = editor.selectedClipID!
+        try require(editor.selectedClip?.duration == 5, "New pictures default to five seconds")
+        editor.setPictureDuration(id, duration: 8)
+        try require(editor.selectedClip?.duration == 8, "Picture duration is independent of source duration")
+        editor.undo()
+        try require(editor.selectedClip?.duration == 5, "Picture duration undoes in one step")
+        editor.redo()
+        editor.seek(4)
+        editor.split()
+        try require(editor.project.clips.count == 2 && editor.project.clips[0].framingKeyframes?.last?.linkID != nil, "Splitting before enabling animation creates linked framing")
+        editor.undo()
+        try require(editor.project.clips.count == 1 && editor.project.clips[0].framingKeyframes == nil, "Undo restores the original unkeyed picture")
+        editor.selectClip(id)
+        editor.openFramingEditor()
+        try require(editor.selectedClip?.framingKeyframes?.count == 2, "Opening framing seeds start and end")
+        let middle = editor.setFramingKeyframe(id, time: 4, transform: FramingTransform(centerX: 0.5, centerY: 0.5, zoom: 2, rotation: 0))!
+        editor.selectedFramingID = middle
+        for _ in 0..<80 where cameraFrameView?.window == nil { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .milliseconds(700))
+        guard let probe = cameraFrameView, let window = probe.window else { throw ProjectError.invalid("Camera editor did not present its drag surface") }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        try await Task.sleep(for: .milliseconds(300))
+        let beforeDrag = editor.project
+        try capture(window, to: directory.appendingPathComponent("framing-before-drag.png"))
+        let center = probe.convert(CGPoint(x: probe.bounds.midX, y: probe.bounds.midY), to: nil)
+        try await mouse(window, type: .leftMouseDown, at: center)
+        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: center.x + 20, y: center.y))
+        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: center.x + 20, y: center.y))
+        try require(editor.visualClip(id)?.framingKeyframes?.first(where: { $0.id == middle })?.transform.centerX ?? 0 > 0.5, "Dragging camera frame changes pan")
+        editor.undo()
+        try require(editor.project == beforeDrag, "One undo restores the entire camera drag")
+        editor.redo()
+        try await Task.sleep(for: .milliseconds(300))
+        let beforeResize = editor.project
+        let pose = editor.visualClip(id)!.framingKeyframes!.first { $0.id == middle }!.transform
+        let imageScale = min((probe.bounds.width - 64) / 640, (probe.bounds.height - 64) / 360)
+        let corner = CGPoint(x: center.x + 640 * imageScale * (pose.centerX - 0.5) + 320 * imageScale / pose.zoom,
+                             y: center.y - 360 * imageScale * (pose.centerY - 0.5) - 180 * imageScale / pose.zoom)
+        try await mouse(window, type: .leftMouseDown, at: corner)
+        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: corner.x - 20, y: corner.y + 10))
+        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: corner.x - 20, y: corner.y + 10))
+        try require(editor.visualClip(id)!.framingKeyframes!.first { $0.id == middle }!.transform.zoom > pose.zoom, "Resizing camera corner changes zoom")
+        editor.undo()
+        try require(editor.project == beforeResize, "Camera resize is one undo step")
+        editor.redo()
+        try capture(window, to: directory.appendingPathComponent("framing-editor.png"))
+        editor.showFramingEditor = false
+        try await Task.sleep(for: .milliseconds(250))
+        let end = editor.selectedClip!.framingKeyframes!.last!
+        editor.setFramingKeyframe(id, id: end.id, time: 8, transform: FramingTransform(centerX: 0.7, centerY: 0.4, zoom: 3, rotation: 35))
+        try await ready(editor)
+        editor.seek(1)
+        try await movingFrames(editor)
+        let animated = editor.project
+        editor.seek(3)
+        editor.split()
+        try require(editor.project.clips.count == 2, "Animated picture splits")
+        let leftID = editor.project.clips[0].id, rightID = editor.project.clips[1].id
+        let left = editor.project.clips[0].framingKeyframes!.first { abs($0.time - 3) < 0.00001 }!
+        let right = editor.project.clips[1].framingKeyframes!.first { abs($0.time - 3) < 0.00001 }!
+        try require(left.linkID != nil && left.linkID == right.linkID, "Split endpoints share a link")
+        let changed = FramingTransform(centerX: 0.6, centerY: 0.6, zoom: 2.5, rotation: 20)
+        editor.setFramingKeyframe(rightID, id: right.id, time: right.time, transform: changed)
+        try require(editor.visualClip(leftID)?.framingKeyframes?.first(where: { $0.id == left.id })?.transform == changed, "Editing the right boundary updates the left")
+        editor.undo()
+        try require(editor.visualClip(leftID)?.framingKeyframes?.first(where: { $0.id == left.id })?.transform == left.transform, "Linked edit is one undo step")
+        editor.redo()
+        let package = directory.appendingPathComponent("Framed pictures.cutroom")
+        try require(await editor.save(to: package), "Framed pictures save")
+        try await editor.loadProject(from: package)
+        let reopened = editor.project
+        editor.selectClip(rightID)
+        editor.deleteSelection()
+        try require(editor.visualClip(leftID)?.framingKeyframes?.first(where: { $0.id == left.id })?.linkID == nil, "Deleting a linked peer clears its orphan link")
+        editor.undo()
+        try require(editor.project == reopened, "Undo deletion restores both linked pieces")
+        editor.setFramingKeyframe(leftID, id: left.id, time: left.time, transform: FramingTransform(zoom: 1.7))
+        try require(editor.visualClip(rightID)?.framingKeyframes?.first(where: { $0.id == right.id })?.transform.zoom == 1.7, "Reopened link updates in reverse direction")
+        editor.unlinkFramingKeyframe(rightID, id: right.id)
+        editor.setFramingKeyframe(rightID, id: right.id, time: right.time, transform: changed)
+        try require(editor.visualClip(leftID)?.framingKeyframes?.first(where: { $0.id == left.id })?.transform.zoom == 1.7, "Unlink stops cross-clip updates")
+        editor.edit("Export framed split fixture") { $0 = reopened }
+        try await ready(editor)
+        editor.seek(3.2)
+        try await movingFrames(editor)
+        let output = directory.appendingPathComponent("Framed-pictures.mp4")
+        let settings = ExportPreset.whatsapp.settings
+        editor.startExport(to: output, settings: settings, reveal: false)
+        try await exportFinished(editor)
+        let asset = AVURLAsset(url: output)
+        try require(abs(try await asset.load(.duration).seconds - 8) < 0.1, "Picture export preserves edited duration")
+        let exported = try await AVAssetImageGenerator(asset: asset).image(at: CMTime(seconds: 3.2, preferredTimescale: 600)).image
+        try require(Set(exported.dataProvider!.data! as Data).count > 25, "Picture export contains decoded color pixels")
+        editor.edit("Picture split undo fixture") { $0 = animated }
+        editor.selectClip(id)
+        editor.seek(3)
+        editor.split()
+        editor.undo()
+        try require(editor.project == animated, "One undo restores unsplit framing")
+        guard let video = original.media.first(where: { $0.kind == .video }) else { throw ProjectError.invalid("Video fixture is missing") }
+        let videoClip = Clip(mediaID: video.id, sourceOut: min(4, video.duration))
+        editor.edit("Video framing fixture") { project in
+            project = Project()
+            project.media = [video, picture]
+            project.clips = [videoClip]
+        }
+        editor.selectClip(videoClip.id)
+        editor.openFramingEditor()
+        try require(editor.framingClip?.framingKeyframes?.count == 2, "Video uses the same framing editor")
+        editor.showFramingEditor = false
+        editor.setFramingKeyframe(videoClip.id, time: videoClip.sourceOut, transform: changed)
+        editor.seek(0)
+        editor.addOverlay(picture)
+        let overlayID = editor.selectedOverlay!.id
+        editor.setPictureDuration(overlayID, duration: 4)
+        editor.openFramingEditor()
+        try require(editor.framingClip?.id == overlayID, "Picture overlay opens its own framing editor")
+        editor.showFramingEditor = false
+        editor.setFramingKeyframe(overlayID, time: 4, transform: changed)
+        editor.seek(2)
+        editor.split()
+        try require(editor.project.overlays.count == 2 && editor.project.overlays[0].clip.framingKeyframes!.first(where: { abs($0.time - 2) < 0.000001 })?.linkID != nil, "Overlay split links framing endpoints")
+        editor.duplicate()
+        try require(editor.selectedOverlay!.clip.framingKeyframes!.allSatisfy { $0.linkID == nil }, "Duplicated overlay framing is independent")
+        try await ready(editor)
+        editor.seek(0.3)
+        try await movingFrames(editor)
+        editor.edit("Restore framing smoke fixture") { $0 = original }
+        try await ready(editor)
+        print("FRAMING PASS: picture import/source preview, duration and undo, native camera pan/resize with atomic undo, intermediate frames, moving preview, linked split, unlink, save/reopen, decoded export, animated video and picture overlays, independent duplication")
+    }
+
     private static func readyAfterRecovery(_ editor: EditorStore) async throws {
         for _ in 0..<400 where editor.isBuilding { try await Task.sleep(for: .milliseconds(50)) }
         try await ready(editor)
@@ -314,6 +466,13 @@ enum NativeSmoke {
             await editor.importURLs([source])
             guard let media = editor.project.media.last else { throw ProjectError.invalid("Import did not add media") }
             editor.add(media)
+            if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_FRAMING_ONLY"] == "1" {
+                try await ready(editor)
+                try await framingChecks(editor)
+                print("NATIVE SMOKE PASS: focused framing checks")
+                fflush(stdout)
+                exit(0)
+            }
             try await insertionChecks(editor, media: media)
             editor.updateClip(\.title, "FIRST LIGHT", label: "Smoke title")
             editor.edit("Smoke name") { $0.name = "First light" }
@@ -442,6 +601,7 @@ enum NativeSmoke {
             try await exportChecks(editor, window: window)
             try await previewLifecycleChecks(editor)
             try await fractionalTimingChecks(editor)
+            try await framingChecks(editor)
             if let error = editor.error { throw ProjectError.invalid(error) }
             print("NATIVE SMOKE PASS: timeline mouse editing, transitions/overlays, music-only lyrics/edit/history/save/reopen/playback, fail-closed offline recognition, desktop/compact layouts, export dialog, compact export, cancellation and destination preservation. Automatic transcription accuracy requires separate permission-enabled testing.")
             print("Evidence: \(directory.path)")
@@ -475,6 +635,9 @@ enum NativeSmoke {
         guard let graph = inspectorEnvelopeViews[music.id], graph.window === window else {
             throw ProjectError.invalid("Music inspector graph probe missing")
         }
+        graph.scrollToVisible(graph.bounds)
+        try await Task.sleep(for: .milliseconds(250))
+        try capture(window, to: directory.appendingPathComponent("music-inspector-before-click.png"))
         let frame = graph.convert(graph.bounds, to: nil)
         let position = CGPoint(x: frame.midX, y: frame.minY + 7 + (frame.height - 14) * 0.75)
         try await mouse(window, type: .leftMouseDown, at: position)

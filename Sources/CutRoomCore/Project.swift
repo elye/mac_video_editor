@@ -1,7 +1,7 @@
 import Foundation
 
 public enum MediaKind: String, Codable, Sendable {
-    case video, audio
+    case video, audio, image
 }
 
 public struct MediaItem: Identifiable, Codable, Equatable, Sendable {
@@ -49,6 +49,7 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var exposure: Double = 0
     public var saturation: Double = 1
     public var zoom: Double = 1
+    public var framingKeyframes: [FramingKeyframe]?
     public var title: String = ""
     public var titleAtBottom: Bool = true
     public var fadeIn: Double = 0
@@ -128,7 +129,7 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public var version = 6
+    public var version = 7
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape
     public var media: [MediaItem] = []
@@ -174,7 +175,7 @@ public struct Project: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let storedVersion = try values.decode(Int.self, forKey: .version)
-        guard (1...6).contains(storedVersion) else {
+        guard (1...7).contains(storedVersion) else {
             throw ProjectError.invalid("This project version is not supported.")
         }
         name = try values.decode(String.self, forKey: .name)
@@ -212,7 +213,10 @@ public struct Project: Codable, Equatable, Sendable {
         let previous = self
         let mapping = TimeMapping(sourceIn: original.sourceIn, speed: original.speed, start: start(of: original.id))
         let sourceSplit = mapping.sourceTime(atProjectTime: time)
+        let frames = original.splitFraming(at: sourceSplit)
+        clips[index].framingKeyframes = frames.left
         var right = original
+        right.framingKeyframes = frames.right
         right.id = UUID()
         right.sourceIn = sourceSplit
         right.fadeIn = 0
@@ -253,8 +257,9 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public func validate() throws {
-        guard version == 6 else { throw ProjectError.invalid("This project version is not supported.") }
+        guard version == 7 else { throw ProjectError.invalid("This project version is not supported.") }
         try validateLyrics()
+        try validateFraming()
         guard Set(media.map(\.id)).count == media.count,
               Set(clips.map(\.id)).count == clips.count,
               Set(audio.map(\.id)).count == audio.count else {
@@ -278,21 +283,22 @@ public struct Project: Codable, Equatable, Sendable {
                         }
                 }
                 for clip in clips + overlays.map(\.clip) {
-            guard let item = media.first(where: { $0.id == clip.mediaID }), item.kind == .video,
+            guard let item = media.first(where: { $0.id == clip.mediaID }), item.kind != .audio,
                   [clip.sourceIn, clip.sourceOut, clip.speed, clip.volume, clip.exposure,
                    clip.saturation, clip.zoom, clip.fadeIn, clip.fadeOut].allSatisfy(\.isFinite),
-                  clip.sourceIn >= 0, clip.sourceOut <= item.duration + 0.01,
+                  clip.sourceIn >= 0, (item.kind == .image || clip.sourceOut <= item.duration + 0.01),
                   clip.sourceOut > clip.sourceIn, (0.25...4).contains(clip.speed),
+                  clip.duration.isFinite, TimeMapping.quantized(clip.duration).isFinite,
                   (0...2).contains(clip.volume), (-2...2).contains(clip.exposure),
                   (0...2).contains(clip.saturation), (1...3).contains(clip.zoom),
                   clip.fadeIn >= 0, clip.fadeOut >= 0 else {
-                throw ProjectError.invalid("A video clip has invalid media or trim/effect values.")
+                throw ProjectError.invalid("A picture or video clip has invalid media or trim/effect values.")
             }
-            try validatePoints(clip.volumePoints, duration: item.duration)
+            try validatePoints(clip.volumePoints, duration: item.kind == .image ? max(item.duration, clip.sourceOut) : item.duration)
         }
         for clip in audio {
             guard media.contains(where: { $0.id == clip.mediaID }),
-                  let item = media.first(where: { $0.id == clip.mediaID }),
+                  let item = media.first(where: { $0.id == clip.mediaID }), item.kind != .image,
                   [clip.start, clip.sourceIn, clip.sourceOut, clip.volume, clip.fadeIn, clip.fadeOut].allSatisfy(\.isFinite),
                   clip.start >= 0, clip.sourceIn >= 0, clip.sourceOut > clip.sourceIn,
                   clip.sourceOut <= item.duration + 0.01, (0...2).contains(clip.volume),

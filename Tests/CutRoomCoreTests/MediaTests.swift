@@ -4,7 +4,8 @@ import AVFoundation
 
 final class MediaTests: XCTestCase {
     func temporaryDirectory() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let directory = root.appendingPathComponent(".build/test-media/\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return directory
@@ -131,7 +132,7 @@ final class MediaTests: XCTestCase {
         XCTAssertEqual(reopened.clips, inserted.clips)
         XCTAssertEqual(reopened.lyrics, inserted.lyrics)
         XCTAssertEqual(reopened.transitions, inserted.transitions)
-        XCTAssertEqual(reopened.version, 6)
+        XCTAssertEqual(reopened.version, 7)
         var rangeOnly = Project()
         rangeOnly.media = reopened.media
         rangeOnly.clips = [reopened.clips[1]]

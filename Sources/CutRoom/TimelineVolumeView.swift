@@ -126,28 +126,41 @@ struct TimelineClipMenu: View {
     let video: Bool
     let settings: () -> Void
 
+    private var isPicture: Bool {
+        guard let clip = editor.project.clips.first(where: { $0.id == id }) else { return false }
+        return editor.media(clip.mediaID)?.kind == .image
+    }
+
     private func select() {
+        let position = editor.playhead
+        let timeline = editor.sourceName == nil
         if video { editor.selectClip(id) } else { editor.selectAudio(id) }
+        if timeline { editor.seek(position) }
     }
 
     var body: some View {
         Button("Clip Settings...", systemImage: "slider.horizontal.3") { select(); settings() }
-        Button("Lyrics...", systemImage: "text.quote") { select(); editor.openLyrics(for: id) }
+        if video {
+            Button("Edit Pan, Zoom & Rotation…", systemImage: "viewfinder") { select(); editor.openFramingEditor() }
+        }
+        if !isPicture { Button("Lyrics...", systemImage: "text.quote") { select(); editor.openLyrics(for: id) } }
         Button("Split at Playhead", systemImage: "scissors") { select(); editor.split() }
-        Menu("Volume", systemImage: "speaker.wave.2") {
-            ForEach([0.0, 0.5, 1, 1.5, 2], id: \.self) { level in
-                Button(level == 0 ? "Mute" : "\(Int(level * 100))%") { select(); editor.setSelectedVolume(level) }
+        if !isPicture {
+            Menu("Volume", systemImage: "speaker.wave.2") {
+                ForEach([0.0, 0.5, 1, 1.5, 2], id: \.self) { level in
+                    Button(level == 0 ? "Mute" : "\(Int(level * 100))%") { select(); editor.setSelectedVolume(level) }
+                }
             }
+            Button("Add Volume Point at Playhead", systemImage: "plus.circle") {
+                select()
+                guard let envelope = editor.selectedEnvelope else { return }
+                let start = video ? editor.project.start(of: id) : (editor.selectedAudio?.start ?? 0)
+                let speed = video ? (editor.selectedClip?.speed ?? 1) : 1
+                let time = min(envelope.sourceOut, max(envelope.sourceIn, envelope.sourceIn + (editor.playhead - start) * speed))
+                editor.setVolumePoint(time: time, gain: envelope.envelopeGain(at: time))
+            }
+            Button("Reset Volume Points", systemImage: "arrow.counterclockwise") { select(); editor.clearVolumePoints() }
         }
-        Button("Add Volume Point at Playhead", systemImage: "plus.circle") {
-            select()
-            guard let envelope = editor.selectedEnvelope else { return }
-            let start = video ? editor.project.start(of: id) : (editor.selectedAudio?.start ?? 0)
-            let speed = video ? (editor.selectedClip?.speed ?? 1) : 1
-            let time = min(envelope.sourceOut, max(envelope.sourceIn, envelope.sourceIn + (editor.playhead - start) * speed))
-            editor.setVolumePoint(time: time, gain: envelope.envelopeGain(at: time))
-        }
-        Button("Reset Volume Points", systemImage: "arrow.counterclockwise") { select(); editor.clearVolumePoints() }
         Menu("Fades", systemImage: "circle.lefthalf.filled") {
             Button(video ? "Fade In from Black (0.5 s)" : "Fade In (0.5 s)") { fade(incoming: true, value: 0.5) }
             Button(video ? "Fade Out to Black (0.5 s)" : "Fade Out (0.5 s)") { fade(incoming: false, value: 0.5) }

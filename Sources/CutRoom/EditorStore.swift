@@ -27,6 +27,8 @@ final class EditorStore: ObservableObject {
     @Published var dirty = false
     @Published var exportProgress: Double?
     @Published var showExportSettings = false
+    @Published var showFramingEditor = false
+    @Published var selectedFramingID: UUID?
     @Published var exportSettings = ExportSettings()
     @Published var sourceName: String?
     @Published private(set) var canUndo = false
@@ -234,6 +236,7 @@ final class EditorStore: ObservableObject {
         operation(&candidate)
         candidate.removeOrphanedTransitions()
         candidate.removeOrphanedLyrics()
+        candidate.removeOrphanedFramingLinks()
         guard candidate != project else { return }
         do { try candidate.validate() } catch { self.error = error.localizedDescription; return }
         if lastEdit != label || Date().timeIntervalSince(lastEditTime) > 0.5 {
@@ -250,6 +253,20 @@ final class EditorStore: ObservableObject {
             notice = "Timeline duration changed; music remains at its existing start time."
         }
         changed()
+    }
+
+    @discardableResult
+    func atomicEdit(_ label: String, _ operation: (inout Project) throws -> Void) -> Bool {
+        guard !locked else { return false }
+        var candidate = project
+        do {
+            try operation(&candidate)
+            candidate.removeOrphanedFramingLinks()
+            try candidate.validate()
+            lastEdit = ""
+            edit(label) { $0 = candidate }
+            return project == candidate
+        } catch { self.error = error.localizedDescription; return false }
     }
 
     func updateClip<Value>(_ key: WritableKeyPath<Clip, Value>, _ value: Value, label: String) {
@@ -280,8 +297,8 @@ final class EditorStore: ObservableObject {
     }
 
     func addOverlay(_ media: MediaItem) {
-        guard media.kind == .video, project.duration > 0 else { error = "Add video or music to the timeline first."; return }
-        var overlay = OverlayClip(mediaID: media.id, sourceOut: media.duration)
+        guard media.kind != .audio, project.duration > 0 else { error = "Add a picture, video or music to the timeline first."; return }
+        var overlay = OverlayClip(mediaID: media.id, sourceOut: media.kind == .image ? 5 : media.duration)
         overlay.start = sourceName == nil ? min(playhead, max(0, project.duration - 1.0 / 30)) : 0
         lastEdit = ""
         edit("Add overlay") { $0.overlays.append(overlay) }
@@ -334,6 +351,7 @@ final class EditorStore: ObservableObject {
         if !project.clips.contains(where: { $0.id == selectedClipID }) { selectedClipID = nil }
         if !project.audio.contains(where: { $0.id == selectedAudioID }) { selectedAudioID = nil }
         if !project.overlays.contains(where: { $0.id == selectedOverlayID }) { selectedOverlayID = nil }
+        if framingClip == nil { showFramingEditor = false; selectedFramingID = nil }
         if let from = selectedBoundaryFrom, nextClip(after: from) == nil { selectedBoundaryFrom = nil }
         do {
             try JSONEncoder().encode(Recovery(project: project, savedURL: projectURL)).write(to: recoveryURL, options: .atomic)
@@ -362,9 +380,10 @@ final class EditorStore: ObservableObject {
     func add(_ media: MediaItem) {
         selectedOverlayID = nil
         selectedBoundaryFrom = nil
-        if media.kind == .video {
-            let clip = Clip(mediaID: media.id, sourceOut: media.duration)
-            edit("Add video") { $0.clips.append(clip) }
+        lastEdit = ""
+        if media.kind != .audio {
+            let clip = Clip(mediaID: media.id, sourceOut: media.kind == .image ? 5 : media.duration)
+            edit(media.kind == .image ? "Add picture" : "Add video") { $0.clips.append(clip) }
             selectedClipID = clip.id
             selectedAudioID = nil
         } else {
@@ -379,6 +398,7 @@ final class EditorStore: ObservableObject {
     @discardableResult
     func addAsAudio(_ media: MediaItem, at time: Double? = nil) -> Task<Bool, Never>? {
         guard !locked, self.media(media.id) == media else { return nil }
+        guard media.kind != .image else { error = "Pictures have no audio. Drop the picture in the visual timeline instead."; return nil }
         let position = time ?? (sourceName == nil ? playhead : 0)
         guard position.isFinite else { error = "Choose a valid audio start time."; return nil }
         let generation = projectGeneration
@@ -498,21 +518,12 @@ final class EditorStore: ObservableObject {
         guard sourceName == nil else { return }
         var candidate = project
         do {
-            if let overlay = selectedOverlay, let index = candidate.overlays.firstIndex(where: { $0.id == overlay.id }) {
-                let offset = playhead - overlay.start
-                guard offset > 0.05, offset < overlay.duration - 0.05 else { throw ProjectError.invalid("Place the playhead inside the overlay to split it.") }
-                var right = overlay
-                right.clip.id = UUID()
-                right.start = playhead
-                right.clip.sourceIn += offset * overlay.clip.speed
-                right.clip.fadeIn = 0
-                candidate.overlays[index].clip.sourceOut = right.clip.sourceIn
-                candidate.overlays[index].clip.fadeOut = 0
-                candidate.overlays.insert(right, at: index + 1)
-                candidate.copyLyrics(from: overlay.id, to: right.id)
+            if let overlay = selectedOverlay {
+                try candidate.splitOverlay(overlay.id, at: playhead)
             }
             else if let selectedAudioID { try candidate.splitAudio(selectedAudioID, at: playhead) }
             else { try candidate.split(at: playhead) }
+            lastEdit = ""
             edit("Split") { $0 = candidate }
             if selectedAudioID == nil && selectedOverlayID == nil { selectedClipID = project.clip(at: playhead)?.id }
             selectedBoundaryFrom = nil
@@ -531,13 +542,15 @@ final class EditorStore: ObservableObject {
     func duplicate() {
         if let overlay = selectedOverlay {
             var copy = overlay
+            copy.clip = overlay.clip.independentFramingCopy()
             copy.clip.id = UUID()
             lastEdit = ""
             edit("Duplicate overlay") { $0.overlays.append(copy); $0.copyLyrics(from: overlay.id, to: copy.id) }
             if project.overlays.contains(where: { $0.id == copy.id }) { selectOverlay(copy.id) }
         } else if let clip = selectedClip, let index = project.clips.firstIndex(where: { $0.id == clip.id }) {
-            var copy = clip
+            var copy = clip.independentFramingCopy()
             copy.id = UUID()
+            lastEdit = ""
             edit("Duplicate") { $0.clips.insert(copy, at: index + 1); $0.copyLyrics(from: clip.id, to: copy.id) }
             selectedClipID = copy.id
         } else if let audio = selectedAudio {
@@ -704,7 +717,16 @@ final class EditorStore: ObservableObject {
         playhead = 0
         previewTask = Task {
             do {
-                try await installPreview(AVPlayerItem(url: URL(fileURLWithPath: item.path)), generation: generation, duration: item.duration)
+                let playerItem: AVPlayerItem
+                if item.kind == .image {
+                    var source = Project()
+                    source.media = [item]
+                    source.clips = [Clip(mediaID: item.id, sourceOut: 5)]
+                    playerItem = try await CompositionBuilder.build(source).playerItem()
+                } else {
+                    playerItem = AVPlayerItem(url: URL(fileURLWithPath: item.path))
+                }
+                try await installPreview(playerItem, generation: generation, duration: item.duration)
                 previewBundle = nil
                 finishPreview()
             } catch is CancellationError {
@@ -733,7 +755,7 @@ final class EditorStore: ObservableObject {
 
     func importMedia() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.movie, .audio]
+        panel.allowedContentTypes = [.movie, .audio, .image]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK else { return }
@@ -747,6 +769,11 @@ final class EditorStore: ObservableObject {
         var failures: [String] = []
         for url in urls {
             do {
+                if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
+                    _ = try await Task.detached(priority: .userInitiated) { try StillImage.load(from: url, maximumDimension: 512) }.value
+                    imported.append(MediaItem(name: url.deletingPathExtension().lastPathComponent, path: url.path, duration: 5, kind: .image))
+                    continue
+                }
                 let asset = AVURLAsset(url: url)
                 let duration = try await asset.load(.duration).seconds
                 let videos = try await asset.loadTracks(withMediaType: .video)
@@ -764,7 +791,13 @@ final class EditorStore: ObservableObject {
     }
 
     func refreshThumbnails() async {
-        for item in project.media where item.kind == .video && thumbnails[item.id] == nil {
+        for item in project.media where item.kind != .audio && thumbnails[item.id] == nil {
+            if item.kind == .image {
+                if let cg = try? await Task.detached(priority: .userInitiated, operation: { try StillImage.load(from: URL(fileURLWithPath: item.path), maximumDimension: 512) }).value {
+                    thumbnails[item.id] = NSImage(cgImage: cg, size: .zero)
+                }
+                continue
+            }
             let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: item.path)))
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: 480, height: 270)
@@ -869,6 +902,8 @@ final class EditorStore: ObservableObject {
     private func reset(_ value: Project, url: URL?) {
         projectGeneration = UUID()
         lyricEditorID = nil
+        showFramingEditor = false
+        selectedFramingID = nil
         selectedBoundaryFrom = nil
         selectedOverlayID = nil
         project = value

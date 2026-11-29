@@ -1,0 +1,272 @@
+import XCTest
+import AVFoundation
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
+@testable import CutRoomCore
+
+final class StillImageTests: XCTestCase {
+    private func fixtureDirectory() throws -> URL {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let directory = root.appendingPathComponent(".build/framing-fixtures/\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
+    private func fixture(at url: URL, width: Int = 240, height: Int = 120, orientation: Int = 1, transparent: Bool = false) throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let colors: [CGColor] = [CGColor(red: 1, green: 0, blue: 0, alpha: 1), CGColor(red: 0, green: 1, blue: 0, alpha: 1),
+                                 CGColor(red: 0, green: 0, blue: 1, alpha: 1), CGColor(red: 1, green: 1, blue: 0, alpha: transparent ? 0 : 1)]
+        for (index, color) in colors.enumerated() {
+            context.setFillColor(color)
+            context.fill(CGRect(x: (index % 2) * width / 2, y: (index / 2) * height / 2, width: width / 2, height: height / 2))
+        }
+        let type = url.pathExtension == "tiff" ? UTType.tiff : UTType.png
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    private func rgba(_ image: CGImage) -> [UInt8] {
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        pixels.withUnsafeMutableBytes {
+            let context = CGContext(data: $0.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                                    bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        return pixels
+    }
+
+    private func pixel(_ image: CGImage, x: Double, y: Double) -> [UInt8] {
+        let bytes = rgba(image)
+        let offset = (min(image.height - 1, Int(y * Double(image.height))) * image.width + min(image.width - 1, Int(x * Double(image.width)))) * 4
+        return Array(bytes[offset..<(offset + 4)])
+    }
+
+    private func difference(_ first: CGImage, _ second: CGImage) -> Double {
+        XCTAssertEqual(first.width, second.width)
+        XCTAssertEqual(first.height, second.height)
+        let a = rgba(first), b = rgba(second)
+        return zip(a, b).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(a.count)
+    }
+
+    private func generator(_ bundle: RenderBundle) -> AVAssetImageGenerator {
+        let generator = AVAssetImageGenerator(asset: bundle.composition)
+        generator.videoComposition = bundle.videoComposition
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        return generator
+    }
+
+    private func frame(_ generator: AVAssetImageGenerator, at seconds: Double) async throws -> CGImage {
+        try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+    }
+
+    func testOrientedOriginalAndThumbnailAndInvalidImport() throws {
+        let directory = try fixtureDirectory()
+        let original = directory.appendingPathComponent("original.tiff")
+        let rotated = directory.appendingPathComponent("rotated.tiff")
+        try fixture(at: original)
+        try fixture(at: rotated, orientation: 6)
+        let source = try StillImage.image(at: original)
+        let image = try StillImage.load(from: rotated)
+        XCTAssertEqual(image.width, 120)
+        XCTAssertEqual(image.height, 240)
+        // EXIF 6 rotates the source clockwise: top-left pixels move to top-right.
+        XCTAssertEqual(pixel(image, x: 0.75, y: 0.25), pixel(source, x: 0.25, y: 0.25))
+        XCTAssertEqual(pixel(image, x: 0.25, y: 0.25), pixel(source, x: 0.25, y: 0.75))
+        let thumbnail = try StillImage.load(from: rotated, maximumDimension: 60)
+        XCTAssertEqual(thumbnail.width, 30)
+        XCTAssertEqual(thumbnail.height, 60)
+        XCTAssertEqual(pixel(thumbnail, x: 0.75, y: 0.25), pixel(image, x: 0.75, y: 0.25))
+        let media = try StillImage.importMedia(from: rotated)
+        XCTAssertEqual(media.kind, .image)
+        XCTAssertEqual(media.duration, 5)
+        XCTAssertTrue(StillImage.isSupported(rotated))
+        let broken = directory.appendingPathComponent("broken.png")
+        try Data("not a picture".utf8).write(to: broken)
+        XCTAssertThrowsError(try StillImage.importMedia(from: broken))
+        XCTAssertThrowsError(try StillImage.thumbnail(at: original, maxPixelSize: 0))
+    }
+
+    @MainActor
+    func testPictureOnlyPreviewAndExportStretchSplitSaveReopen() async throws {
+        let directory = try fixtureDirectory()
+        let url = directory.appendingPathComponent("quadrants.png")
+        try fixture(at: url)
+        var project = Project()
+        let media = try StillImage.importMedia(from: url)
+        project.media = [media]
+        project.clips = [Clip(mediaID: media.id, sourceOut: media.duration)]
+        let id = project.clips[0].id
+        try project.setFramingKeyframe(clipID: id, at: 0, transform: .init(centerX: 0.25, centerY: 0.25, zoom: 2))
+        try project.setFramingKeyframe(clipID: id, at: 2.5, transform: .init(centerX: 0.75, centerY: 0.25, zoom: 3, rotation: 45))
+        try project.setFramingKeyframe(clipID: id, at: 5, transform: .init(centerX: 0.75, centerY: 0.75, zoom: 2, rotation: 90))
+        try project.setStillDuration(clipID: id, duration: 8)
+        XCTAssertEqual(project.clips[0].framingKeyframes!.map(\.time), [0, 4, 8])
+        let baseline = project
+        try project.split(at: 3)
+        try project.split(at: 6)
+        let package = directory.appendingPathComponent("Pictures.cutroom")
+        try ProjectStorage.save(project, to: package)
+        try FileManager.default.removeItem(at: url)
+        let reopened = try ProjectStorage.load(from: package)
+        XCTAssertEqual(reopened.clips, project.clips)
+        var reference = baseline
+        reference.media = reopened.media
+        let original = generator(try await CompositionBuilder.build(reference, renderScale: 1.0 / 6))
+        let bundle = try await CompositionBuilder.build(reopened, renderScale: 1.0 / 6)
+        XCTAssertEqual(bundle.composition.duration.seconds, 8, accuracy: 1.0 / 600)
+        XCTAssertTrue(bundle.audioMix.inputParameters.isEmpty)
+        let preview = generator(bundle)
+        let early = try await frame(preview, at: 0)
+        let late = try await frame(preview, at: 7.8)
+        XCTAssertGreaterThan(difference(early, late), 40, "Animated stills must not be frozen or blank")
+        for time in [0.0, 1.5, 2.9, 3.0, 3.1, 5.9, 6.0, 7.8] {
+            let expected = try await frame(original, at: time)
+            let actual = try await frame(preview, at: time)
+            XCTAssertLessThan(difference(expected, actual), 0.5, "Splits changed the camera path at \(time)")
+        }
+        let output = directory.appendingPathComponent("pictures.mp4")
+        let exporter = try bundle.exporter(to: output)
+        await exporter.export()
+        XCTAssertEqual(exporter.status, .completed, exporter.error?.localizedDescription ?? "")
+        let asset = AVURLAsset(url: output)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 8, accuracy: 1.0 / 30)
+        let exported = AVAssetImageGenerator(asset: asset)
+        exported.requestedTimeToleranceBefore = .zero
+        exported.requestedTimeToleranceAfter = .zero
+        for time in [0.2, 3.2, 6.2, 7.8] {
+            let expected = try await frame(preview, at: time)
+            let actual = try await frame(exported, at: time)
+            XCTAssertLessThan(difference(expected, actual), 6, "Export must match the preview camera at \(time)")
+        }
+        let boundary = reopened.clips[1].framingKeyframes!.first!
+        var edited = reopened
+        let pose = FramingTransform(centerX: 0.15, centerY: 0.4, zoom: 4, rotation: -20)
+        try edited.updateFramingKeyframe(clipID: edited.clips[1].id, keyframeID: boundary.id, transform: pose)
+        try ProjectStorage.save(edited, to: package)
+        let linked = try ProjectStorage.load(from: package)
+        XCTAssertEqual(linked.clips[0].framingTransform(at: 3), pose)
+        XCTAssertEqual(linked.clips[1].framingTransform(at: 3), pose)
+        let linkedFrames = generator(try await CompositionBuilder.build(linked, renderScale: 1.0 / 6))
+        let nearLeft = try await frame(linkedFrames, at: 3 - 1.0 / 30)
+        let nearRight = try await frame(linkedFrames, at: 3)
+        XCTAssertLessThan(difference(nearLeft, nearRight), 12, "Edited linked boundary should remain visually continuous")
+    }
+
+    @MainActor
+    func testAspectOrientationTransparencyAndCameraGeometry() async throws {
+        let directory = try fixtureDirectory()
+        let url = directory.appendingPathComponent("portrait.tiff")
+        try fixture(at: url, orientation: 6, transparent: true)
+        let source = try StillImage.image(at: url)
+        var project = Project()
+        let media = try StillImage.importMedia(from: url)
+        project.media = [media]
+        project.clips = [Clip(mediaID: media.id, sourceOut: 1)]
+        let preview = generator(try await CompositionBuilder.build(project, renderScale: 1.0 / 6))
+        let image = try await frame(preview, at: 0.5)
+        XCTAssertEqual(Array(pixel(image, x: 0.1, y: 0.5).prefix(3)), [0, 0, 0], "Portrait picture should be pillarboxed, not stretched")
+        let sourcePixel = pixel(source, x: 0.25, y: 0.25)
+        let outputPixel = pixel(image, x: 0.43, y: 0.25)
+        XCTAssertEqual(Array(outputPixel.prefix(3)), Array(sourcePixel.prefix(3)))
+        let id = project.clips[0].id
+        try project.setFramingKeyframe(clipID: id, at: 0, transform: .init(centerX: 0.25, centerY: 0.25, zoom: 4, rotation: 90))
+        try project.setFramingKeyframe(clipID: id, at: 1, transform: .init(centerX: 0.25, centerY: 0.25, zoom: 4, rotation: 90))
+        let framed = generator(try await CompositionBuilder.build(project, renderScale: 1.0 / 6))
+        let framedImage = try await frame(framed, at: 0.5)
+        XCTAssertEqual(Array(pixel(framedImage, x: 0.5, y: 0.5).prefix(3)), Array(sourcePixel.prefix(3)), "The requested source camera center must land at the output center")
+        XCTAssertGreaterThan(difference(image, framedImage), 30)
+        // Camera rotation is inverse image rotation: a source point right of camera center moves upward.
+        let square = CIImage(color: .red).cropped(to: CGRect(x: 75, y: 45, width: 10, height: 10))
+        let transformed = FramingRenderer.apply(.init(rotation: 90), to: square.composited(over: CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 100, height: 100))), bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let rotated = try XCTUnwrap(CIContext().createCGImage(transformed, from: CGRect(x: 0, y: 0, width: 100, height: 100)))
+        XCTAssertEqual(pixel(rotated, x: 0.5, y: 0.2)[0], 255)
+        XCTAssertEqual(pixel(rotated, x: 0.8, y: 0.5)[3], 0)
+    }
+
+    @MainActor
+    func testSplittingLegacyStaticZoomPreservesFitAndFillPixels() async throws {
+        let directory = try fixtureDirectory()
+        let pictureURL = directory.appendingPathComponent("portrait.tiff")
+        let movieURL = directory.appendingPathComponent("portrait.mov")
+        try fixture(at: pictureURL, orientation: 6)
+        try await DemoMedia.create(at: movieURL, seconds: 2, width: 320, height: 180, rotated: true)
+        let sources = [try StillImage.importMedia(from: pictureURL), MediaItem(name: "Video", path: movieURL.path, duration: 2, kind: .video)]
+        for media in sources {
+            var project = Project()
+            project.media = [media]
+            var clip = Clip(mediaID: media.id, sourceOut: 2)
+            clip.zoom = 1.7
+            clip.speed = 2
+            project.clips = [clip]
+            var split = project
+            try split.split(at: 0.5)
+            for fill in [false, true] {
+                var settings = ExportPreset.whatsapp.settings
+                settings.resolution = 360
+                settings.fillFrame = fill
+                let original = generator(try await CompositionBuilder.build(project, exportSettings: settings))
+                let divided = generator(try await CompositionBuilder.build(split, exportSettings: settings))
+                for time in [0.2, 0.5, 0.8] {
+                    let expected = try await frame(original, at: time)
+                    let actual = try await frame(divided, at: time)
+                    XCTAssertLessThan(difference(expected, actual), 0.1, "Seeding a split must preserve legacy \(media.kind) fit/fill pixels")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testMixedPictureVideoTransitionOverlayAndConfiguredExport() async throws {
+        let directory = try fixtureDirectory()
+        let pictureURL = directory.appendingPathComponent("overlay.png")
+        let movieURL = directory.appendingPathComponent("movie.mov")
+        try fixture(at: pictureURL, transparent: true)
+        try await DemoMedia.create(at: movieURL, seconds: 2, width: 320, height: 180, rotated: true)
+        let picture = try StillImage.importMedia(from: pictureURL)
+        let movie = MediaItem(name: "Original movie", path: movieURL.path, duration: 2, kind: .video)
+        var project = Project()
+        project.media = [picture, movie]
+        var first = Clip(mediaID: picture.id, sourceOut: 1.7)
+        first.speed = 1.3
+        var second = Clip(mediaID: movie.id, sourceOut: 1.8)
+        second.sourceIn = 0.1
+        second.speed = 1.5
+        project.clips = [first, second]
+        try project.setFramingKeyframe(clipID: second.id, at: 0.1, transform: .init(zoom: 1))
+        try project.setFramingKeyframe(clipID: second.id, at: 1.8, transform: .init(centerX: 0.7, zoom: 2, rotation: -25))
+        project.transitions = [ClipTransition(from: first.id, to: second.id, durationFrames: 12)]
+        var overlay = OverlayClip(mediaID: picture.id, sourceOut: 0.9)
+        overlay.start = 0.2
+        overlay.fill = true
+        overlay.rotation = 15
+        project.overlays = [overlay]
+        try project.setFramingKeyframe(clipID: overlay.id, at: 0, transform: .init(zoom: 1))
+        try project.setFramingKeyframe(clipID: overlay.id, at: 0.9, transform: .init(centerX: 0.3, zoom: 2, rotation: 60))
+        try project.splitOverlay(overlay.id, at: 0.7)
+        var settings = ExportPreset.whatsapp.settings
+        settings.resolution = 360
+        settings.frameRate = 25
+        let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+        let preview = generator(bundle)
+        let transitionTime = project.schedule[1].start + 0.2
+        let output = directory.appendingPathComponent("mixed.mp4")
+        try await MovieExporter().write(bundle, to: output, settings: settings) { _ in }
+        let exported = AVAssetImageGenerator(asset: AVURLAsset(url: output))
+        exported.requestedTimeToleranceBefore = .zero
+        exported.requestedTimeToleranceAfter = .zero
+        for time in [0.0, 0.4, 0.72, (transitionTime * 25).rounded() / 25, 1.8] {
+            let expected = try await frame(preview, at: time)
+            let actual = try await frame(exported, at: time)
+            XCTAssertGreaterThan(Set(rgba(actual)).count, 20, "Mixed still/video output must decode visible pixels")
+            XCTAssertLessThan(difference(expected, actual), 8, "Mixed preview/export mismatch at \(time)")
+        }
+    }
+}

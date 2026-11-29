@@ -29,6 +29,7 @@ struct FrameSource: Sendable {
     let clip: Clip
     let timeRange: CMTimeRange
     let titleImage: CIImage?
+    var stillImage: CIImage? = nil
 }
 
 enum TransitionRenderer {
@@ -150,11 +151,11 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                 let bounds = CGRect(origin: .zero, size: request.renderContext.size)
                 var images: [CIImage] = []
                 for source in instruction.sources {
-                    guard let buffer = request.sourceFrame(byTrackID: source.trackID) else {
+                    guard let pixels = source.stillImage ?? request.sourceFrame(byTrackID: source.trackID).map({ CIImage(cvPixelBuffer: $0) }) else {
                         request.finish(with: ProjectError.invalid("A transition source frame is unavailable."))
                         return
                     }
-                    images.append(prepare(buffer, source: source, at: request.compositionTime, bounds: bounds, fill: instruction.fillCanvas))
+                    images.append(prepare(pixels, source: source, at: request.compositionTime, bounds: bounds, fill: instruction.fillCanvas))
                 }
                 guard var image = images.first else { request.finish(with: ProjectError.invalid("Missing render source.")); return }
                 if let boundary = instruction.transition, images.count == 2 {
@@ -162,7 +163,7 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                     image = TransitionRenderer.render(boundary.style, from: images[0], to: images[1], progress: progress, bounds: bounds)
                 }
                 for layer in instruction.overlays {
-                    guard let buffer = request.sourceFrame(byTrackID: layer.source.trackID) else {
+                    guard let pixels = layer.source.stillImage ?? request.sourceFrame(byTrackID: layer.source.trackID).map({ CIImage(cvPixelBuffer: $0) }) else {
                         request.finish(with: ProjectError.invalid("An overlay source frame is unavailable."))
                         return
                     }
@@ -170,7 +171,7 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                     let target = CGRect(x: overlay.x * bounds.width, y: (1 - overlay.y - overlay.height) * bounds.height,
                                         width: overlay.width * bounds.width, height: overlay.height * bounds.height)
                     let local = CGRect(origin: .zero, size: target.size)
-                    var foreground = prepare(buffer, source: layer.source, at: request.compositionTime, bounds: local, transparent: true, fill: overlay.fill)
+                    var foreground = prepare(pixels, source: layer.source, at: request.compositionTime, bounds: local, transparent: true, fill: overlay.fill)
                     let rotation = CGAffineTransform(translationX: -local.midX, y: -local.midY)
                         .concatenating(CGAffineTransform(rotationAngle: -overlay.rotation * .pi / 180))
                         .concatenating(CGAffineTransform(translationX: target.midX, y: target.midY))
@@ -212,12 +213,18 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
         }
     }
 
-    private func prepare(_ buffer: CVPixelBuffer, source: FrameSource, at time: CMTime, bounds: CGRect, transparent: Bool = false, fill: Bool = false) -> CIImage {
-        var image = CIImage(cvPixelBuffer: buffer).transformed(by: source.transform)
+    private func prepare(_ pixels: CIImage, source: FrameSource, at time: CMTime, bounds: CGRect, transparent: Bool = false, fill: Bool = false) -> CIImage {
+        var image = pixels.transformed(by: source.transform)
         image = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
-        let scale = (fill ? max(bounds.width / image.extent.width, bounds.height / image.extent.height) : min(bounds.width / image.extent.width, bounds.height / image.extent.height)) * source.clip.zoom
-        image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        image = image.transformed(by: CGAffineTransform(translationX: (bounds.width - image.extent.width) / 2, y: (bounds.height - image.extent.height) / 2))
+        if (source.clip.framingKeyframes ?? []).isEmpty {
+            let scale = (fill ? max(bounds.width / image.extent.width, bounds.height / image.extent.height) : min(bounds.width / image.extent.width, bounds.height / image.extent.height)) * source.clip.zoom
+            image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            image = image.transformed(by: CGAffineTransform(translationX: (bounds.width - image.extent.width) / 2, y: (bounds.height - image.extent.height) / 2))
+        } else {
+            let mapping = TimeMapping(sourceIn: source.clip.sourceIn, speed: source.clip.speed, start: source.timeRange.start.seconds)
+            let pose = source.clip.framingTransform(at: mapping.sourceTime(atProjectTime: time.seconds))
+            image = FramingRenderer.apply(pose, to: image, bounds: bounds, fill: fill)
+        }
         for effect in effects { image = effect.apply(to: image, clip: source.clip) }
         let background = CIImage(color: transparent ? .clear : .black).cropped(to: bounds)
         image = image.composited(over: background).cropped(to: bounds)

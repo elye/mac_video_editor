@@ -24,7 +24,7 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 
 ## Editing
 
-1. Import video or audio with **Import** or Command-I. Finder files can also be dropped onto the media library. **Create Sample Film** generates an original animated landscape without downloading assets.
+1. Import pictures, video or audio with **Import** or Command-I. Finder files can also be dropped onto the media library. **Create Sample Film** generates an original animated landscape without downloading assets.
 2. Click a thumbnail to preview the source. Use its plus button or drag it to the timeline to add it. The **Timeline** button returns from source preview to the edited movie.
 3. Select a timeline clip. Drag its yellow edges or edit In/Out in the inspector to trim. Scrub the ruler, then use the scissors or Command-B to split.
 4. Drag clips before another clip to reorder, or use the arrow buttons. Duplicate with Command-D; delete with the trash button or Command-Delete. Undo/redo use Command-Z / Shift-Command-Z.
@@ -32,6 +32,18 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 6. Add audio from the library. Each audio item has independent start, source trim, volume, and fades. Drag its timeline block to move it. With main video, audio is clipped to that video's duration. Without main video, the longest audio/overlay end determines duration and a local black video canvas is created. Music-only projects export as MP4 videos, not standalone audio files.
 7. Save with Command-S. A `.cutroom` package contains a versioned project document and copies of all imported media, including unused library items. Open packages with Command-O or Finder.
 8. Export with Command-E, choose a preset or custom settings, then choose a destination. MP4 and MOV exports use the same effects and audio mix as preview, with selectable resolution, framing, bitrate, and frame rate. Export progress and cancellation are available.
+
+### Pictures And Animated Framing
+
+1. Import a picture and use the **Pictures** library filter. Add it with **+** or drag it to the visual timeline. Each new picture lasts **5 seconds**. Change **Picture duration** in the Inspector and press Return or the checkmark; dragging either timeline edge also changes its duration. Duration changes stretch the picture's animation to fit.
+2. Select a picture or video, then choose **Edit Pan, Zoom & Rotation…** in the Inspector or right-click menu. **Start** and **End** select the boundary frames. Scrub the panel's time slider and choose **Add Frame Here** for intermediate frames.
+3. Drag the yellow camera rectangle to pan; drag a corner to zoom. Numeric fields (press Return) and sliders control horizontal/vertical center, zoom and rotation. Intermediate frame times are relative to the trimmed clip; start/end times follow the clip boundaries. Close the panel with **Done** to watch the animation in the movie preview.
+4. Split at the timeline playhead as usual. The two pieces share a **linked split-boundary frame**: changing its pan, zoom or rotation on either side updates the other. Other frames remain independent. Select the boundary and choose **Unlink This Frame** to edit separately. Links survive saving and reopening; duplicates receive independent frames, not inherited links.
+5. **Remove Frame** deletes an intermediate frame. **Reset Framing** removes this clip's animation and links and restores centered 1× framing. Undo/redo includes duration, framing gestures and linked changes as single operations.
+
+The same framing editor works on video and picture overlays; use **Add as Picture Overlay** on a library picture. Camera motion is separate from the overlay's placement, rotation and opacity. Pictures have no audio, speed or lyrics controls. Video animation is anchored to source time, so trimming hides keys rather than moving them and speed retimes the motion.
+
+Interpolation is linear, including rotation (no easing or shortest-angle wrapping). The rectangle shows the sampled camera area; parts outside the source reveal the background rather than automatically cropping. The panel shows the original oriented source, while the main viewer/export shows the final composite. Multi-image/animated picture formats use their first image only. Saved originals remain in the portable project; generated rendering carriers are not saved as media. See the [implementation plan and validation](docs/framing/plan.md) for scope and evidence.
 
 ### Speed And Preview Updates
 
@@ -84,7 +96,7 @@ Transitions overlap the selected clip ranges and shorten the movie: two five-sec
 
 Source audio supports equal-power crossfade, linear crossfade, or a switch at the overlap midpoint. Equal-power mixing can increase peaks for correlated loud signals; it is not a limiter. Clip titles and existing fades participate in the rendered transition. Preview is single-pass; looping, batch application, favorites, and additional transition families remain planned.
 
-Existing version-1 through version-5 projects open automatically; saved projects now use **version 6** to preserve lyrics and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
+Existing version-1 through version-6 projects open automatically; saved projects now use **version 7** to preserve pictures and linked framing and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
 
 ## Offline Automatic Lyrics
 
@@ -108,7 +120,7 @@ Existing version-1 through version-5 projects open automatically; saved projects
 5. Overlay audio starts **muted**. Unmute or adjust Volume, then edit its timeline volume line/points just like other clips. Drag the upper name area to move the overlay; double-click it for settings. Right-click for layout, split, mute, layer order, duplicate, or delete. Precise overlay trimming is in the Inspector.
 6. Use **Move Layer Forward/Backward** to change stacking. Higher layer numbers render over lower ones; the highest layer row is shown first. Split, duplicate, deletion, settings, and ordering support undo/redo and portable save/reopen.
 
-Up to **eight overlay clips per project** are supported, including split pieces and duplicates. With main video, overlays do not extend the movie; content after its end is excluded. Without main video, audio and overlays determine the canvas duration. Layout, opacity, and blend settings are static; only the endpoint fades animate. Split-screen layout changes take effect for the overlay's active interval. All decoding, compositing, mixing, preview, and export run locally using Apple's media frameworks; these visual effects require no network service or model.
+Up to **eight overlay clips per project** are supported, including split pieces and duplicates. With main video, overlays do not extend the movie; content after its end is excluded. Without main video, audio and overlays determine the canvas duration. Overlay layout, opacity, and blend settings are static; source-camera framing and endpoint fades can animate. Split-screen layout changes take effect for the overlay's active interval. All decoding, compositing, mixing, preview, and export run locally using Apple's media frameworks; these visual effects require no network service or model.
 
 ## Edit Directly On Timeline Clips
 
@@ -138,7 +150,8 @@ Up to **eight overlay clips per project** are supported, including split pieces 
 - Non-destructive trim, split, reorder, duplicate, delete, undo, and redo.
 - Constant clip speed from 0.25x to 4x, including pitch-preserving audio processing.
 - Original, monochrome, warm, cool, and cinematic looks; exposure and saturation.
-- Source orientation, fit-to-canvas framing, and centered zoom/crop.
+- Still-picture clips with five-second defaults, editable duration, and picture overlays.
+- Source orientation, fit-to-canvas framing, and pan/zoom/rotation keyframes on pictures and videos, with linked split boundaries.
 - Static centered or lower-third titles; fades to/from black and audio fades.
 - Nineteen transitions with frame-based duration and audio crossfade controls.
 - Picture-in-picture, split-screen, rotation, opacity, four blend modes, transparent fades, and layer ordering.
@@ -148,7 +161,7 @@ Up to **eight overlay clips per project** are supported, including split pieces 
 
 ## Scope And Roadmap
 
-This is a working core with transitions, layered video, and timed lyrics. **It does not implement all iMovie features.** Still-photo clips/Ken Burns, masks, green screen, stabilization, voiceover recording, automatic ducking, SRT export, word-highlighted karaoke, motion keyframes, trailers, HDR output, and iMovie project import are not included. Overlay placement uses Inspector controls, not on-viewer drag/resize handles.
+This is a working core with pictures, camera animation, transitions, layered video, and timed lyrics. **It does not implement all iMovie features.** Masks, green screen, stabilization, voiceover recording, automatic ducking, SRT export, word-highlighted karaoke, keyframed overlay placement/opacity, trailers, HDR output, and iMovie project import are not included. Overlay placement uses Inspector controls, not on-viewer drag/resize handles.
 
 See the [iMovie for Mac gap analysis](docs/imovie-parity/spec.md) and [phased implementation plan](docs/imovie-parity/plan.md) for the current source-backed comparison, official Apple references, priorities, dependencies, and acceptance criteria. The plan distinguishes completed work from proposed features; it is not a claim of full parity. The earlier [reconstruction evidence and roadmap](docs/reverse-engineering.md) includes historical implementation details. Media compatibility is determined by the installed AVFoundation decoders. Protected media is not supported. Large-project performance, broad codec coverage, and audio pitch quality still need testing with representative real footage.
 
@@ -181,6 +194,8 @@ Automated checks cover source-aware split timing, invalid state, JSON round trip
 Transition checks cover migration, overlap timing/limits, invalid boundaries, consecutive portrait transitions, exact endpoints/directions, all 19 styles' preview/export agreement, and PCM crossfade levels. Overlay checks cover presets, transparency, activity intervals, layer ordering, rotation/blend rendering, transition continuity, exported pixels, and exported source-audio automation. The native smoke additionally exercises overlay insertion, layout, ordering, split/undo, save/reopen, real point-insertion/move gestures, playback, and desktop/compact layouts. The [first-release implementation record](docs/transitions-first-release.md) is historical.
 
 Audio-from-video checks use an original generated movie with a tone to verify packaged save/reopen, decoded preview/export audio, placement, independent mute/volume and unchanged video duration. Native controller checks cover selection, atomic undo/redo, ordinary audio, silent-video rejection and stale-project/lock guards (`VIDEO AS AUDIO PASS`). Library-to-audio drag gestures and the **Add as Audio** menu click still require manual acceptance, including zoom/scroll and populated lanes.
+
+Picture/framing checks cover five-second defaults, duration stretching, source-time pan/zoom/rotation, repeated and initially unkeyed splits, bidirectional links/unlink, independent duplication, old-schema appearance, and oriented image preview/export pixels. The native suite exercises actual camera drag and corner resize with one-step undo, linked-peer deletion/undo, portable reopen, animated video/picture overlays and decoded exports. The completed feature run passed **52 XCTest cases** and the full native suite; see [evidence and limitations](docs/framing/plan.md#execution-evidence).
 
 Native cached-view screenshots omit the AVPlayer video layer. The smoke saves separate `preview.png` and `overlay-preview.png` files from the actual player's video output. It mixes direct controller calls with selected real mouse gestures, not exhaustive mouse/keyboard testing of every control or file dialog. See [validation limitations](docs/reverse-engineering.md#validation) before relying on broader parity claims.
 

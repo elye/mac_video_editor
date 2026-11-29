@@ -35,7 +35,8 @@ struct EditorView: View {
     var filteredMedia: [MediaItem] {
         editor.project.media.filter {
             (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)) &&
-            (mediaFilter == "All" || (mediaFilter == "Video" ? $0.kind == .video : $0.kind == .audio))
+            (mediaFilter == "All" || (mediaFilter == "Video" && $0.kind == .video)
+             || (mediaFilter == "Audio" && $0.kind == .audio) || (mediaFilter == "Pictures" && $0.kind == .image))
         }
     }
 
@@ -62,6 +63,9 @@ struct EditorView: View {
             if let id = editor.lyricEditorID { LyricsEditorView(editor: editor, clipID: id) }
         }
         .sheet(isPresented: $editor.showExportSettings) { ExportSettingsView(editor: editor) }
+        .sheet(isPresented: $editor.showFramingEditor) {
+            if let clip = editor.framingClip { FramingEditorView(editor: editor, clipID: clip.id) }
+        }
         .sheet(item: $insertionMedia) { media in
             VideoRangeInsertionView(editor: editor, media: media, position: insertionPosition)
         }
@@ -118,7 +122,7 @@ struct EditorView: View {
                 ToolButton(title: "Import media", symbol: "plus", action: editor.importMedia)
             }
             Picker("Media type", selection: $mediaFilter) {
-                ForEach(["All", "Video", "Audio"], id: \.self) { Text($0) }
+                ForEach(["All", "Video", "Audio", "Pictures"], id: \.self) { Text($0) }
             }.pickerStyle(.segmented).labelsHidden()
             TextField("Search media", text: $search).textFieldStyle(.roundedBorder)
             if editor.project.media.isEmpty {
@@ -157,7 +161,7 @@ struct EditorView: View {
                         Image(nsImage: image).resizable().scaledToFill().frame(width: geometry.size.width, height: geometry.size.height).clipped()
                     } else {
                         Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.3))
-                        Image(systemName: media.kind == .audio ? "waveform" : "film")
+                        Image(systemName: media.kind == .audio ? "waveform" : (media.kind == .image ? "photo" : "film"))
                             .font(.title2).foregroundStyle(media.kind == .audio ? studioAccent : .secondary)
                             .frame(width: geometry.size.width, height: geometry.size.height)
                     }
@@ -172,8 +176,8 @@ struct EditorView: View {
                 Spacer(minLength: 0)
                 ToolButton(title: "Add \(media.name) to timeline", symbol: "plus.circle.fill") { editor.add(media) }
                     .foregroundStyle(studioAccent)
-                if media.kind == .video {
-                    ToolButton(title: "Add \(media.name) as video overlay", symbol: "rectangle.on.rectangle") { editor.addOverlay(media) }
+                if media.kind != .audio {
+                    ToolButton(title: "Add \(media.name) as visual overlay", symbol: "rectangle.on.rectangle") { editor.addOverlay(media) }
                         .disabled(editor.project.duration <= 0 || editor.project.overlays.count >= 8)
                 }
             }
@@ -182,7 +186,13 @@ struct EditorView: View {
         .contextMenu {
             Button("Preview") { editor.preview(media) }
             Button("Add to Timeline") { editor.add(media) }
-            Button { editor.add(media); if let id = editor.selectedAudioID ?? editor.selectedClipID { editor.openLyrics(for: id) } } label: { Label("Add with Lyrics...", systemImage: "text.quote") }
+            if media.kind != .image {
+                Button { editor.add(media); if let id = editor.selectedAudioID ?? editor.selectedClipID { editor.openLyrics(for: id) } } label: { Label("Add with Lyrics...", systemImage: "text.quote") }
+            }
+            if media.kind == .image {
+                Button { editor.addOverlay(media) } label: { Label("Add as Picture Overlay", systemImage: "rectangle.on.rectangle") }
+                    .disabled(editor.project.duration <= 0 || editor.project.overlays.count >= 8)
+            }
             if media.kind == .video {
                 Button { editor.addAsAudio(media) } label: { Label("Add as Audio", systemImage: "waveform") }
                     .disabled(editor.locked)
@@ -222,7 +232,7 @@ struct EditorView: View {
                 if editor.project.duration <= 0 && editor.sourceName == nil {
                     VStack(spacing: 12) {
                         Image(systemName: "play.rectangle").font(.system(size: 42, weight: .ultraLight))
-                        Text("No video or music in timeline").font(.system(size: 13))
+                        Text("No pictures, video or music in timeline").font(.system(size: 13))
                     }.foregroundStyle(.white.opacity(0.35))
                 }
                 if editor.isBuilding { ProgressView().controlSize(.small).padding(14).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 6)) }

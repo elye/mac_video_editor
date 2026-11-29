@@ -28,6 +28,16 @@
 | [CutRoomApp.swift](../Sources/CutRoom/CutRoomApp.swift) | App lifecycle, Finder document open, menu commands |
 | [NativeSmoke.swift](../Sources/CutRoom/NativeSmoke.swift) | Explicitly invoked native-runtime smoke harness |
 
+## Pictures And Camera Keyframes
+
+See the [framing design contract](framing/design.md) and [implementation/validation plan](framing/plan.md). `Framing.swift` owns interpolation and atomic keyframe/link mutations; `StillImage.swift` owns oriented local image decoding and carrier generation. `EditorFraming.swift` bridges these operations into history; `FramingEditorView.swift` edits source-time camera poses through native drag/resize and numeric controls. `PictureDurationInput.swift` applies finite positive durations only on explicit submission.
+
+- Camera centers are normalized oriented-source coordinates with top-left origin; zoom is 1–8 and camera rotation is −180–180 degrees. Keyframes replace static `Clip.zoom` while present. Components interpolate linearly, and video keys stay source-anchored through trim/speed changes. Picture duration stretches key times about source-in.
+- Split endpoints share a link ID, not keyframe IDs or timestamps. Unkeyed splits seed neutral linked framing, so split-then-animate also works. Transform updates propagate across the group in one candidate; timing remains local. Unlink detaches one endpoint. Reset removes local keys/links and restores zoom 1. Duplication uses `independentFramingCopy()` rather than retaining links. Controller edits call `removeOrphanedFramingLinks()` after direct clip deletion; UI labels use `framingLinkPeerCount` rather than merely checking for an ID.
+- The sheet shows the original oriented source and camera area. The existing player is authoritative for the final composite. Source-camera rotation is independent of overlay layout rotation. Draft drag/resize/slider states commit once at gesture end through `atomicEdit`, avoiding repeated preview rebuilds and coalesced undo across separate gestures.
+- Picture previews use the same composition/compositor as export. Original stills—not video derivatives—are saved in packages. Picture audio/lyrics controls are intentionally absent, and picture-to-audio insertion is rejected.
+- `NativeSmoke.framingChecks` generates its own image, verifies duration/history, actual mouse pan and corner-resize, linked edits in both directions after portable reopen, unlink, video/picture-overlay integration, independent duplication, actual moving player frames and decoded export pixels. Use `CUTROOM_SMOKE_FRAMING_ONLY=1` with the ordinary packaged smoke launch to run this flow alone. All tests remain reachable through the full native smoke.
+
 ## Add A Video Effect
 
 1. Define a typed, persisted setting in `Clip`, or add a new `Look` case if it is simply a preset. Validate numerical ranges in `Project.validate()`.
@@ -73,7 +83,7 @@ In memory, media paths are absolute; the serialized portable package uses relati
 
 All imported library media is copied, not just used clips. Repeated saves currently copy the whole package. Source relinking and deduplication are roadmap items. Recovery JSON is separate and stores working absolute paths; it is not a portable backup of unsaved source media.
 
-Current saves use version 6 for lyric tracks. Versions 1 through 5 migrate with an empty lyric list; versions before 5 also receive an empty overlay list. Absent volume points mean unity gain, and version 1 receives an empty transition list. Earlier app builds reject version 6 instead of silently discarding lyrics. Unknown versions/styles and malformed values are rejected. The [first transition implementation record](transitions-first-release.md) describes the historical version-2 release.
+Current saves use version 7 for pictures and linked camera keyframes. Versions 1 through 6 read without framing data and retain their static appearance. Versions 1 through 5 migrate with an empty lyric list; versions before 5 also receive an empty overlay list. Absent volume points mean unity gain, and version 1 receives an empty transition list. Earlier app builds reject version 7 instead of silently discarding the new data. Unknown versions/styles and malformed values are rejected. The [first transition implementation record](transitions-first-release.md) describes the historical version-2 release.
 
 ## Lyrics And Offline Recognition
 
