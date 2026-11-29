@@ -113,7 +113,12 @@ struct InspectorView: View {
         Button(action: editor.split) { Label("Split at Playhead", systemImage: "scissors") }
             .disabled(editor.sourceName != nil || editor.playhead <= clip.start + 0.05 || editor.playhead >= clip.start + clip.duration - 0.05)
         section("Volume envelope") {
-            VolumeEnvelopeView(editor: editor, clip: clip).id(clip.id)
+            let visible = clip.timelineEnvelope(projectDuration: editor.project.duration)
+            if visible.duration >= 1.0 / 600 {
+                VolumeEnvelopeView(editor: editor, clip: visible).id(clip.id)
+            } else {
+                Text("No playable music in the current timeline range.").font(.caption).foregroundStyle(.secondary)
+            }
         }
         section("Placement") {
             numeric("Start", value: audioBinding(\.start, "Audio start"), range: 0...max(0.01, editor.project.duration), suffix: "s")

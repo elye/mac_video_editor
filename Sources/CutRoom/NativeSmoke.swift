@@ -7,6 +7,7 @@ import CutRoomCore
 enum NativeSmoke {
     static var started = false
     static var volumeViews: [UUID: NSView] = [:]
+    static var inspectorEnvelopeViews: [UUID: NSView] = [:]
     static var directory: URL {
         if let path = ProcessInfo.processInfo.environment["CUTROOM_SMOKE_DIRECTORY"] {
             return URL(fileURLWithPath: path, isDirectory: true)
@@ -51,6 +52,93 @@ enum NativeSmoke {
         editor.selectClip(original.clips[0].id)
         try await ready(editor)
         print("RANGE INSERTION PASS: source trim/speed, atomic undo/redo, separate history entries, overlap rejection, preview rebuild")
+    }
+
+    private static func videoAsAudioChecks(_ editor: EditorStore, video: MediaItem, music: MediaItem) async throws {
+        let original = editor.project
+        let combined = AVMutableComposition()
+        let videoAsset = AVURLAsset(url: URL(fileURLWithPath: video.path))
+        let audioAsset = AVURLAsset(url: URL(fileURLWithPath: music.path))
+        let videoTrack = try await videoAsset.loadTracks(withMediaType: .video)[0]
+        let audioTrack = try await audioAsset.loadTracks(withMediaType: .audio)[0]
+        let duration = min(video.duration, music.duration)
+        let range = CMTimeRange(start: .zero, duration: CMTime(seconds: duration, preferredTimescale: 600))
+        try combined.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(range, of: videoTrack, at: .zero)
+        try combined.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(range, of: audioTrack, at: .zero)
+        let source = directory.appendingPathComponent("Video-with-audio-\(UUID().uuidString).mov")
+        let exporter = AVAssetExportSession(asset: combined, presetName: AVAssetExportPresetPassthrough)!
+        exporter.outputURL = source
+        exporter.outputFileType = .mov
+        await exporter.export()
+        try require(exporter.status == .completed, exporter.error?.localizedDescription ?? "Audio/video fixture export failed")
+        await editor.importURLs([source])
+        let media = editor.project.media.last!
+        let baseline = editor.project
+        try require(await editor.addAsAudio(media, at: 1.25)?.value == true, "Video can be added as independent audio")
+        let inserted = editor.project
+        let id = inserted.audio.last!.id
+        try require(inserted.clips == baseline.clips && inserted.overlays == baseline.overlays, "Audio insertion leaves all video and overlays untouched")
+        try require(inserted.duration == baseline.duration && inserted.audio.last?.start == 1.25, "Drop placement preserves main duration")
+        try require(editor.selectedAudioID == id && editor.selectedClipID == nil && editor.selectedOverlayID == nil, "New audio is selected")
+        editor.undo()
+        try require(editor.project == baseline, "One undo removes audio insertion atomically")
+        editor.redo()
+        try require(editor.project == inserted, "Redo restores exact audio identity and position")
+        try require(await editor.addAsAudio(music, at: 0.5)?.value == true, "Ordinary audio uses the same drop placement")
+        try require(editor.selectedAudio?.start == 0.5, "Audio drop uses horizontal time")
+        editor.undo()
+        try require(editor.project == inserted, "Consecutive audio additions have separate undo entries")
+        try require(await editor.addAsAudio(video, at: 1)?.value == false, "Silent video is rejected")
+        try require(editor.error?.contains("No audio track") == true && editor.project == inserted, "Silent rejection reports error without video fallback")
+        editor.error = nil
+        editor.undo()
+        try require(editor.project == baseline, "Rejected insertion does not alter undo history")
+        editor.redo()
+        try require(editor.project == inserted, "Redo survives rejected insertion")
+        editor.selectAudio(id)
+        try await ready(editor)
+        let item = editor.player.currentItem
+        editor.setSelectedVolume(0)
+        try require(editor.selectedAudio?.volume == 0 && editor.player.currentItem === item, "Independent audio mute uses live preview mix")
+        editor.setSelectedVolume(0.4)
+        try require(editor.selectedAudio?.volume == 0.4 && editor.project.clips == baseline.clips, "Audio volume does not modify original video")
+        let savedAudio = editor.project.audio
+        let package = directory.appendingPathComponent("Audio from video.cutroom")
+        try require(await editor.save(to: package), "Audio-from-video portable save")
+        try await editor.loadProject(from: package)
+        try require(editor.project.audio == savedAudio && editor.project.clips == baseline.clips, "Audio-from-video reopens without video append")
+        let reopenedMedia = editor.media(media.id)!
+        let reopened = editor.project
+        editor.busy = "Smoke lock"
+        try require(editor.addAsAudio(reopenedMedia) == nil, "Locked editor rejects audio insertion")
+        editor.busy = nil
+        let pendingLock = editor.addAsAudio(reopenedMedia)
+        editor.busy = "Smoke lock during validation"
+        try require(await pendingLock?.value == false, "Audio validation rechecks editing locks")
+        editor.busy = nil
+        let pending = editor.addAsAudio(reopenedMedia)
+        try await editor.loadProject(from: package)
+        try require(await pending?.value == false && editor.project == reopened, "Reopening even the same project invalidates pending audio insertion")
+        let pendingFailure = editor.addAsAudio(editor.media(video.id)!)
+        try await editor.loadProject(from: package)
+        try require(await pendingFailure?.value == false && editor.error == nil, "Stale audio validation errors do not leak into reopened projects")
+        try await ready(editor)
+        editor.seek(0.75)
+        try require(await editor.addAsAudio(reopenedMedia)?.value == true, "Context-menu action adds audio at playhead")
+        try require(editor.selectedAudio?.start == 0.75, "Playhead is captured before validation")
+        editor.preview(reopenedMedia)
+        try await ready(editor)
+        try require(await editor.addAsAudio(reopenedMedia)?.value == true, "Source preview supports Add as Audio")
+        try require(editor.selectedAudio?.start == 0 && editor.sourceName == nil, "Source-preview insertion starts at zero and returns to timeline")
+        try require(await editor.addAsAudio(reopenedMedia, at: 999)?.value == true, "Audio placement clamps to existing duration")
+        try require(editor.selectedAudio?.start == reopened.duration && editor.project.duration == reopened.duration, "Audio tail never extends main video")
+        editor.edit("Empty audio canvas fixture") { $0.clips = []; $0.audio = []; $0.overlays = []; $0.lyrics = [] }
+        try require(await editor.addAsAudio(reopenedMedia, at: 5)?.value == true, "Video audio can create a music canvas")
+        try require(editor.project.clips.isEmpty && editor.selectedAudio?.start == 0 && editor.project.duration == duration, "Empty canvas starts audio at zero without video")
+        try await ready(editor)
+        editor.edit("Restore audio smoke fixture") { $0 = original }
+        try await ready(editor)
+        print("VIDEO AS AUDIO PASS: placement, no video append, selection, atomic undo/redo, ordinary audio, silent rejection, live mute/volume, portable reopen, project/lock guards, playhead/source preview, music canvas")
     }
 
     private static func previewLifecycleChecks(_ editor: EditorStore) async throws {
@@ -252,6 +340,7 @@ enum NativeSmoke {
             for index in 0..<264600 { samples.floatChannelData![0][index] = Float(sin(Double(index) * 220 * 2 * .pi / 44100) * 0.05) }
             do { let file = try AVAudioFile(forWriting: toneURL, settings: format.settings); try file.write(from: samples) }
             await editor.importURLs([toneURL])
+            try await videoAsAudioChecks(editor, video: media, music: editor.project.media.last!)
             editor.seek(0)
             editor.add(editor.project.media.last!)
             guard let pointID = editor.setVolumePoint(time: 2, gain: 0.2) else { throw ProjectError.invalid("Point insertion failed") }
@@ -312,6 +401,7 @@ enum NativeSmoke {
             window.setContentSize(NSSize(width: 1000, height: 700))
             try await Task.sleep(for: .milliseconds(250))
             try capture(window, to: directory.appendingPathComponent("music-compact.png"))
+            try await musicInspectorRangeChecks(editor, window: window)
             try await timelineMouseChecks(editor, window: window)
             try await overlayChecks(editor, window: window)
             try await lyricChecks(editor, window: window)
@@ -327,6 +417,50 @@ enum NativeSmoke {
             fflush(stdout)
             exit(1)
         }
+    }
+
+    private static func musicInspectorRangeChecks(_ editor: EditorStore, window: NSWindow) async throws {
+        let original = editor.project
+        var fixture = original
+        fixture.clips = [Clip(mediaID: original.clips[0].mediaID, sourceOut: 3)]
+        fixture.transitions = []
+        fixture.audio[0].sourceIn = 1
+        fixture.audio[0].sourceOut = 6
+        fixture.audio[0].start = 1
+        fixture.audio[0].volumePoints = [VolumePoint(time: 1, gain: 1), VolumePoint(time: 6, gain: 1)]
+        editor.edit("Music inspector range fixture") { $0 = fixture }
+        let music = fixture.audio[0]
+        editor.selectAudio(music.id)
+        try await ready(editor)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(window.contentView)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        guard let graph = inspectorEnvelopeViews[music.id], graph.window === window else {
+            throw ProjectError.invalid("Music inspector graph probe missing")
+        }
+        let frame = graph.convert(graph.bounds, to: nil)
+        let position = CGPoint(x: frame.midX, y: frame.minY + 7 + (frame.height - 14) * 0.75)
+        try await mouse(window, type: .leftMouseDown, at: position)
+        try await mouse(window, type: .leftMouseUp, at: position)
+        let added = editor.project.audio[0].volumePoints!.filter { point in
+            !(music.volumePoints ?? []).contains(where: { $0.id == point.id })
+        }
+        try require(added.count == 1, "Inspector click adds one music point")
+        try require(abs(added[0].time - 2) < 0.02, "Inspector midpoint maps to the visible music range, not the full source")
+        try require(editor.project.audio[0].sourceOut == 6 && editor.project.audio[0].volumePoints?.last == music.volumePoints?.last,
+                    "Inspector range does not trim the source or discard offscreen points")
+        let edited = editor.project
+        editor.undo()
+        try require(editor.project == fixture, "Inspector point insertion has atomic undo")
+        editor.redo()
+        try require(editor.project == edited, "Inspector point insertion has exact redo")
+        try capture(window, to: directory.appendingPathComponent("music-inspector-range.png"))
+        editor.edit("Restore music inspector fixture") { $0 = original }
+        editor.selectAudio(original.audio[0].id)
+        try await ready(editor)
+        print("MUSIC INSPECTOR RANGE PASS: mouse insertion uses visible range with delayed/trimmed music; source and offscreen points preserved; undo/redo")
     }
 
     private static func timelineMouseChecks(_ editor: EditorStore, window: NSWindow) async throws {

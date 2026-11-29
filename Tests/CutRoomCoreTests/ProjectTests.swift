@@ -10,6 +10,27 @@ final class ProjectTests: XCTestCase {
         return project
     }
 
+    func testMusicTimelineEnvelopeClipsDisplayWithoutTrimmingSourcePoints() {
+        var music = AudioClip(mediaID: UUID(), sourceOut: 290)
+        music.sourceIn = 5
+        music.start = 3
+        music.volumePoints = [VolumePoint(time: 5, gain: 1), VolumePoint(time: 25, gain: 2)]
+        let visible = music.timelineEnvelope(projectDuration: 13)
+        XCTAssertEqual(visible.sourceIn, 5)
+        XCTAssertEqual(visible.sourceOut, 15)
+        XCTAssertEqual(visible.duration, 10)
+        XCTAssertEqual(visible.volumePoints, music.volumePoints)
+        XCTAssertEqual(visible.envelopeGain(at: visible.sourceOut), 1.5)
+        XCTAssertEqual(music.sourceOut, 290)
+        XCTAssertEqual(music.timelineEnvelope(projectDuration: 400), music)
+        XCTAssertEqual(music.timelineEnvelope(projectDuration: 3).duration, 0)
+        XCTAssertEqual(music.timelineEnvelope(projectDuration: 2).duration, 0)
+
+        var project = Project()
+        project.audio = [music]
+        XCTAssertEqual(music.timelineEnvelope(projectDuration: project.duration), music)
+    }
+
     func testCustomSpeedRequiresCompleteValidDecimalAndPersists() throws {
         for text in ["", " ", ".", "1.", "-1", "NaN", "inf", "1e0", "1,25", "1.2x", "0.249", "4.01"] {
             XCTAssertNil(ClipSpeed.parse(text), text)

@@ -74,8 +74,19 @@ struct TimelineView: View {
                     .offset(x: min(editor.playhead, editor.project.duration) * pixelsPerSecond)
                     .allowsHitTesting(false)
             }
-        }.frame(width: width).coordinateSpace(name: "timeline")
-            .dropDestination(for: String.self) { values, _ in
+        }.frame(width: width).contentShape(Rectangle()).coordinateSpace(name: "timeline")
+            .dropDestination(for: String.self) { values, location in
+                guard !editor.locked else { return false }
+                let audioTop = 140.0 + Double(editor.project.overlays.count) * 80
+                let audioHeight = editor.project.audio.isEmpty ? 40.0 : Double(editor.project.audio.count) * 80
+                if location.y >= audioTop && location.y < audioTop + audioHeight {
+                    // Route here, not in a nested destination: rejected audio must never fall back to video append.
+                    if let value = values.first, value.hasPrefix("media:"),
+                       let id = UUID(uuidString: String(value.dropFirst(6))), let media = editor.media(id) {
+                        editor.addAsAudio(media, at: location.x / pixelsPerSecond)
+                    }
+                    return true
+                }
                 guard let value = values.first else { return false }
                 return acceptDrop(value, before: nil)
             }
@@ -175,6 +186,7 @@ struct TimelineView: View {
     }
 
     private func acceptDrop(_ value: String, before destination: UUID?) -> Bool {
+        guard !editor.locked else { return false }
         let parts = value.split(separator: ":", maxSplits: 1)
         guard parts.count == 2, let id = UUID(uuidString: String(parts[1])) else { return false }
         if parts[0] == "media", let media = editor.media(id) { editor.add(media); return true }
@@ -333,9 +345,7 @@ private struct AudioTimelineStrip: View {
     @State private var showSettings = false
 
     private var visibleEnvelope: AudioClip {
-        var result = clip
-        result.sourceOut = clip.sourceIn + min(clip.duration, max(0.001, editor.project.duration - clip.start))
-        return result
+        clip.timelineEnvelope(projectDuration: editor.project.duration)
     }
 
     var body: some View {

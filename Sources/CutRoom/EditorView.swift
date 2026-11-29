@@ -184,6 +184,8 @@ struct EditorView: View {
             Button("Add to Timeline") { editor.add(media) }
             Button { editor.add(media); if let id = editor.selectedAudioID ?? editor.selectedClipID { editor.openLyrics(for: id) } } label: { Label("Add with Lyrics...", systemImage: "text.quote") }
             if media.kind == .video {
+                Button { editor.addAsAudio(media) } label: { Label("Add as Audio", systemImage: "waveform") }
+                    .disabled(editor.locked)
                 Button("Insert Range at Playhead…") {
                     editor.player.pause()
                     editor.isPlaying = false

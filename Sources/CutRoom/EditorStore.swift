@@ -48,6 +48,7 @@ final class EditorStore: ObservableObject {
     private let lyricTranscriber = OfflineLyricTranscriber()
     private var timeObserver: Any?
     private var itemObserver: NSKeyValueObservation?
+    private var projectGeneration = UUID()
     private var lastEdit = ""
     private var lastEditTime = Date.distantPast
     private let recoveryURL: URL
@@ -372,6 +373,43 @@ final class EditorStore: ObservableObject {
             edit("Add audio") { $0.audio.append(clip) }
             selectedAudioID = clip.id
             selectedClipID = nil
+        }
+    }
+
+    @discardableResult
+    func addAsAudio(_ media: MediaItem, at time: Double? = nil) -> Task<Bool, Never>? {
+        guard !locked, self.media(media.id) == media else { return nil }
+        let position = time ?? (sourceName == nil ? playhead : 0)
+        guard position.isFinite else { error = "Choose a valid audio start time."; return nil }
+        let generation = projectGeneration
+        return Task {
+            do {
+                let asset = AVURLAsset(url: URL(fileURLWithPath: media.path))
+                guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+                    throw ProjectError.invalid("No audio track in \(media.name). Choose media that contains audio.")
+                }
+                let available = CMTimeRangeGetIntersection(
+                    CMTimeRange(start: .zero, duration: CMTime(seconds: media.duration, preferredTimescale: 600)),
+                    otherRange: try await track.load(.timeRange))
+                guard available.duration.seconds.isFinite, available.duration.seconds > 0 else {
+                    throw ProjectError.invalid("No usable audio track in \(media.name).")
+                }
+                try Task.checkCancellation()
+                guard generation == projectGeneration, !locked, self.media(media.id) == media else { return false }
+                var clip = AudioClip(mediaID: media.id, sourceOut: media.duration)
+                clip.start = min(max(0, position), project.duration)
+                lastEdit = ""
+                edit("Add as audio") { $0.audio.append(clip) }
+                guard project.audio.contains(where: { $0.id == clip.id }) else { return false }
+                selectAudio(clip.id)
+                return true
+            } catch is CancellationError { return false }
+            catch {
+                if generation == projectGeneration, self.media(media.id) == media {
+                    self.error = error.localizedDescription
+                }
+                return false
+            }
         }
     }
 
@@ -829,6 +867,7 @@ final class EditorStore: ObservableObject {
     }
 
     private func reset(_ value: Project, url: URL?) {
+        projectGeneration = UUID()
         lyricEditorID = nil
         selectedBoundaryFrom = nil
         selectedOverlayID = nil

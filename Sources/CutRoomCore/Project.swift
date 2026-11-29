@@ -100,6 +100,13 @@ public struct AudioClip: Identifiable, Codable, Equatable, Sendable {
 
     public var duration: Double { sourceOut - sourceIn }
 
+    /// A display-only range; retain offscreen points for interpolation and later timeline extensions.
+    public func timelineEnvelope(projectDuration: Double) -> AudioClip {
+        var result = self
+        result.sourceOut = sourceIn + min(duration, max(0, projectDuration - start))
+        return result
+    }
+
     public func envelopeGain(at sourceTime: Double) -> Double {
         let points = (volumePoints ?? []).sorted { $0.time < $1.time }
         guard let first = points.first, let last = points.last else { return 1 }

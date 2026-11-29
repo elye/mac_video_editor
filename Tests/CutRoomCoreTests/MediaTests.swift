@@ -474,6 +474,79 @@ final class MediaTests: XCTestCase {
     }
 
     @MainActor
+    func testVideoAsIndependentAudioSaveReopenAndOutput() async throws {
+        let directory = try temporaryDirectory()
+        let videoURL = directory.appendingPathComponent("video.mov")
+        try await DemoMedia.create(at: videoURL, seconds: 2, width: 160, height: 90)
+        let toneURL = directory.appendingPathComponent("tone.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1))
+        let samples = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 88200))
+        samples.frameLength = 88200
+        for index in 0..<88200 { samples.floatChannelData![0][index] = Float(sin(Double(index) * 440 * 2 * .pi / 44100) * 0.1) }
+        do { let file = try AVAudioFile(forWriting: toneURL, settings: format.settings); try file.write(from: samples) }
+        let combined = AVMutableComposition()
+        let videoAsset = AVURLAsset(url: videoURL)
+        let audioAsset = AVURLAsset(url: toneURL)
+        let video = try await videoAsset.loadTracks(withMediaType: .video)[0]
+        let audio = try await audioAsset.loadTracks(withMediaType: .audio)[0]
+        let range = CMTimeRange(start: .zero, duration: CMTime(seconds: 2, preferredTimescale: 600))
+        try combined.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(range, of: video, at: .zero)
+        try combined.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(range, of: audio, at: .zero)
+        let source = directory.appendingPathComponent("original-with-audio.mov")
+        let fixtureExport = try XCTUnwrap(AVAssetExportSession(asset: combined, presetName: AVAssetExportPresetPassthrough))
+        fixtureExport.outputURL = source
+        fixtureExport.outputFileType = .mov
+        await fixtureExport.export()
+        XCTAssertEqual(fixtureExport.status, .completed, fixtureExport.error?.localizedDescription ?? "Fixture export failed")
+
+        var project = Project()
+        let media = MediaItem(name: "Original tone film", path: source.path, duration: 2, kind: .video)
+        project.media = [media]
+        var videoClip = Clip(mediaID: media.id, sourceOut: 2)
+        videoClip.volume = 0.25
+        project.clips = [videoClip]
+        var soundtrack = AudioClip(mediaID: media.id, sourceOut: 2)
+        soundtrack.start = 0.5
+        project.audio = [soundtrack]
+        try project.validate()
+        let package = directory.appendingPathComponent("Audio from video.cutroom")
+        try ProjectStorage.save(project, to: package)
+        try FileManager.default.removeItem(at: source)
+        var reopened = try ProjectStorage.load(from: package)
+        XCTAssertEqual(reopened.audio, project.audio)
+        XCTAssertEqual(reopened.clips, [videoClip], "Adding audio does not mute or change its video")
+        XCTAssertEqual(reopened.media.count, 1, "Audio and video share the original packaged asset")
+        XCTAssertEqual(reopened.media[0].kind, .video)
+        XCTAssertTrue(reopened.overlays.isEmpty)
+        XCTAssertEqual(reopened.duration, 2, "Audio tails do not extend the main timeline")
+
+        let bundle = try await CompositionBuilder.build(reopened, renderScale: 1.0 / 6)
+        XCTAssertEqual(bundle.audioMix.inputParameters.count, 2)
+        XCTAssertEqual(try audioRMS(bundle, from: 0.18, to: 0.22), 0.0707 * 0.25, accuracy: 0.003)
+        XCTAssertEqual(try audioRMS(bundle, from: 0.98, to: 1.02), 0.0707 * 0.95, accuracy: 0.003)
+        let output = directory.appendingPathComponent("audio-from-video.mp4")
+        let session = try bundle.exporter(to: output)
+        await session.export()
+        XCTAssertEqual(session.status, .completed, session.error?.localizedDescription ?? "Export failed")
+        let exported = AVURLAsset(url: output)
+        let tracks = try await exported.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(try audioRMS(asset: exported, tracks: tracks, mix: nil, from: 0.18, to: 0.22), 0.0707 * 0.25, accuracy: 0.005)
+        XCTAssertEqual(try audioRMS(asset: exported, tracks: tracks, mix: nil, from: 0.98, to: 1.02), 0.0707 * 0.95, accuracy: 0.005)
+        let duration = try await exported.load(.duration)
+        XCTAssertEqual(duration.seconds, 2, accuracy: 0.05)
+        for volume in [0.0, 0.4] {
+            reopened.audio[0].volume = volume
+            let adjusted = try await CompositionBuilder.build(reopened, renderScale: 1.0 / 6)
+            XCTAssertEqual(try audioRMS(adjusted, from: 0.98, to: 1.02), 0.0707 * (0.25 + volume), accuracy: 0.003)
+            XCTAssertEqual(reopened.clips, [videoClip])
+        }
+        reopened.clips = []
+        let audioOnly = try await CompositionBuilder.build(reopened, renderScale: 1.0 / 6)
+        XCTAssertEqual(audioOnly.composition.duration.seconds, 2.5, accuracy: 0.01)
+        XCTAssertEqual(try audioRMS(audioOnly, from: 0.98, to: 1.02), 0.0707 * 0.4, accuracy: 0.003)
+    }
+
+    @MainActor
     func testTransitionAudioEnvelopes() async throws {
         let directory = try temporaryDirectory()
         let videoURL = directory.appendingPathComponent("video.mov")

@@ -15,7 +15,9 @@ struct VolumeEnvelopeView: View {
         return result
     }
 
-    private var selected: VolumePoint? { (clip.volumePoints ?? []).first { $0.id == selectedID } }
+    private var selected: VolumePoint? {
+        (clip.volumePoints ?? []).first { $0.id == selectedID && $0.time >= clip.sourceIn && $0.time <= clip.sourceOut }
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -33,7 +35,12 @@ struct VolumeEnvelopeView: View {
                     Spacer()
                     Text("0%")
                 }.font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary).frame(width: 32)
-                GeometryReader { geometry in plot(size: geometry.size) }
+                GeometryReader { geometry in
+                    plot(size: geometry.size)
+                        .background {
+                            if ProcessInfo.processInfo.arguments.contains("--smoke-test") { InspectorEnvelopeProbe(id: clip.id) }
+                        }
+                }
             }.frame(height: 130)
     }
 
@@ -115,7 +122,8 @@ struct VolumeEnvelopeView: View {
             if let selected {
                 LabeledContent("Point time (s)") {
                     TextField("Point time", value: Binding(get: { selected.time - clip.sourceIn }, set: {
-                        editor.setVolumePoint(selected.id, time: clip.sourceIn + $0, gain: selected.gain)
+                        guard $0.isFinite else { return }
+                        editor.setVolumePoint(selected.id, time: clip.sourceIn + min(clip.duration, max(0, $0)), gain: selected.gain)
                     }), format: .number.precision(.fractionLength(3))).frame(width: 72)
                 }
                 LabeledContent("Point level (%)") {
@@ -139,4 +147,16 @@ struct VolumeEnvelopeView: View {
         CGPoint(x: 7 + (time - clip.sourceIn) / max(0.0001, clip.duration) * (size.width - 14),
                 y: 7 + (1 - gain / 2) * (size.height - 14))
     }
+}
+
+private struct InspectorEnvelopeProbe: NSViewRepresentable {
+    let id: UUID
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        NativeSmoke.inspectorEnvelopeViews[id] = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) { NativeSmoke.inspectorEnvelopeViews[id] = view }
 }
