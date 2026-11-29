@@ -10,6 +10,8 @@ struct FramingEditorView: View {
     @State private var imageError: String?
     @State private var cursor = 0.0
     @State private var draft: FramingTransform?
+    @State private var showLink = false
+    @State private var showMotion = false
 
     private var clip: Clip? { editor.visualClip(clipID) }
     private var points: [FramingKeyframe] {
@@ -38,11 +40,15 @@ struct FramingEditorView: View {
                             .font(.caption).foregroundStyle(.secondary)
                         HStack {
                             Text(timecode(cursor)).monospacedDigit().frame(width: 72)
-                            Slider(value: Binding(get: { min(clip.duration, max(0, cursor)) }, set: {
-                                cursor = $0
+                            FramingTimeRail(editor: editor, clip: clip, cursor: cursor, select: { point in
+                                editor.selectedFramingID = point.id
+                                cursor = (point.time - clip.sourceIn) / clip.speed
+                                editor.seekFraming(clipID, sourceTime: point.time)
+                            }, seek: { seconds in
+                                cursor = seconds
                                 editor.selectedFramingID = nil
-                                editor.seekFraming(clipID, sourceTime: clip.sourceIn + $0 * clip.speed)
-                            }), in: 0...max(0.001, clip.duration)).accessibilityLabel("Framing time within clip")
+                                editor.seekFraming(clipID, sourceTime: clip.sourceIn + seconds * clip.speed)
+                            })
                             Text(timecode(clip.duration)).monospacedDigit()
                         }.font(.caption)
                         HStack {
@@ -53,7 +59,7 @@ struct FramingEditorView: View {
                         }
                         frameList
                     }.frame(maxWidth: .infinity)
-                    controls(clip).frame(width: 225)
+                    ScrollView { controls(clip) }.frame(width: 225)
                 }
             } else {
                 Text("The selected clip is no longer in the project.").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -73,6 +79,12 @@ struct FramingEditorView: View {
             editor.seekFraming(clipID, sourceTime: time)
         }
         .task(id: imageKey) { await loadImage() }
+        .sheet(isPresented: $showLink) {
+            if let selected { FramingLinkView(editor: editor, clipID: clipID, keyframeID: selected.id) }
+        }
+        .sheet(isPresented: $showMotion) {
+            if let selected { FramingMotionView(editor: editor, clipID: clipID, initialID: selected.id) }
+        }
     }
 
     private var cameraCanvas: some View {
@@ -144,10 +156,21 @@ struct FramingEditorView: View {
                 FramingNumberControl(title: "Rotation (°)", value: pose.rotation, range: -180...180) { value in
                     var changed = pose; changed.rotation = value; apply(changed)
                 }
+                Picker("Into frame", selection: Binding(get: { point.incomingEasing }, set: {
+                    editor.setFramingEasing(clipID, point: point, incoming: $0, outgoing: point.outgoingEasing)
+                })) { ForEach(FramingEasing.allCases, id: \.self) { Text($0.title).tag($0) } }
+                    .disabled(point.id == points.first?.id)
+                Picker("Out of frame", selection: Binding(get: { point.outgoingEasing }, set: {
+                    editor.setFramingEasing(clipID, point: point, incoming: point.incomingEasing, outgoing: $0)
+                })) { ForEach(FramingEasing.allCases, id: \.self) { Text($0.title).tag($0) } }
+                    .disabled(point.id == points.last?.id)
+                Button("Advanced Motion Curve…") { showMotion = true }
+                Button("Link to Previous / Next…") { showLink = true }
+                    .disabled(editor.adjacentFramingClips(clipID).isEmpty)
                 if editor.project.framingLinkPeerCount(clipID: clipID, keyframeID: point.id) > 0 {
-                    Label("Linked split boundary", systemImage: "link").font(.caption).foregroundStyle(studioAccent)
+                    Label("Linked camera pose", systemImage: "link").font(.caption).foregroundStyle(studioAccent)
                     Button("Unlink This Frame") { editor.unlinkFramingKeyframe(clipID, id: point.id) }
-                    Text("Transform changes also update the matching frame on the other split piece.").font(.caption).foregroundStyle(.secondary)
+                    Text("Pose changes update all linked frames. Timing and motion curves stay independent.").font(.caption).foregroundStyle(.secondary)
                 }
                 Button("Remove Frame", role: .destructive) {
                     editor.removeFramingKeyframe(clipID, id: point.id)
@@ -302,22 +325,15 @@ struct FramingTimelineView: View {
     let clip: Clip
 
     var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                Rectangle().fill(Color.white.opacity(0.15)).frame(height: 1)
-                ForEach((clip.framingKeyframes ?? []).filter { $0.time >= clip.sourceIn && $0.time <= clip.sourceOut }) { point in
-                    Button {
-                        if editor.project.overlays.contains(where: { $0.id == clip.id }) { editor.selectOverlay(clip.id) }
-                        else { editor.selectClip(clip.id) }
-                        editor.openFramingEditor(keyframeID: point.id)
-                    } label: { Image(systemName: editor.project.framingLinkPeerCount(clipID: clip.id, keyframeID: point.id) > 0 ? "link" : "diamond.fill").font(.system(size: 10)).foregroundStyle(studioAccent) }
-                    .buttonStyle(.plain).help("Edit framing at \(timecode((point.time - clip.sourceIn) / clip.speed))")
-                    .offset(x: max(0, min(geometry.size.width - 12, (point.time - clip.sourceIn) / (clip.sourceOut - clip.sourceIn) * (geometry.size.width - 12))))
-                }
-                if (clip.framingKeyframes ?? []).isEmpty {
-                    Text("Picture · \(timecode(clip.duration))").font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-            }.frame(height: geometry.size.height)
+        FramingTimeRail(editor: editor, clip: clip) { point in
+            if editor.project.overlays.contains(where: { $0.id == clip.id }) { editor.selectOverlay(clip.id) }
+            else { editor.selectClip(clip.id) }
+            editor.openFramingEditor(keyframeID: point.id)
+        }
+        .overlay(alignment: .leading) {
+            if (clip.framingKeyframes ?? []).isEmpty {
+                Text("Picture · \(timecode(clip.duration))").font(.system(size: 10)).foregroundStyle(.secondary).allowsHitTesting(false)
+            }
         }
     }
 }

@@ -43,12 +43,16 @@ struct TimelineView: View {
             }.padding(.horizontal, 16).frame(height: 44)
     }
 
+    private func overlayLaneHeight(_ overlay: OverlayClip) -> Double {
+        editor.media(overlay.clip.mediaID)?.kind != .image && !(overlay.clip.framingKeyframes ?? []).isEmpty ? 108 : 80
+    }
+
     private var laneLabels: some View {
                         VStack(alignment: .leading, spacing: 0) {
                             Color.clear.frame(height: 30)
                             Label(editor.project.clips.isEmpty ? "Canvas" : "Video", systemImage: "film").frame(height: 110)
                             ForEach(Array(editor.project.overlays.reversed())) { overlay in
-                                Label("Layer \((editor.project.overlays.firstIndex(where: { $0.id == overlay.id }) ?? 0) + 1)", systemImage: "rectangle.on.rectangle").frame(height: 80)
+                                Label("Layer \((editor.project.overlays.firstIndex(where: { $0.id == overlay.id }) ?? 0) + 1)", systemImage: "rectangle.on.rectangle").frame(height: overlayLaneHeight(overlay))
                             }
                             ForEach(editor.project.audio) { _ in Label("Audio", systemImage: "waveform").frame(height: 80) }
                             if editor.project.audio.isEmpty { Label("Audio", systemImage: "waveform").frame(height: 40) }
@@ -57,7 +61,8 @@ struct TimelineView: View {
     }
 
     private func timelineLanes(width: Double) -> some View {
-        let laneHeight = 140 + (editor.project.overlays.count + max(1, editor.project.audio.count)) * 80 + editor.project.lyrics.count * 32
+        let overlayHeight = editor.project.overlays.reduce(0.0) { $0 + overlayLaneHeight($1) }
+        let laneHeight = 140 + overlayHeight + Double(max(1, editor.project.audio.count) * 80 + editor.project.lyrics.count * 32)
         return ZStack(alignment: .topLeading) {
             VStack(alignment: .leading, spacing: 0) {
                 ruler(width: width)
@@ -77,7 +82,7 @@ struct TimelineView: View {
         }.frame(width: width).contentShape(Rectangle()).coordinateSpace(name: "timeline")
             .dropDestination(for: String.self) { values, location in
                 guard !editor.locked else { return false }
-                let audioTop = 140.0 + Double(editor.project.overlays.count) * 80
+                let audioTop = 140.0 + overlayHeight
                 let audioHeight = editor.project.audio.isEmpty ? 40.0 : Double(editor.project.audio.count) * 80
                 if location.y >= audioTop && location.y < audioTop + audioHeight {
                     // Route here, not in a nested destination: rejected audio must never fall back to video append.
@@ -116,9 +121,9 @@ struct TimelineView: View {
                                     HStack(spacing: 0) {
                                         Color.clear.frame(width: min(overlay.start * pixelsPerSecond, width - 24))
                                         OverlayTimelineStrip(editor: editor, overlay: overlay, pixelsPerSecond: pixelsPerSecond)
-                                            .frame(width: max(24, min(overlay.duration, max(0, editor.project.duration - overlay.start)) * pixelsPerSecond), height: 72)
+                                            .frame(width: max(24, min(overlay.duration, max(0, editor.project.duration - overlay.start)) * pixelsPerSecond), height: overlayLaneHeight(overlay) - 8)
                                         Spacer(minLength: 0)
-                                    }.frame(width: width, height: 80, alignment: .leading).clipped()
+                                    }.frame(width: width, height: overlayLaneHeight(overlay), alignment: .leading).clipped()
     }
 
     private var hasSelection: Bool { editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedOverlay != nil || editor.selectedTransition != nil }
@@ -232,7 +237,8 @@ struct ClipStrip: View {
                     if editor.media(clip.mediaID)?.kind != .image { Text("\(Int(clip.volume * 100))%").monospacedDigit() }
                     if clip.speed != 1 { Text("\(clip.speed, specifier: "%.2g")x") }
                 }.font(.system(size: 10, weight: .medium)).padding(.horizontal, 10)
-                    .frame(height: 52).frame(maxWidth: .infinity, alignment: .leading).background(.black.opacity(0.45))
+                    .frame(height: editor.media(clip.mediaID)?.kind != .image && !(clip.framingKeyframes ?? []).isEmpty ? 24 : 52)
+                    .frame(maxWidth: .infinity, alignment: .leading).background(.black.opacity(0.45))
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) { editor.selectClip(clip.id); showSettings = true }
                     .onTapGesture { editor.selectClip(clip.id) }
@@ -240,8 +246,13 @@ struct ClipStrip: View {
                 if editor.media(clip.mediaID)?.kind == .image {
                     FramingTimelineView(editor: editor, clip: clip).frame(height: 44).padding(.horizontal, 8)
                 } else {
-                    TimelineVolumeView(editor: editor, clip: clip.audioEnvelope) { editor.selectClip(clip.id) }
-                        .frame(height: 44).padding(.horizontal, 8)
+                    VStack(spacing: 0) {
+                        if !(clip.framingKeyframes ?? []).isEmpty {
+                            FramingTimelineView(editor: editor, clip: clip).frame(height: 28)
+                        }
+                        TimelineVolumeView(editor: editor, clip: clip.audioEnvelope) { editor.selectClip(clip.id) }
+                            .frame(height: 44)
+                    }.padding(.horizontal, 8)
                 }
             }
         }
@@ -317,8 +328,13 @@ private struct OverlayTimelineStrip: View {
             if editor.media(overlay.clip.mediaID)?.kind == .image {
                 FramingTimelineView(editor: editor, clip: overlay.clip).frame(height: 44).padding(.horizontal, 3)
             } else {
-                TimelineVolumeView(editor: editor, clip: visibleEnvelope) { editor.selectOverlay(overlay.id) }
-                    .frame(height: 44).padding(.horizontal, 3)
+                VStack(spacing: 0) {
+                    if !(overlay.clip.framingKeyframes ?? []).isEmpty {
+                        FramingTimelineView(editor: editor, clip: overlay.clip).frame(height: 28)
+                    }
+                    TimelineVolumeView(editor: editor, clip: visibleEnvelope) { editor.selectOverlay(overlay.id) }
+                        .frame(height: 44)
+                }.padding(.horizontal, 3)
             }
         }.background(Color.cyan.opacity(0.22), in: RoundedRectangle(cornerRadius: 4))
             .clipShape(RoundedRectangle(cornerRadius: 4))

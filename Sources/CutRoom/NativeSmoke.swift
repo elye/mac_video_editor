@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CoreImage
+import SwiftUI
 import CutRoomCore
 
 @MainActor
@@ -9,6 +10,8 @@ enum NativeSmoke {
     static var volumeViews: [UUID: NSView] = [:]
     static var inspectorEnvelopeViews: [UUID: NSView] = [:]
     static weak var cameraFrameView: NSView?
+    static weak var framingRailView: NSView?
+    static weak var framingCurveView: NSView?
     static var directory: URL {
         if let path = ProcessInfo.processInfo.environment["CUTROOM_SMOKE_DIRECTORY"] {
             return URL(fileURLWithPath: path, isDirectory: true)
@@ -317,7 +320,13 @@ enum NativeSmoke {
         guard let probe = cameraFrameView, let window = probe.window else { throw ProjectError.invalid("Camera editor did not present its drag surface") }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        try await Task.sleep(for: .milliseconds(300))
+        for _ in 0..<30 where !NSApp.isActive || !window.isKeyWindow { try await Task.sleep(for: .milliseconds(100)) }
+        if !NSApp.isActive { NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps]) }
+        try await Task.sleep(for: .milliseconds(500))
+        window.makeKeyAndOrderFront(nil)
+        try require(NSApp.isActive && window.isKeyWindow, "Framing gesture window must be active (app=\(NSApp.isActive), key=\(window.isKeyWindow))")
+        window.makeFirstResponder(nil)
+        try await Task.sleep(for: .milliseconds(500))
         let beforeDrag = editor.project
         try capture(window, to: directory.appendingPathComponent("framing-before-drag.png"))
         let center = probe.convert(CGPoint(x: probe.bounds.midX, y: probe.bounds.midY), to: nil)
@@ -342,10 +351,20 @@ enum NativeSmoke {
         try require(editor.project == beforeResize, "Camera resize is one undo step")
         editor.redo()
         try capture(window, to: directory.appendingPathComponent("framing-editor.png"))
+        guard let rail = framingRailView else { throw ProjectError.invalid("Framing slider did not expose its dots") }
+        let beforeMove = editor.project
+        let dot = rail.convert(CGPoint(x: rail.bounds.midX, y: rail.bounds.midY), to: nil)
+        try await mouse(window, type: .leftMouseDown, at: dot)
+        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: dot.x + 28, y: dot.y))
+        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: dot.x + 28, y: dot.y))
+        try require(editor.visualClip(id)!.framingKeyframes!.first(where: { $0.id == middle })!.time > 4, "Framing slider dot drag changes frame time")
+        editor.undo()
+        try require(editor.project == beforeMove, "Framing dot move is one undo step")
         editor.showFramingEditor = false
         try await Task.sleep(for: .milliseconds(250))
         let end = editor.selectedClip!.framingKeyframes!.last!
         editor.setFramingKeyframe(id, id: end.id, time: 8, transform: FramingTransform(centerX: 0.7, centerY: 0.4, zoom: 3, rotation: 35))
+        try await framingMotionChecks(editor, clipID: id)
         try await ready(editor)
         editor.seek(1)
         try await movingFrames(editor)
@@ -407,6 +426,23 @@ enum NativeSmoke {
         try require(editor.framingClip?.framingKeyframes?.count == 2, "Video uses the same framing editor")
         editor.showFramingEditor = false
         editor.setFramingKeyframe(videoClip.id, time: videoClip.sourceOut, transform: changed)
+        editor.add(picture)
+        let neighbor = editor.selectedClip!
+        let videoEnd = editor.visualClip(videoClip.id)!.framingKeyframes!.last!
+        let unkeyedTarget = FramingLinkTarget(clipID: neighbor.id, keyframeID: nil, time: neighbor.sourceOut,
+                                            transform: neighbor.framingTransform(at: neighbor.sourceOut), label: "Next picture end")
+        let beforeLink = editor.project
+        editor.linkFraming(videoClip.id, keyframeID: videoEnd.id, target: unkeyedTarget, useOther: false)
+        try require(editor.visualClip(neighbor.id)!.framingKeyframes!.last!.transform == changed, "Explicit video-to-picture link uses chosen current pose")
+        editor.undo()
+        try require(editor.project == beforeLink, "Linking an unkeyed neighbor and seeding endpoints is atomic")
+        editor.redo()
+        let neighborEnd = editor.visualClip(neighbor.id)!.framingKeyframes!.last!
+        editor.setFramingKeyframe(neighbor.id, id: neighborEnd.id, time: neighborEnd.time, transform: FramingTransform(zoom: 1.4))
+        try require(editor.visualClip(videoClip.id)!.framingKeyframes!.last!.transform.zoom == 1.4, "Explicit adjacent link propagates in reverse")
+        editor.unlinkFramingKeyframe(neighbor.id, id: neighborEnd.id)
+        editor.setFramingKeyframe(neighbor.id, id: neighborEnd.id, time: neighborEnd.time, transform: FramingTransform(zoom: 2))
+        try require(editor.visualClip(videoClip.id)!.framingKeyframes!.last!.transform.zoom == 1.4, "Explicit unlink isolates adjacent frames")
         editor.seek(0)
         editor.addOverlay(picture)
         let overlayID = editor.selectedOverlay!.id
@@ -426,6 +462,38 @@ enum NativeSmoke {
         editor.edit("Restore framing smoke fixture") { $0 = original }
         try await ready(editor)
         print("FRAMING PASS: picture import/source preview, duration and undo, native camera pan/resize with atomic undo, intermediate frames, moving preview, linked split, unlink, save/reopen, decoded export, animated video and picture overlays, independent duplication")
+    }
+
+    private static func framingMotionChecks(_ editor: EditorStore, clipID: UUID) async throws {
+        let first = editor.visualClip(clipID)!.framingKeyframes!.first!
+        try require(first.outgoingEasing == .ease, "New framing defaults to eased motion")
+        editor.setFramingEasing(clipID, point: first, incoming: .ease, outgoing: .exponential)
+        let window = NSWindow(contentRect: NSRect(x: 150, y: 150, width: 650, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: FramingMotionView(editor: editor, clipID: clipID, initialID: first.id))
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(700))
+        guard let graph = framingCurveView, graph.window === window else { throw ProjectError.invalid("Motion graph did not appear") }
+        try capture(window, to: directory.appendingPathComponent("motion-before-click.png"))
+        let center = graph.convert(CGPoint(x: graph.bounds.midX, y: graph.bounds.midY), to: nil)
+        try await mouse(window, type: .leftMouseDown, at: center)
+        try await mouse(window, type: .leftMouseUp, at: center)
+        try await mouse(window, type: .leftMouseDown, at: center, clicks: 2)
+        try await mouse(window, type: .leftMouseUp, at: center, clicks: 2)
+        let withDot = editor.project
+        try require(editor.visualClip(clipID)!.framingKeyframes!.first!.outgoingCurve?.count == 1, "Double-clicking motion graph adds a custom dot (\(editor.error ?? "no model error"))")
+        try await mouse(window, type: .leftMouseDown, at: center)
+        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: center.x + 30, y: center.y + 25))
+        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: center.x + 30, y: center.y + 25))
+        let moved = editor.visualClip(clipID)!.framingKeyframes!.first!.outgoingCurve!.first!
+        try require(moved.time > 0.5 && moved.progress > 0.5, "Motion graph dot drag changes time and progress")
+        editor.undo()
+        try require(editor.project == withDot, "Motion graph dot drag is atomic")
+        editor.redo()
+        try capture(window, to: directory.appendingPathComponent("framing-motion-curve.png"))
+        print("FRAMING MOTION PASS: default ease, outgoing exponential preset, native graph dot insertion/drag and atomic undo")
     }
 
     private static func readyAfterRecovery(_ editor: EditorStore) async throws {

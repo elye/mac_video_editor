@@ -28,28 +28,123 @@ public struct FramingTransform: Codable, Equatable, Sendable {
     }
 }
 
+public enum FramingEasing: String, CaseIterable, Codable, Sendable {
+    case ease, linear, exponential
+
+    fileprivate func accelerating(_ fraction: Double) -> Double {
+        switch self {
+        case .ease: return fraction * fraction
+        case .linear: return fraction
+        case .exponential: return (pow(2, 10 * fraction) - 1) / 1023
+        }
+    }
+
+    fileprivate static func progress(_ fraction: Double, outgoing: Self, incoming: Self) -> Double {
+        fraction <= 0.5 ? 0.5 * outgoing.accelerating(2 * fraction)
+            : 1 - 0.5 * incoming.accelerating(2 * (1 - fraction))
+    }
+}
+
+public struct FramingCurvePoint: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var time: Double
+    public var progress: Double
+
+    public init(id: UUID = UUID(), time: Double, progress: Double) {
+        self.id = id
+        self.time = time
+        self.progress = progress
+    }
+}
+
+// Preserve the original analytic function when a split exposes only part of a preset segment.
+struct FramingTimingSlice: Codable, Equatable, Sendable {
+    var lower: Double
+    var upper: Double
+    var outgoing: FramingEasing
+    var incoming: FramingEasing
+
+    func progress(_ fraction: Double) -> Double {
+        let start = FramingEasing.progress(lower, outgoing: outgoing, incoming: incoming)
+        let end = FramingEasing.progress(upper, outgoing: outgoing, incoming: incoming)
+        guard end > start else { return fraction }
+        return (FramingEasing.progress(lower + (upper - lower) * fraction, outgoing: outgoing, incoming: incoming) - start) / (end - start)
+    }
+}
+
 public struct FramingKeyframe: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     public var time: Double
     public var transform: FramingTransform
     public var linkID: UUID?
+    public var outgoingEasing: FramingEasing
+    public var incomingEasing: FramingEasing
+    public var outgoingCurve: [FramingCurvePoint]?
+    var outgoingTimingSlice: FramingTimingSlice?
 
-    public init(id: UUID = UUID(), time: Double, transform: FramingTransform, linkID: UUID? = nil) {
+    public init(id: UUID = UUID(), time: Double, transform: FramingTransform, linkID: UUID? = nil,
+                outgoingEasing: FramingEasing = .ease, incomingEasing: FramingEasing = .ease,
+                outgoingCurve: [FramingCurvePoint]? = nil) {
         self.id = id
         self.time = time
         self.transform = transform
         self.linkID = linkID
+        self.outgoingEasing = outgoingEasing
+        self.incomingEasing = incomingEasing
+        self.outgoingCurve = outgoingCurve
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, time, transform, linkID, outgoingEasing, incomingEasing, outgoingCurve, outgoingTimingSlice
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        time = try values.decode(Double.self, forKey: .time)
+        transform = try values.decode(FramingTransform.self, forKey: .transform)
+        linkID = try values.decodeIfPresent(UUID.self, forKey: .linkID)
+        outgoingEasing = try values.decodeIfPresent(FramingEasing.self, forKey: .outgoingEasing) ?? .linear
+        incomingEasing = try values.decodeIfPresent(FramingEasing.self, forKey: .incomingEasing) ?? .linear
+        outgoingCurve = try values.decodeIfPresent([FramingCurvePoint].self, forKey: .outgoingCurve)
+        outgoingTimingSlice = try values.decodeIfPresent(FramingTimingSlice.self, forKey: .outgoingTimingSlice)
+    }
+
+    fileprivate func independentCopy() -> Self {
+        var copy = self
+        copy.id = UUID()
+        copy.linkID = nil
+        copy.outgoingCurve = outgoingCurve?.map { FramingCurvePoint(time: $0.time, progress: $0.progress) }
+        return copy
     }
 }
 
 extension Clip {
+    public func framingProgress(from left: FramingKeyframe, to right: FramingKeyframe, fraction: Double) -> Double {
+        let t = fraction.isNaN ? 0 : max(0, min(1, fraction))
+        if t == 0 || t == 1 { return t }
+        if let curve = left.outgoingCurve {
+            var previousTime = 0.0, previousProgress = 0.0
+            for point in curve.sorted(by: { $0.time < $1.time }) {
+                if t < point.time {
+                    return previousProgress + (point.progress - previousProgress) * (t - previousTime) / (point.time - previousTime)
+                }
+                previousTime = point.time
+                previousProgress = point.progress
+            }
+            return previousProgress + (1 - previousProgress) * (t - previousTime) / (1 - previousTime)
+        }
+        if let slice = left.outgoingTimingSlice { return max(0, min(1, slice.progress(t))) }
+        return FramingEasing.progress(t, outgoing: left.outgoingEasing, incoming: right.incomingEasing)
+    }
+
     public func framingTransform(at sourceTime: Double) -> FramingTransform {
         let points = (framingKeyframes ?? []).sorted { $0.time < $1.time }
         guard let first = points.first, let last = points.last else { return FramingTransform(zoom: zoom) }
         if sourceTime <= first.time { return first.transform }
         if sourceTime >= last.time { return last.transform }
         for (left, right) in zip(points, points.dropFirst()) where sourceTime < right.time {
-            return left.transform.interpolated(to: right.transform, progress: (sourceTime - left.time) / (right.time - left.time))
+            return left.transform.interpolated(to: right.transform, progress: framingProgress(from: left, to: right, fraction: (sourceTime - left.time) / (right.time - left.time)))
         }
         return last.transform
     }
@@ -58,27 +153,56 @@ extension Clip {
     public func independentFramingCopy() -> Clip {
         var copy = self
         copy.id = UUID()
-        copy.framingKeyframes = framingKeyframes?.map {
-            FramingKeyframe(time: $0.time, transform: $0.transform)
-        }
+        copy.framingKeyframes = framingKeyframes?.map { $0.independentCopy() }
         return copy
+    }
+
+    /// Inserts a sampled anchor without restarting either half's animation.
+    fileprivate func insertingFramingAnchor(in frames: [FramingKeyframe], at time: Double) -> [FramingKeyframe] {
+        var points = frames.sorted { $0.time < $1.time }
+        guard !points.contains(where: { abs($0.time - time) < 1e-9 }) else { return points }
+        var anchor = FramingKeyframe(time: time, transform: framingTransform(at: time))
+        if let index = points.indices.dropLast().first(where: { points[$0].time < time && time < points[$0 + 1].time }) {
+            let left = points[index], right = points[index + 1]
+            let fraction = (time - left.time) / (right.time - left.time)
+            let progress = framingProgress(from: left, to: right, fraction: fraction)
+            anchor.incomingEasing = right.incomingEasing
+            anchor.outgoingEasing = left.outgoingEasing
+            if let curve = left.outgoingCurve {
+                points[index].outgoingCurve = curve.filter { $0.time < fraction }.map {
+                    FramingCurvePoint(id: $0.id, time: $0.time / fraction, progress: progress > 0 ? $0.progress / progress : 0)
+                }
+                anchor.outgoingCurve = curve.filter { $0.time > fraction }.map {
+                    FramingCurvePoint(time: ($0.time - fraction) / (1 - fraction), progress: progress < 1 ? ($0.progress - progress) / (1 - progress) : 0)
+                }
+            } else {
+                let slice = left.outgoingTimingSlice ?? FramingTimingSlice(lower: 0, upper: 1, outgoing: left.outgoingEasing, incoming: right.incomingEasing)
+                let cut = slice.lower + (slice.upper - slice.lower) * fraction
+                points[index].outgoingTimingSlice = FramingTimingSlice(lower: slice.lower, upper: cut, outgoing: slice.outgoing, incoming: slice.incoming)
+                anchor.outgoingTimingSlice = FramingTimingSlice(lower: cut, upper: slice.upper, outgoing: slice.outgoing, incoming: slice.incoming)
+            }
+        }
+        points.append(anchor)
+        return points.sorted { $0.time < $1.time }
     }
 
     /// Retain only each side's interpolation anchors; stale opposite-side keys must not survive.
     func splitFraming(at sourceTime: Double) -> (left: [FramingKeyframe]?, right: [FramingKeyframe]?) {
-        let points: [FramingKeyframe]
-        if let frames = framingKeyframes, !frames.isEmpty { points = frames }
-        else {
+        var points = framingKeyframes ?? []
+        if points.isEmpty {
             let pose = framingTransform(at: sourceTime)
             points = [FramingKeyframe(time: sourceIn, transform: pose), FramingKeyframe(time: sourceOut, transform: pose)]
         }
-        let existing = points.first { abs($0.time - sourceTime) < 1e-9 }
-        let link = existing?.linkID ?? UUID()
-        let pose = framingTransform(at: sourceTime)
-        let leftBoundary = FramingKeyframe(id: existing?.id ?? UUID(), time: sourceTime, transform: pose, linkID: link)
-        let rightBoundary = FramingKeyframe(time: sourceTime, transform: pose, linkID: link)
-        return ((points.filter { $0.time < sourceTime - 1e-9 } + [leftBoundary]).sorted { $0.time < $1.time },
-                ([rightBoundary] + points.filter { $0.time > sourceTime + 1e-9 }).sorted { $0.time < $1.time })
+        points = insertingFramingAnchor(in: points, at: sourceTime)
+        var leftBoundary = points.first { abs($0.time - sourceTime) < 1e-9 }!
+        var rightBoundary = leftBoundary.independentCopy()
+        let link = leftBoundary.linkID ?? UUID()
+        leftBoundary.linkID = link
+        rightBoundary.linkID = link
+        leftBoundary.outgoingCurve = nil
+        leftBoundary.outgoingTimingSlice = nil
+        return (points.filter { $0.time < sourceTime - 1e-9 } + [leftBoundary],
+                [rightBoundary] + points.filter { $0.time > sourceTime + 1e-9 })
     }
 }
 
@@ -150,6 +274,60 @@ extension Project {
         try candidate.updateFramingKeyframe(clipID: clipID, keyframeID: id, transform: transform)
         self = candidate
         return id
+    }
+
+    /// Merge entire pose groups. Timing, easing and curve data remain local to each key.
+    public mutating func linkFramingKeyframes(clipID: UUID, keyframeID: UUID, otherClipID: UUID,
+                                              otherKeyframeID: UUID, useOtherTransform: Bool) throws {
+        let clip = try visualClip(clipID), other = try visualClip(otherClipID)
+        guard let point = clip.framingKeyframes?.first(where: { $0.id == keyframeID }),
+              let otherPoint = other.framingKeyframes?.first(where: { $0.id == otherKeyframeID }),
+              clipID != otherClipID || keyframeID != otherKeyframeID else {
+            throw ProjectError.invalid("Choose two different framing keyframes to link.")
+        }
+        var candidate = self
+        let groups = Set([point.linkID, otherPoint.linkID].compactMap { $0 })
+        let link = point.linkID ?? otherPoint.linkID ?? UUID()
+        let pose = useOtherTransform ? otherPoint.transform : point.transform
+        for var target in clips + overlays.map(\.clip) {
+            for index in (target.framingKeyframes ?? []).indices {
+                let key = target.framingKeyframes![index]
+                if (target.id == clipID && key.id == keyframeID)
+                    || (target.id == otherClipID && key.id == otherKeyframeID)
+                    || key.linkID.map({ groups.contains($0) }) == true {
+                    target.framingKeyframes![index].linkID = link
+                    target.framingKeyframes![index].transform = pose
+                }
+            }
+            candidate.replaceVisualClip(target)
+        }
+        try candidate.validate()
+        self = candidate
+    }
+
+    public mutating func setFramingEasing(clipID: UUID, keyframeID: UUID, incoming: FramingEasing, outgoing: FramingEasing) throws {
+        try editFramingKeyframe(clipID: clipID, keyframeID: keyframeID) { clip, index in
+            let key = clip.framingKeyframes![index]
+            if key.outgoingEasing != outgoing {
+                clip.framingKeyframes![index].outgoingCurve = nil
+                clip.framingKeyframes![index].outgoingTimingSlice = nil
+            }
+            if key.incomingEasing != incoming,
+               let previous = clip.framingKeyframes!.indices.filter({ clip.framingKeyframes![$0].time < key.time })
+                .max(by: { clip.framingKeyframes![$0].time < clip.framingKeyframes![$1].time }) {
+                clip.framingKeyframes![previous].outgoingCurve = nil
+                clip.framingKeyframes![previous].outgoingTimingSlice = nil
+            }
+            clip.framingKeyframes![index].incomingEasing = incoming
+            clip.framingKeyframes![index].outgoingEasing = outgoing
+        }
+    }
+
+    public mutating func setFramingCurve(clipID: UUID, keyframeID: UUID, points: [FramingCurvePoint]?) throws {
+        try editFramingKeyframe(clipID: clipID, keyframeID: keyframeID) { clip, index in
+            clip.framingKeyframes![index].outgoingCurve = points?.sorted { $0.time < $1.time }
+            clip.framingKeyframes![index].outgoingTimingSlice = nil
+        }
     }
 
     public mutating func updateFramingKeyframe(clipID: UUID, keyframeID: UUID, transform: FramingTransform) throws {
@@ -231,7 +409,7 @@ extension Project {
         if var points = clip.framingKeyframes, !points.isEmpty {
             // Materialize visible endpoints before stretching; preserve hidden trim anchors outside it.
             for time in [clip.sourceIn, oldEnd] where !points.contains(where: { abs($0.time - time) < 1e-9 }) {
-                points.append(FramingKeyframe(time: time, transform: clip.framingTransform(at: time)))
+                points = clip.insertingFramingAnchor(in: points, at: time)
             }
             let newEnd = clip.sourceIn + duration * clip.speed
             for index in points.indices {
@@ -285,6 +463,20 @@ extension Project {
                 throw ProjectError.invalid("Framing needs distinct finite source times, centers from 0 to 1, zoom from 1 to 8, and rotation from −180 to 180 degrees (maximum 512 frames).")
             }
             for point in points {
+                if let curve = point.outgoingCurve {
+                    let sorted = curve.sorted { $0.time < $1.time }
+                    guard Set(curve.map(\.id)).count == curve.count,
+                          curve.allSatisfy({ $0.time.isFinite && $0.progress.isFinite && $0.time > 0 && $0.time < 1 && (0...1).contains($0.progress) }),
+                          zip(sorted, sorted.dropFirst()).allSatisfy({ $1.time > $0.time && $1.progress >= $0.progress }) else {
+                        throw ProjectError.invalid("Framing curve dots need unique identities, distinct finite times strictly between 0 and 1, and nondecreasing finite progress from 0 to 1.")
+                    }
+                }
+                if let slice = point.outgoingTimingSlice {
+                    guard slice.lower.isFinite, slice.upper.isFinite, slice.lower >= 0,
+                          slice.upper <= 1, slice.lower < slice.upper else {
+                        throw ProjectError.invalid("Framing timing slices need an increasing finite interval within 0 to 1.")
+                    }
+                }
                 guard let id = point.linkID else { continue }
                 if let pose = links[id], pose != point.transform {
                     throw ProjectError.invalid("Linked framing boundaries must have the same transform.")

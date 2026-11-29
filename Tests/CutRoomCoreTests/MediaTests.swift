@@ -132,7 +132,7 @@ final class MediaTests: XCTestCase {
         XCTAssertEqual(reopened.clips, inserted.clips)
         XCTAssertEqual(reopened.lyrics, inserted.lyrics)
         XCTAssertEqual(reopened.transitions, inserted.transitions)
-        XCTAssertEqual(reopened.version, 7)
+        XCTAssertEqual(reopened.version, 8)
         var rangeOnly = Project()
         rangeOnly.media = reopened.media
         rangeOnly.clips = [reopened.clips[1]]

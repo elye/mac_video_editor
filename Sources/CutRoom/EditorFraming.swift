@@ -72,6 +72,41 @@ extension EditorStore {
         atomicEdit("Unlink framing boundary") { try $0.unlinkFramingKeyframe(clipID: clipID, keyframeID: id) }
     }
 
+    func adjacentFramingClips(_ clipID: UUID) -> [(label: String, clip: Clip)] {
+        let lane: [Clip]
+        if project.clips.contains(where: { $0.id == clipID }) { lane = project.clips }
+        else { lane = project.overlays.sorted { $0.start < $1.start }.map(\.clip) }
+        guard let index = lane.firstIndex(where: { $0.id == clipID }) else { return [] }
+        var result: [(label: String, clip: Clip)] = []
+        if index > 0 { result.append(("Previous", lane[index - 1])) }
+        if index + 1 < lane.count { result.append(("Next", lane[index + 1])) }
+        return result
+    }
+
+    func linkFraming(_ clipID: UUID, keyframeID: UUID, target: FramingLinkTarget, useOther: Bool) {
+        atomicEdit("Link framing frames") { candidate in
+            let otherID: UUID
+            if let id = target.keyframeID { otherID = id }
+            else { otherID = try candidate.setFramingKeyframe(clipID: target.clipID, at: target.time, transform: target.transform) }
+            try candidate.linkFramingKeyframes(clipID: clipID, keyframeID: keyframeID,
+                                              otherClipID: target.clipID, otherKeyframeID: otherID, useOtherTransform: useOther)
+        }
+    }
+
+    func moveFramingPoint(_ clipID: UUID, keyframeID: UUID, time: Double) {
+        atomicEdit("Move framing keyframe") { try $0.moveFramingKeyframe(clipID: clipID, keyframeID: keyframeID, to: time) }
+    }
+
+    func setFramingEasing(_ clipID: UUID, point: FramingKeyframe, incoming: FramingEasing, outgoing: FramingEasing) {
+        atomicEdit("Change framing easing") {
+            try $0.setFramingEasing(clipID: clipID, keyframeID: point.id, incoming: incoming, outgoing: outgoing)
+        }
+    }
+
+    func setFramingCurve(_ clipID: UUID, keyframeID: UUID, points: [FramingCurvePoint]?) {
+        atomicEdit("Edit framing motion curve") { try $0.setFramingCurve(clipID: clipID, keyframeID: keyframeID, points: points) }
+    }
+
     func resetFraming(_ clipID: UUID) {
         atomicEdit("Reset framing") { try $0.resetFraming(clipID: clipID) }
     }

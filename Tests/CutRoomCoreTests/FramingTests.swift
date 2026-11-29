@@ -10,6 +10,224 @@ final class FramingTests: XCTestCase {
         return project
     }
 
+    func testExplicitLinksMergeGroupsWithSelectedWinningPoseAndUnlinkOneMember() throws {
+        for useOther in [false, true] {
+            var project = project()
+            let mediaID = project.media[0].id
+            project.clips = (0..<3).map { _ in Clip(mediaID: mediaID, sourceOut: 10) }
+            project.overlays = [OverlayClip(mediaID: mediaID, sourceOut: 10)]
+            let ids = project.clips.map(\.id) + [project.overlays[0].id]
+            var keys: [UUID] = []
+            for (index, id) in ids.enumerated() {
+                keys.append(try project.setFramingKeyframe(clipID: id, at: Double(index + 1), transform: .init(zoom: Double(index + 1))))
+            }
+            try project.linkFramingKeyframes(clipID: ids[0], keyframeID: keys[0], otherClipID: ids[1], otherKeyframeID: keys[1], useOtherTransform: false)
+            try project.linkFramingKeyframes(clipID: ids[2], keyframeID: keys[2], otherClipID: ids[3], otherKeyframeID: keys[3], useOtherTransform: false)
+            let before = project
+            XCTAssertThrowsError(try project.linkFramingKeyframes(clipID: ids[0], keyframeID: keys[0], otherClipID: ids[1], otherKeyframeID: UUID(), useOtherTransform: true))
+            XCTAssertEqual(project, before)
+            try project.linkFramingKeyframes(clipID: ids[0], keyframeID: keys[0], otherClipID: ids[3], otherKeyframeID: keys[3], useOtherTransform: useOther)
+            let winningZoom = useOther ? 3.0 : 1.0
+            let visual = project.clips + project.overlays.map(\.clip)
+            for (index, clip) in visual.enumerated() {
+                let key = try XCTUnwrap(clip.framingKeyframes?.first { $0.id == keys[index] })
+                XCTAssertEqual(key.transform.zoom, winningZoom)
+                XCTAssertEqual(key.time, Double(index + 1))
+                XCTAssertEqual(project.framingLinkPeerCount(clipID: clip.id, keyframeID: key.id), 3)
+            }
+            try project.unlinkFramingKeyframe(clipID: ids[1], keyframeID: keys[1])
+            try project.updateFramingKeyframe(clipID: ids[0], keyframeID: keys[0], transform: .init(zoom: 7))
+            XCTAssertEqual(project.clips[1].framingTransform(at: 2).zoom, winningZoom)
+            XCTAssertEqual(project.overlays[0].clip.framingTransform(at: 4).zoom, 7)
+            XCTAssertEqual(project.framingLinkPeerCount(clipID: ids[2], keyframeID: keys[2]), 2)
+        }
+    }
+
+    func testEasingDefaultsLegacyDecodeAndIndependentIncomingOutgoing() throws {
+        var project = project()
+        let id = project.clips[0].id
+        let first = try project.setFramingKeyframe(clipID: id, at: 0, transform: .init())
+        let last = try project.setFramingKeyframe(clipID: id, at: 10, transform: .init(zoom: 5))
+        let a = project.clips[0].framingKeyframes![0]
+        let b = project.clips[0].framingKeyframes![1]
+        XCTAssertEqual(a.incomingEasing, .ease)
+        XCTAssertEqual(a.outgoingEasing, .ease)
+        XCTAssertEqual(project.clips[0].framingProgress(from: a, to: b, fraction: 0.25), 0.125)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(a)) as? [String: Any])
+        json.removeValue(forKey: "outgoingEasing")
+        json.removeValue(forKey: "incomingEasing")
+        let legacy = try JSONDecoder().decode(FramingKeyframe.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(legacy.incomingEasing, .linear)
+        XCTAssertEqual(legacy.outgoingEasing, .linear)
+        XCTAssertEqual(project.clips[0].framingProgress(from: legacy, to: legacy, fraction: 0.25), 0.25)
+        try project.setFramingEasing(clipID: id, keyframeID: first, incoming: .exponential, outgoing: .linear)
+        try project.setFramingEasing(clipID: id, keyframeID: last, incoming: .exponential, outgoing: .linear)
+        let clip = project.clips[0]
+        XCTAssertEqual(clip.framingTransform(at: 2.5).zoom, 2)
+        XCTAssertEqual(clip.framingTransform(at: 7.5).zoom, 5 - 2 * 31.0 / 1023, accuracy: 1e-12)
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project)), project)
+    }
+
+    func testCustomCurveInterpolationValidationAndCloneIdentities() throws {
+        var project = project()
+        let id = project.clips[0].id
+        let key = try project.setFramingKeyframe(clipID: id, at: 0, transform: .init())
+        try project.setFramingKeyframe(clipID: id, at: 10, transform: .init(zoom: 5))
+        let dots = [FramingCurvePoint(time: 0.2, progress: 0.6), FramingCurvePoint(time: 0.8, progress: 0.6)]
+        try project.setFramingCurve(clipID: id, keyframeID: key, points: dots)
+        let clip = project.clips[0], a = clip.framingKeyframes![0], b = clip.framingKeyframes![1]
+        for (fraction, progress) in [(-1.0, 0.0), (0.0, 0.0), (0.1, 0.3), (0.5, 0.6), (0.9, 0.8), (1.0, 1.0), (2.0, 1.0)] {
+            XCTAssertEqual(clip.framingProgress(from: a, to: b, fraction: fraction), progress, accuracy: 1e-12)
+        }
+        XCTAssertEqual(clip.framingTransform(at: 5).zoom, 3.4, accuracy: 1e-12)
+        let copy = clip.independentFramingCopy()
+        XCTAssertTrue(Set(copy.framingKeyframes![0].outgoingCurve!.map(\.id)).isDisjoint(with: dots.map(\.id)))
+        XCTAssertEqual(copy.framingTransform(at: 5), clip.framingTransform(at: 5))
+        let invalid: [[FramingCurvePoint]] = [
+            [.init(time: .nan, progress: 0.5)], [.init(time: 0.5, progress: .infinity)],
+            [.init(time: 0, progress: 0)], [.init(time: 1, progress: 1)],
+            [.init(time: 0.5, progress: -0.1)], [.init(time: 0.5, progress: 1.1)],
+            [.init(time: 0.2, progress: 0.8), .init(time: 0.8, progress: 0.2)],
+            [.init(time: 0.5, progress: 0.2), .init(time: 0.5, progress: 0.8)], [dots[0], dots[0]]
+        ]
+        for points in invalid {
+            let before = project
+            XCTAssertThrowsError(try project.setFramingCurve(clipID: id, keyframeID: key, points: points))
+            XCTAssertEqual(project, before)
+        }
+        try project.setFramingCurve(clipID: id, keyframeID: key, points: [])
+        XCTAssertEqual(project.clips[0].framingTransform(at: 2.5).zoom, 2)
+        try project.setFramingCurve(clipID: id, keyframeID: key, points: nil)
+        XCTAssertEqual(project.clips[0].framingTransform(at: 2.5).zoom, 1.5)
+    }
+
+    func testChangingEasingClearsOnlyChangedAdjacentSegmentsAndNeverLinkedPeers() throws {
+        var project = project()
+        let id = project.clips[0].id
+        let first = try project.setFramingKeyframe(clipID: id, at: 0, transform: .init())
+        let middle = try project.setFramingKeyframe(clipID: id, at: 5, transform: .init(zoom: 3))
+        let last = try project.setFramingKeyframe(clipID: id, at: 10, transform: .init(zoom: 5))
+        let curve = [FramingCurvePoint(time: 0.4, progress: 0.7)]
+        for key in [first, middle, last] { try project.setFramingCurve(clipID: id, keyframeID: key, points: curve) }
+        var other = project.clips[0].independentFramingCopy()
+        other.framingKeyframes![1].time = 4
+        project.clips.append(other)
+        try project.linkFramingKeyframes(clipID: id, keyframeID: middle, otherClipID: other.id, otherKeyframeID: other.framingKeyframes![1].id, useOtherTransform: false)
+        let peer = project.clips[1]
+        let before = project
+        try project.setFramingEasing(clipID: id, keyframeID: middle, incoming: .ease, outgoing: .ease)
+        XCTAssertEqual(project, before, "Resubmitting unchanged presets must keep custom curves")
+        try project.setFramingEasing(clipID: id, keyframeID: middle, incoming: .linear, outgoing: .ease)
+        XCTAssertNil(project.clips[0].framingKeyframes![0].outgoingCurve)
+        XCTAssertEqual(project.clips[0].framingKeyframes![1].outgoingCurve, curve)
+        try project.setFramingCurve(clipID: id, keyframeID: first, points: curve)
+        try project.setFramingEasing(clipID: id, keyframeID: middle, incoming: .linear, outgoing: .exponential)
+        XCTAssertEqual(project.clips[0].framingKeyframes![0].outgoingCurve, curve)
+        XCTAssertNil(project.clips[0].framingKeyframes![1].outgoingCurve)
+        XCTAssertEqual(project.clips[0].framingKeyframes![2].outgoingCurve, curve)
+        XCTAssertEqual(project.clips[1], peer, "Links share poses, not motion settings or times")
+    }
+
+    func testLegacyProjectKeysDecodeLinearAndTimingSlicesAreValidated() throws {
+        var project = project()
+        let id = project.clips[0].id
+        try project.setFramingKeyframe(clipID: id, at: 0, transform: .init())
+        try project.setFramingKeyframe(clipID: id, at: 10, transform: .init(zoom: 5))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as? [String: Any])
+        json["version"] = 7
+        var clips = json["clips"] as! [[String: Any]]
+        var keys = clips[0]["framingKeyframes"] as! [[String: Any]]
+        for index in keys.indices {
+            keys[index].removeValue(forKey: "incomingEasing")
+            keys[index].removeValue(forKey: "outgoingEasing")
+        }
+        clips[0]["framingKeyframes"] = keys
+        json["clips"] = clips
+        let loaded = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(loaded.version, 8)
+        XCTAssertEqual(loaded.clips[0].framingTransform(at: 2.5).zoom, 2)
+        try project.split(at: 3)
+        let slice = try XCTUnwrap(project.clips[0].framingKeyframes![0].outgoingTimingSlice)
+        XCTAssertEqual(slice.lower, 0)
+        XCTAssertEqual(slice.upper, 0.3)
+        project.clips[0].framingKeyframes![0].outgoingTimingSlice!.upper = .nan
+        XCTAssertThrowsError(try project.validate())
+        project.clips[0].framingKeyframes![0].outgoingTimingSlice!.upper = -0.1
+        XCTAssertThrowsError(try project.validate())
+    }
+
+    func testAllPresetAndCustomCurvesSurviveRepeatedSplitsStretchAndRoundTrip() throws {
+        for outgoing in FramingEasing.allCases {
+            for incoming in FramingEasing.allCases {
+                for custom in [false, true] {
+                    var project = project()
+                    let id = project.clips[0].id
+                    let first = try project.setFramingKeyframe(clipID: id, at: 0, transform: .init(centerX: 0.2, zoom: 1, rotation: -70))
+                    let last = try project.setFramingKeyframe(clipID: id, at: 10, transform: .init(centerX: 0.8, zoom: 7, rotation: 150))
+                    try project.setFramingEasing(clipID: id, keyframeID: first, incoming: .ease, outgoing: outgoing)
+                    try project.setFramingEasing(clipID: id, keyframeID: last, incoming: incoming, outgoing: .ease)
+                    if custom {
+                        try project.setFramingCurve(clipID: id, keyframeID: first, points: [.init(time: 0.2, progress: 0), .init(time: 0.4, progress: 0.7), .init(time: 0.7, progress: 0.7)])
+                    }
+                    let original = project.clips[0]
+                    for time in [1.0, 3.0, 5.0, 6.0, 8.0] { try project.split(at: time) }
+                    project = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+                    for clip in project.clips {
+                        for time in stride(from: clip.sourceIn, through: clip.sourceOut, by: 0.125) {
+                            XCTAssertEqual(clip.framingTransform(at: time).zoom, original.framingTransform(at: time).zoom, accuracy: 1e-10)
+                            XCTAssertEqual(clip.framingTransform(at: time).rotation, original.framingTransform(at: time).rotation, accuracy: 1e-10)
+                        }
+                    }
+                    var stretched = self.project()
+                    stretched.clips = [original]
+                    stretched.clips[0].mediaID = stretched.media[0].id
+                    stretched.clips[0].sourceIn = 2
+                    stretched.clips[0].sourceOut = 8
+                    try stretched.setStillDuration(clipID: id, duration: 12)
+                    for fraction in stride(from: 0.0, through: 1, by: 0.025) {
+                        XCTAssertEqual(stretched.clips[0].framingTransform(at: 2 + 12 * fraction).zoom,
+                                       original.framingTransform(at: 2 + 6 * fraction).zoom, accuracy: 1e-10)
+                    }
+                    let dots = project.clips.flatMap { ($0.framingKeyframes ?? []).flatMap { ($0.outgoingCurve ?? []).map(\.id) } }
+                    XCTAssertEqual(Set(dots).count, dots.count)
+                }
+            }
+        }
+    }
+
+    func testOverlaySplitAtExistingKeyAndInsideCurvesPreservesPosesAndSettings() throws {
+        for custom in [false, true] {
+            var project = project()
+            let overlay = OverlayClip(mediaID: project.media[0].id, sourceOut: 10)
+            project.overlays = [overlay]
+            let first = try project.setFramingKeyframe(clipID: overlay.id, at: 0, transform: .init())
+            let middle = try project.setFramingKeyframe(clipID: overlay.id, at: 5, transform: .init(zoom: 5))
+            try project.setFramingKeyframe(clipID: overlay.id, at: 10, transform: .init(zoom: 2))
+            XCTAssertEqual(project.overlays[0].clip.framingKeyframes![1].incomingEasing, .ease)
+            XCTAssertEqual(project.overlays[0].clip.framingKeyframes![1].outgoingEasing, .ease)
+            if custom {
+                for id in [first, middle] {
+                    try project.setFramingCurve(clipID: overlay.id, keyframeID: id, points: [.init(time: 0.25, progress: 1), .init(time: 0.75, progress: 1)])
+                }
+            } else {
+                try project.setFramingEasing(clipID: overlay.id, keyframeID: first, incoming: .linear, outgoing: .exponential)
+            }
+            let original = project.overlays[0].clip
+            try project.splitOverlay(overlay.id, at: 5)
+            let rightID = project.overlays[1].id
+            try project.splitOverlay(overlay.id, at: 3)
+            try project.splitOverlay(rightID, at: 8)
+            for item in project.overlays {
+                for sourceTime in stride(from: item.clip.sourceIn, through: item.clip.sourceOut, by: 0.125) {
+                    XCTAssertEqual(item.clip.framingTransform(at: sourceTime).zoom, original.framingTransform(at: sourceTime).zoom, accuracy: 1e-10)
+                }
+            }
+            let dotIDs = project.overlays.flatMap { ($0.clip.framingKeyframes ?? []).flatMap { ($0.outgoingCurve ?? []).map(\.id) } }
+            XCTAssertEqual(Set(dotIDs).count, dotIDs.count)
+            try project.validate()
+        }
+    }
+
     func testSplittingUnkeyedPicturesAndVideosSeedsOnlyLinkedBoundary() throws {
         for kind in [MediaKind.image, .video] {
             var project = project(kind: kind)
@@ -148,7 +366,7 @@ final class FramingTests: XCTestCase {
         try project.updateFramingKeyframe(clipID: middle.id, keyframeID: middleStart.id, transform: .init(zoom: 7))
         XCTAssertEqual(project.clips[0].framingTransform(at: 3.5).zoom, 7)
         XCTAssertEqual(project.clips[1].framingTransform(at: 3.5).zoom, 7)
-        XCTAssertEqual(project.clips[1].framingTransform(at: 4.25).zoom, 5.5, accuracy: 1e-10)
+        XCTAssertEqual(project.clips[1].framingTransform(at: 4.25).zoom, 4.75, accuracy: 1e-10, "The cut retains the original ease-out timing rather than restarting or linearizing it")
         XCTAssertEqual(project.clips[2].framingTransform(at: 5).zoom, 4, "Editing the first cut must not affect the second cut")
         XCTAssertFalse(project.clips[2].framingKeyframes!.contains { $0.linkID == middleStart.linkID })
     }
@@ -275,7 +493,7 @@ final class FramingTests: XCTestCase {
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as? [String: Any])
         json["version"] = 6
         let loaded = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(loaded.version, 7)
+        XCTAssertEqual(loaded.version, 8)
         XCTAssertNil(loaded.clips[0].framingKeyframes)
         XCTAssertEqual(loaded.clips[0].framingTransform(at: 3).zoom, 2)
         try project.setFramingKeyframe(clipID: id, at: 5, transform: .init(zoom: 3))

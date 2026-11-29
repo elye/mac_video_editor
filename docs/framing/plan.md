@@ -104,3 +104,26 @@ Requirements: REQ-006, REQ-007, REQ-008. Depends on P1–P3.
 | Browser/infrastructure | Not applicable | — | Native macOS desktop app; no browser/server/database or authentication |
 
 **Overall: PASS within the stated coverage boundaries.** User projects/media were not altered.
+
+## Follow-up: explicit links, easing and slider dots
+
+The original first-release scope above is historical. The confirmed follow-up supports any selected frame linked to any frame in the previous/next clip, separately editable incoming/outgoing easing, an advanced dot curve, and selectable/draggable frame dots in the editor and timeline.
+
+- Explicit links merge existing groups. Differing camera poses require choosing the current or target pose; unlink detaches only the selected frame. Neighbor discovery stays in the same lane (main timeline order, or overlays ordered by start time).
+- Schema 8 preserves old linear keyframes and defaults new keys to ease/ease. Linear and exponential presets and normalized monotone custom progress dots share the preview/export interpolation path. Split timing slices preserve existing animation rather than restarting its easing.
+- The framing time slider and picture/video timelines share one dot control. Time dragging is atomic, endpoints fixed, and crossing neighbors prevented. Video audio envelopes retain their original editing height.
+- Core regressions cover explicit group merging/conflict winners, unlink, legacy decode, easing/curve validation, interpolation, cloning and split/stretch behavior. Native checks add actual slider-dot dragging, custom graph double-click insertion and dragging, undo/redo, explicit video-to-picture linking/unlink, and saved/exported eased pictures.
+
+### Follow-up validation
+
+| Tier | Result | Exit code | Evidence |
+|---|---|---|---|
+| Native build | PASS | 0 | `.build/framing-motion-build.log` |
+| Core regression suite | PASS | 0 | **59 passed, 0 failed**; `.build/framing-motion-all-tests.log` |
+| Focused native framing | PASS | 0 | `.build/framing-motion-smoke-5.log`; explicit PASS marker |
+| Full native regression suite | PASS | 0 | `.build/framing-motion-full.log`; explicit PASS marker |
+| Browser/infrastructure | Not applicable | — | Native desktop; no browser/server/database |
+
+Early native runs identified an incomplete synthetic double-click, desktop activation contention, and a motion-picker binding indexing a removed clip. The double-click now sends both clicks, activation checks the test window, and the picker captures its rendered frame list. Final focused and full runs pass, including changing projects after closing the motion panel.
+
+The link conflict alert's individual buttons, every preset combination's exported pixels, exhaustive keyboard/VoiceOver controls, overlapping-overlay neighbor choices, and all timeline zoom levels have not received exhaustive UI acceptance. Advanced curves are piecewise linear without reverse progress or overshoot. Tests use only generated media and isolated projects; ordinary user projects are untouched.
