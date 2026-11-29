@@ -33,6 +33,14 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 7. Save with Command-S. A `.cutroom` package contains a versioned project document and copies of all imported media, including unused library items. Open packages with Command-O or Finder.
 8. Export with Command-E, choose a preset or custom settings, then choose a destination. MP4 and MOV exports use the same effects and audio mix as preview, with selectable resolution, framing, bitrate, and frame rate. Export progress and cancellation are available.
 
+### Speed And Preview Updates
+
+Main clips and overlays retain **speed presets** (0.25×, 0.5×, 1×, 1.5×, 2×, 4×) alongside a **Speed slider** from **0.25× to 4×**. The preset menu sits on the left and the shorter slider fills the rest of the same row. The slider uses the same small, unticked style as the other inspector sliders and rounds adjustments to 0.01×. For an exact decimal speed, enter a value (for example, `1.37`) beside the slider and press **Return**. Typing alone does not change the project; incomplete, nonnumeric, and out-of-range text is not applied or silently clamped. Use a decimal point. Custom values survive save/reopen and undo/redo; transition-duration validation still applies.
+
+Volume, mute, gain-point edits, music fades, and transition audio modes update the existing timeline player's audio mix without resetting video or playback time. Timing/speed and visual edits pause playback and rebuild the preview, retaining the previous item while the build is pending. Playback becomes available after the replacement is ready and its seek completes. Errors remain visible; **Reload Preview** retries without removing/readding clips (use **Timeline** when viewing a source).
+
+Regression checks use generated media, including decoded moving frames after rapid speed changes. The reported persistent black preview on affected imported footage has **not been reproduced or verified fixed**; representative phone/camera footage still needs manual testing.
+
 ## Export Formats And Presets
 
 All encoding runs locally. **MP4 / H.264 + AAC** is the recommended sharing format. The presets below use it unless noted; platform names are convenient starting points, not upload certification or automatic publishing.

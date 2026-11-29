@@ -53,6 +53,134 @@ enum NativeSmoke {
         print("RANGE INSERTION PASS: source trim/speed, atomic undo/redo, separate history entries, overlap rejection, preview rebuild")
     }
 
+    private static func previewLifecycleChecks(_ editor: EditorStore) async throws {
+        let original = editor.project
+        let video = original.media.first { $0.kind == .video }!
+        let music = original.media.first { $0.kind == .audio }!
+        var fixture = Project()
+        fixture.media = original.media
+        fixture.clips = [Clip(mediaID: video.id, sourceOut: 4)]
+        fixture.audio = [AudioClip(mediaID: music.id, sourceOut: 4)]
+        fixture.overlays = [OverlayClip(mediaID: video.id, sourceOut: 4)]
+        editor.edit("Preview lifecycle fixture") { $0 = fixture }
+        editor.selectClip(fixture.clips[0].id)
+        try await ready(editor)
+        editor.seek(0.6)
+        try await Task.sleep(for: .milliseconds(150))
+        let item = editor.player.currentItem!
+        let position = editor.player.currentTime().seconds
+        editor.updateClip(\.volume, 0, label: "Preview mute")
+        editor.setVolumePoint(time: 1, gain: 0.3)
+        editor.edit("Preview layered mix") { project in
+            project.audio[0].volume = 0.4
+            project.audio[0].fadeIn = 0.5
+            project.audio[0].volumePoints = [VolumePoint(time: 1, gain: 0.2)]
+            project.overlays[0].clip.volume = 0.5
+            project.overlays[0].clip.volumePoints = [VolumePoint(time: 1, gain: 0.6)]
+        }
+        editor.undo()
+        editor.redo()
+        try require(!editor.isBuilding && editor.player.currentItem === item, "Audio edits and history retain AVPlayerItem identity")
+        try require(abs(editor.player.currentTime().seconds - position) < 0.04, "Paused audio edits preserve preview time")
+        editor.togglePlayback()
+        try await Task.sleep(for: .milliseconds(120))
+        let playingPosition = editor.player.currentTime().seconds
+        editor.updateClip(\.volume, 0.7, label: "Preview live gain")
+        try require(editor.player.currentItem === item && editor.player.rate > 0, "Live gain does not pause or replace video")
+        try await Task.sleep(for: .milliseconds(150))
+        try require(editor.player.currentTime().seconds > playingPosition, "Playback continues through gain changes")
+        editor.togglePlayback()
+
+        editor.updateClip(\.speed, 0.25, label: "Preview slow")
+        try require(editor.isBuilding && editor.player.currentItem === item, "Rebuild retains the previous picture during debounce")
+        try await Task.sleep(for: .milliseconds(170))
+        editor.updateClip(\.speed, 4, label: "Preview fast")
+        editor.updateClip(\.speed, 1.37, label: "Preview custom")
+        editor.edit("Preview mix during rebuild") { project in
+            project.audio[0].volume = 0.27
+            project.audio[0].fadeIn = 0
+            project.audio[0].volumePoints = nil
+        }
+        editor.seek(0.65)
+        try await ready(editor)
+        let parameters = editor.player.currentItem!.audioMix!.inputParameters
+        var gain: Float = -1
+        try require(parameters.count == 1 && parameters[0].getVolumeRamp(for: CMTime(seconds: 0.65, preferredTimescale: 600), startVolume: &gain, endVolume: nil, timeRange: nil), "Rebuilt preview has the music mix")
+        try require(abs(gain - 0.27) < 0.001, "Audio edits during rebuild reach the final item")
+        try require(abs(editor.player.currentTime().seconds - 0.65) < 0.02, "Ready waits for the latest requested seek")
+        try require(abs(editor.player.currentItem!.duration.seconds - editor.project.duration) < 0.02, "Only the latest speed build is installed")
+        try await movingFrames(editor)
+        editor.selectedOverlayID = fixture.overlays[0].id
+        editor.updateOverlay(\.clip.speed, 4, label: "Preview overlay fast")
+        try await Task.sleep(for: .milliseconds(170))
+        editor.updateOverlay(\.clip.speed, 0.73, label: "Preview overlay custom")
+        try await ready(editor)
+        try await movingFrames(editor)
+
+        editor.updateClip(\.speed, 0.5, label: "Preview cancelled timing")
+        editor.preview(video)
+        try await ready(editor)
+        try await Task.sleep(for: .milliseconds(250))
+        try require(editor.sourceName == video.name && editor.player.currentItem?.asset is AVURLAsset, "Source preview wins over stale timeline work")
+        let sourceItem = editor.player.currentItem
+        var missing = video
+        missing.path = directory.appendingPathComponent("missing-source-\(UUID().uuidString).mov").path
+        editor.preview(missing)
+        for _ in 0..<400 where editor.isBuilding { try await Task.sleep(for: .milliseconds(50)) }
+        try require(!editor.isBuilding && editor.error != nil && editor.player.currentItem === sourceItem, "Failed source item readiness reports an error and restores the previous item")
+        editor.rebuild()
+        try await readyAfterRecovery(editor)
+        let usable = editor.player.currentItem
+        editor.edit("Preview missing source") { project in
+            project.media[0].path = directory.appendingPathComponent("missing-\(UUID().uuidString).mov").path
+        }
+        for _ in 0..<400 where editor.isBuilding { try await Task.sleep(for: .milliseconds(50)) }
+        try require(!editor.isBuilding && editor.error != nil && editor.player.currentItem === usable, "Failed rebuild reports error and retains usable preview")
+        editor.undo()
+        try await readyAfterRecovery(editor)
+        editor.error = "Unrelated error must survive preview recovery"
+        editor.rebuild(reload: true)
+        for _ in 0..<400 where editor.isBuilding { try await Task.sleep(for: .milliseconds(50)) }
+        try require(!editor.isBuilding && editor.error == "Unrelated error must survive preview recovery", "Successful preview must not erase unrelated errors")
+        editor.error = nil
+        editor.updateClip(\.speed, 2, label: "Preview cancelled empty")
+        editor.edit("Preview empty") { $0.clips = []; $0.audio = []; $0.overlays = [] }
+        try await Task.sleep(for: .milliseconds(250))
+        try require(!editor.isBuilding && editor.player.currentItem == nil, "Empty project cancels stale preview installation")
+        editor.edit("Restore preview smoke fixture") { $0 = original }
+        if let clip = original.clips.first { editor.selectClip(clip.id) }
+        else if let audio = original.audio.first { editor.selectAudio(audio.id) }
+        try await ready(editor)
+        print("PREVIEW LIFECYCLE PASS: audio item/time/playback identity, undo/redo, rapid main/overlay custom speeds, moving decoded frames, seek readiness, source/empty cancellation, failure recovery")
+    }
+
+    private static func readyAfterRecovery(_ editor: EditorStore) async throws {
+        for _ in 0..<400 where editor.isBuilding { try await Task.sleep(for: .milliseconds(50)) }
+        try await ready(editor)
+    }
+
+    private static func movingFrames(_ editor: EditorStore) async throws {
+        let item = editor.player.currentItem!
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        item.add(output)
+        defer { editor.player.pause(); editor.isPlaying = false; item.remove(output) }
+        let initial = editor.player.currentTime().seconds
+        editor.togglePlayback()
+        let context = CIContext()
+        var previous: Data?
+        for _ in 0..<30 {
+            try await Task.sleep(for: .milliseconds(80))
+            guard let buffer = output.copyPixelBuffer(forItemTime: editor.player.currentTime(), itemTimeForDisplay: nil) else { continue }
+            let image = CIImage(cvPixelBuffer: buffer)
+            guard let frame = context.createCGImage(image, from: image.extent), let data = frame.dataProvider?.data else { continue }
+            let pixels = data as Data
+            try require(Set(pixels).count > 25, "Retimed preview must produce nonblack decoded pixels")
+            if let previous, previous != pixels, editor.player.currentTime().seconds > initial + 0.1 { return }
+            previous = pixels
+        }
+        throw ProjectError.invalid("Retimed preview did not produce advancing visible frames")
+    }
+
     static func run(_ editor: EditorStore) async {
         guard !started else { return }
         started = true
@@ -188,6 +316,7 @@ enum NativeSmoke {
             try await overlayChecks(editor, window: window)
             try await lyricChecks(editor, window: window)
             try await exportChecks(editor, window: window)
+            try await previewLifecycleChecks(editor)
             if let error = editor.error { throw ProjectError.invalid(error) }
             print("NATIVE SMOKE PASS: timeline mouse editing, transitions/overlays, music-only lyrics/edit/history/save/reopen/playback, fail-closed offline recognition, desktop/compact layouts, export dialog, compact export, cancellation and destination preservation. Automatic transcription accuracy requires separate permission-enabled testing.")
             print("Evidence: \(directory.path)")

@@ -5,6 +5,15 @@ public struct RenderBundle {
     public let composition: AVMutableComposition
     public let videoComposition: AVMutableVideoComposition
     public let audioMix: AVMutableAudioMix
+    fileprivate let project: Project
+    fileprivate let audioTracks: [AudioTrackBinding]
+
+    @MainActor
+    public func updatedAudioMix(for project: Project) throws -> AVMutableAudioMix? {
+        guard self.project.canReusePreview(for: project) else { return nil }
+        try project.validate()
+        return CompositionBuilder.audioMix(for: project, tracks: audioTracks)
+    }
 
     public func playerItem() -> AVPlayerItem {
         let item = AVPlayerItem(asset: composition)
@@ -27,6 +36,14 @@ public struct RenderBundle {
     }
 }
 
+// Silent/skipped sources have no audio track; never infer ownership from track order.
+fileprivate struct AudioTrackBinding {
+    enum Owner { case main(UUID), overlay(UUID), music(UUID) }
+    let owner: Owner
+    let trackID: CMPersistentTrackID
+    let available: CMTimeRange
+}
+
 @MainActor
 public enum CompositionBuilder {
     private static var canvasURL: URL?
@@ -45,7 +62,7 @@ public enum CompositionBuilder {
         let schedule = project.schedule
         var sources: [FrameSource] = []
         var instructions: [FrameInstruction] = []
-        var audioParameters: [AVMutableAudioMixInputParameters] = []
+        var audioTracks: [AudioTrackBinding] = []
         if schedule.isEmpty {
             let url: URL
             if let cached = canvasURL, FileManager.default.fileExists(atPath: cached.path) { url = cached }
@@ -85,10 +102,9 @@ public enum CompositionBuilder {
             sources.append(FrameSource(trackID: videoTrack.trackID, transform: transform, clip: clip,
                                        timeRange: CMTimeRange(start: cursor, duration: duration), titleImage: makeTitle(clip, size: size)))
             if let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first {
-                if let parameter = try await insertAudio(sourceAudio, into: composition, range: range,
-                                                  at: cursor, duration: duration, volume: clip.volume,
-                                                  fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, timing: timing) {
-                    audioParameters.append(parameter)
+                if let binding = try await insertAudio(sourceAudio, into: composition, range: range,
+                                                       at: cursor, duration: duration, owner: .main(clip.id)) {
+                    audioTracks.append(binding)
                 }
             }
         }
@@ -123,10 +139,9 @@ public enum CompositionBuilder {
                                     timeRange: CMTimeRange(start: start, duration: duration), titleImage: makeTitle(clip, size: targetSize))
             overlayFrames.append(OverlayFrame(source: frame, overlay: overlay))
             if let audio = try await asset.loadTracks(withMediaType: .audio).first {
-                let timing = ClipTiming(clip: clip, start: start.seconds, duration: duration.seconds, incoming: nil, outgoing: nil)
-                if let parameter = try await insertAudio(audio, into: composition, range: range, at: start, duration: duration,
-                                                         volume: clip.volume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, timing: timing) {
-                    audioParameters.append(parameter)
+                if let binding = try await insertAudio(audio, into: composition, range: range, at: start,
+                                                       duration: duration, owner: .overlay(overlay.id)) {
+                    audioTracks.append(binding)
                 }
             }
         }
@@ -152,11 +167,10 @@ public enum CompositionBuilder {
                 throw ProjectError.invalid("No audio track in \(media.name).")
             }
             let duration = min(clip.duration, project.duration - clip.start)
-            if let parameter = try await insertAudio(source, into: composition,
-                                              range: CMTimeRange(start: time(clip.sourceIn), duration: time(duration)),
-                                              at: time(clip.start), duration: time(duration), volume: clip.volume,
-                                              fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, music: clip) {
-                audioParameters.append(parameter)
+            if let binding = try await insertAudio(source, into: composition,
+                                                  range: CMTimeRange(start: time(clip.sourceIn), duration: time(duration)),
+                                                  at: time(clip.start), duration: time(duration), owner: .music(clip.id)) {
+                audioTracks.append(binding)
             }
         }
         let video = AVMutableVideoComposition()
@@ -169,14 +183,13 @@ public enum CompositionBuilder {
         video.renderSize = size
         video.frameDuration = CMTime(value: 1, timescale: CMTimeScale(exportSettings?.frameRate ?? 30))
         video.instructions = instructions
-        let mix = AVMutableAudioMix()
-        mix.inputParameters = audioParameters
-        return RenderBundle(composition: composition, videoComposition: video, audioMix: mix)
+        return RenderBundle(composition: composition, videoComposition: video, audioMix: audioMix(for: project, tracks: audioTracks),
+                            project: project, audioTracks: audioTracks)
     }
 
     private static func insertAudio(_ source: AVAssetTrack, into composition: AVMutableComposition,
                                     range: CMTimeRange, at start: CMTime, duration: CMTime,
-                                    volume: Double, fadeIn: Double, fadeOut: Double, timing: ClipTiming? = nil, music: AudioClip? = nil) async throws -> AVMutableAudioMixInputParameters? {
+                                    owner: AudioTrackBinding.Owner) async throws -> AudioTrackBinding? {
         let available = CMTimeRangeGetIntersection(range, otherRange: try await source.load(.timeRange))
         guard available.duration.seconds > 0 else { return nil }
         guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -188,7 +201,42 @@ public enum CompositionBuilder {
         let actualDuration = time(available.duration.seconds * scale)
         try track.insertTimeRange(available, of: source, at: insertion)
         track.scaleTimeRange(CMTimeRange(start: insertion, duration: available.duration), toDuration: actualDuration)
-        let parameters = AVMutableAudioMixInputParameters(track: track)
+        return AudioTrackBinding(owner: owner, trackID: track.trackID,
+                                 available: CMTimeRange(start: insertion, duration: actualDuration))
+    }
+
+    fileprivate static func audioMix(for project: Project, tracks: [AudioTrackBinding]) -> AVMutableAudioMix {
+        let mix = AVMutableAudioMix()
+        let schedule = project.schedule
+        mix.inputParameters = tracks.compactMap { binding in
+            switch binding.owner {
+            case .main(let id):
+                guard let timing = schedule.first(where: { $0.clip.id == id }) else { return nil }
+                let clip = timing.clip
+                return audioParameters(binding, duration: time(timing.duration), volume: clip.volume,
+                                       fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, timing: timing)
+            case .overlay(let id):
+                guard let overlay = project.overlays.first(where: { $0.id == id }) else { return nil }
+                let clip = overlay.clip
+                let duration = time(min(overlay.duration, project.duration - overlay.start))
+                let timing = ClipTiming(clip: clip, start: time(overlay.start).seconds, duration: duration.seconds, incoming: nil, outgoing: nil)
+                return audioParameters(binding, duration: duration, volume: clip.volume,
+                                       fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, timing: timing)
+            case .music(let id):
+                guard let clip = project.audio.first(where: { $0.id == id }) else { return nil }
+                return audioParameters(binding, duration: time(min(clip.duration, project.duration - clip.start)),
+                                       volume: clip.volume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, music: clip)
+            }
+        }
+        return mix
+    }
+
+    private static func audioParameters(_ binding: AudioTrackBinding, duration: CMTime, volume: Double,
+                                        fadeIn: Double, fadeOut: Double, timing: ClipTiming? = nil, music: AudioClip? = nil) -> AVMutableAudioMixInputParameters {
+        let insertion = binding.available.start
+        let actualDuration = binding.available.duration
+        let parameters = AVMutableAudioMixInputParameters()
+        parameters.trackID = binding.trackID
         parameters.audioTimePitchAlgorithm = .spectral
         if let music, !(music.volumePoints ?? []).isEmpty {
             applyMusicEnvelope(parameters, clip: music, duration: duration.seconds,

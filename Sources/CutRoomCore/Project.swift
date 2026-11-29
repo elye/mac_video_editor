@@ -132,6 +132,32 @@ public struct Project: Codable, Equatable, Sendable {
     public var lyrics: [LyricTrack] = []
 
     public init() {}
+
+    /// Only these fields may change without rebuilding composition tracks or video instructions.
+    public func canReusePreview(for other: Project) -> Bool {
+        func withoutMixSettings(_ project: Project) -> Project {
+            var result = project
+            result.name = ""
+            for index in result.clips.indices {
+                result.clips[index].volume = 1
+                result.clips[index].volumePoints = nil
+            }
+            for index in result.overlays.indices {
+                result.overlays[index].clip.volume = 1
+                result.overlays[index].clip.volumePoints = nil
+            }
+            for index in result.audio.indices {
+                result.audio[index].volume = 1
+                result.audio[index].volumePoints = nil
+                result.audio[index].fadeIn = 0
+                result.audio[index].fadeOut = 0
+            }
+            for index in result.transitions.indices { result.transitions[index].audio = .equalPower }
+            return result
+        }
+        return withoutMixSettings(self) == withoutMixSettings(other)
+    }
+
     public var duration: Double { schedule.last?.end ?? (audio.map { $0.start + $0.duration } + overlays.map { $0.start + $0.duration }).max() ?? 0 }
 
     private enum CodingKeys: String, CodingKey {

@@ -10,6 +10,44 @@ final class ProjectTests: XCTestCase {
         return project
     }
 
+    func testCustomSpeedRequiresCompleteValidDecimalAndPersists() throws {
+        for text in ["", " ", ".", "1.", "-1", "NaN", "inf", "1e0", "1,25", "1.2x", "0.249", "4.01"] {
+            XCTAssertNil(ClipSpeed.parse(text), text)
+        }
+        for (text, expected) in [("0.25", 0.25), (" 1.37 ", 1.37), ("4", 4.0)] {
+            XCTAssertEqual(ClipSpeed.parse(text), expected)
+        }
+        var project = fixture()
+        project.clips[0].speed = 1.37
+        var overlay = OverlayClip(mediaID: project.media[0].id, sourceOut: 3)
+        overlay.clip.speed = 0.73
+        project.overlays = [overlay]
+        try project.validate()
+        let reopened = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(reopened, project)
+        XCTAssertEqual(reopened.clips[0].duration, 10 / 1.37)
+        project.overlays[0].clip.speed = 4.01
+        XCTAssertThrowsError(try project.validate())
+        project.overlays = []
+        project.clips[0].speed = 0.249
+        XCTAssertThrowsError(try project.validate())
+    }
+
+    func testAudioMixCompatibilityRejectsTimingAndVisualChanges() {
+        let original = fixture()
+        var edited = original
+        edited.clips[0].volume = 0
+        edited.clips[0].volumePoints = [VolumePoint(time: 1, gain: 0.3)]
+        XCTAssertTrue(original.canReusePreview(for: edited))
+        for key in [\Clip.speed, \Clip.sourceIn, \Clip.fadeIn, \Clip.exposure] {
+            var changed = edited
+            changed.clips[0][keyPath: key] += 0.1
+            XCTAssertFalse(original.canReusePreview(for: changed))
+        }
+        edited.clips.append(edited.clips[0])
+        XCTAssertFalse(original.canReusePreview(for: edited))
+    }
+
     func testSplitRespectsSourceTrimAndSpeed() throws {
         var project = fixture()
         project.clips[0].sourceIn = 2

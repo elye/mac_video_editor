@@ -77,9 +77,7 @@ struct InspectorView: View {
         section("Timing") {
             numeric("In", value: clipBinding(\.sourceIn, "Trim start"), range: 0...max(0, clip.sourceOut - 0.05), suffix: "s")
             numeric("Out", value: clipBinding(\.sourceOut, "Trim end"), range: min(clip.sourceIn + 0.05, clip.sourceOut)...max(clip.sourceOut, editor.media(clip.mediaID)?.duration ?? 0), suffix: "s")
-            Picker("Speed", selection: clipBinding(\.speed, "Speed")) {
-                ForEach([0.25, 0.5, 1, 1.5, 2, 4], id: \.self) { Text("\($0, specifier: "%.2g")x").tag($0) }
-            }
+            ClipSpeedInput(speed: clipBinding(\.speed, "Speed")).id(clip.id)
             LabeledContent("Duration", value: timecode(clip.duration))
         }
         section("Color & framing") {
@@ -211,9 +209,7 @@ struct InspectorView: View {
         section("Source") {
             numeric("In", value: overlayBinding(\.clip.sourceIn, "Overlay trim start"), range: 0...max(0, overlay.clip.sourceOut - 0.05), suffix: "s")
             numeric("Out", value: overlayBinding(\.clip.sourceOut, "Overlay trim end"), range: (overlay.clip.sourceIn + 0.05)...max(overlay.clip.sourceOut, editor.media(overlay.clip.mediaID)?.duration ?? 0), suffix: "s")
-            Picker("Speed", selection: overlayBinding(\.clip.speed, "Overlay speed")) {
-                ForEach([0.25, 0.5, 1, 1.5, 2, 4], id: \.self) { Text("\($0, specifier: "%.2g")x").tag($0) }
-            }
+            ClipSpeedInput(speed: overlayBinding(\.clip.speed, "Overlay speed")).id(overlay.id)
             Picker("Look", selection: overlayBinding(\.clip.look, "Overlay look")) {
                 ForEach(Look.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }

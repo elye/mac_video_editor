@@ -208,6 +208,10 @@ struct EditorView: View {
                     Button("Timeline") { editor.rebuild() }.controlSize(.small)
                 } else {
                     Text(editor.project.format.rawValue).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    if editor.project.duration > 0 {
+                        Button("Reload Preview") { editor.rebuild(reload: true) }
+                            .controlSize(.small).disabled(editor.isBuilding || editor.locked)
+                    }
                 }
             }.padding(.horizontal, 18).frame(height: 42)
             ZStack {

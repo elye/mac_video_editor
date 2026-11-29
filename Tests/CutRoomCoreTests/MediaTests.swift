@@ -396,6 +396,84 @@ final class MediaTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveAudioMixKeepsExistingTrackMapping() async throws {
+        let directory = try temporaryDirectory()
+        let silentURL = directory.appendingPathComponent("silent.mov")
+        try await DemoMedia.create(at: silentURL, seconds: 3, width: 160, height: 90)
+        let toneURL = directory.appendingPathComponent("tone.wav")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+        let samples = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100)!
+        samples.frameLength = 44100
+        for index in 0..<44100 { samples.floatChannelData![0][index] = Float(sin(Double(index) * 440 * 2 * .pi / 44100) * 0.1) }
+        do { let file = try AVAudioFile(forWriting: toneURL, settings: format.settings); try file.write(from: samples) }
+        let combined = AVMutableComposition()
+        let videoAsset = AVURLAsset(url: silentURL)
+        let audioAsset = AVURLAsset(url: toneURL)
+        let video = try await videoAsset.loadTracks(withMediaType: .video)[0]
+        let audio = try await audioAsset.loadTracks(withMediaType: .audio)[0]
+        try combined.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(
+            CMTimeRange(start: .zero, duration: CMTime(seconds: 3, preferredTimescale: 600)), of: video, at: .zero)
+        try combined.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(
+            CMTimeRange(start: .zero, duration: CMTime(seconds: 1, preferredTimescale: 600)), of: audio,
+            at: CMTime(seconds: 0.4, preferredTimescale: 600))
+        let voicedURL = directory.appendingPathComponent("late-audio.mov")
+        let exporter = AVAssetExportSession(asset: combined, presetName: AVAssetExportPresetPassthrough)!
+        exporter.outputURL = voicedURL
+        exporter.outputFileType = .mov
+        await exporter.export()
+        XCTAssertEqual(exporter.status, .completed)
+        let silent = MediaItem(name: "Silent", path: silentURL.path, duration: 3, kind: .video)
+        let voiced = MediaItem(name: "Voiced", path: voicedURL.path, duration: 3, kind: .video)
+        var project = Project()
+        project.media = [silent, voiced]
+        project.clips = [Clip(mediaID: silent.id, sourceOut: 1), Clip(mediaID: voiced.id, sourceOut: 3)]
+        project.clips[1].speed = 1.37
+        project.clips[1].volume = 0
+        project.transitions = [ClipTransition(from: project.clips[0].id, to: project.clips[1].id, durationFrames: 12)]
+        var overlay = OverlayClip(mediaID: voiced.id, sourceOut: 3)
+        overlay.start = 1.5
+        overlay.clip.speed = 0.73
+        var excluded = overlay
+        excluded.clip.id = UUID()
+        excluded.start = 10
+        project.overlays = [overlay, excluded]
+        var music = AudioClip(mediaID: voiced.id, sourceOut: 3)
+        music.volume = 0
+        project.audio = [music]
+        let bundle = try await CompositionBuilder.build(project, renderScale: 1.0 / 6)
+        XCTAssertEqual(bundle.audioMix.inputParameters.count, 3, "Silent and out-of-range clips must not shift track ownership")
+        let trackIDs = bundle.audioMix.inputParameters.map(\.trackID)
+        let tracks = try await bundle.composition.loadTracks(withMediaType: .audio)
+        for layer in 0..<3 {
+            var edited = project
+            if layer == 0 {
+                edited.clips[1].volume = 0.6
+                edited.clips[1].volumePoints = [VolumePoint(time: 0.4, gain: 0.3), VolumePoint(time: 1.4, gain: 1)]
+                edited.transitions[0].audio = .linear
+            } else if layer == 1 {
+                edited.overlays[0].clip.volume = 0.8
+                edited.overlays[0].clip.volumePoints = [VolumePoint(time: 0.4, gain: 0.8), VolumePoint(time: 1.4, gain: 0.2)]
+            } else {
+                edited.audio[0].volume = 0.5
+                edited.audio[0].fadeIn = 1
+                edited.audio[0].volumePoints = [VolumePoint(time: 0.4, gain: 0.2), VolumePoint(time: 1.4, gain: 1)]
+            }
+            let mix = try XCTUnwrap(bundle.updatedAudioMix(for: edited))
+            XCTAssertEqual(mix.inputParameters.map(\.trackID), trackIDs)
+            let rebuilt = try await CompositionBuilder.build(edited, renderScale: 1.0 / 6)
+            var audible = false
+            for position in [0.2, 0.6, 1.1, 1.5, 2.2, 2.6] {
+                let live = try audioRMS(asset: bundle.composition, tracks: tracks, mix: mix, from: position, to: position + 0.04)
+                XCTAssertEqual(live, try audioRMS(rebuilt, from: position, to: position + 0.04), accuracy: 0.001)
+                audible = audible || live > 0.001
+            }
+            XCTAssertTrue(audible, "Each unmuted owner must reach its own composition track")
+        }
+        project.clips[1].speed = 1.38
+        XCTAssertNil(try bundle.updatedAudioMix(for: project), "Timing changes require a new composition")
+    }
+
+    @MainActor
     func testTransitionAudioEnvelopes() async throws {
         let directory = try temporaryDirectory()
         let videoURL = directory.appendingPathComponent("video.mov")

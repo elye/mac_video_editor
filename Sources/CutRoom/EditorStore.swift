@@ -36,6 +36,13 @@ final class EditorStore: ObservableObject {
     private var undoStack: [Project] = []
     private var redoStack: [Project] = []
     private var previewTask: Task<Void, Never>?
+    private var previewGeneration = UUID()
+    private var previewBundle: RenderBundle?
+    private var pendingPreview: Project?
+    private var readyItem: AVPlayerItem?
+    private var readySourceName: String?
+    private var previewError: String?
+    private var seekRevision = 0
     private var exportTask: Task<Void, Never>?
     private var lyricTask: Task<Void, Never>?
     private let lyricTranscriber = OfflineLyricTranscriber()
@@ -127,11 +134,12 @@ final class EditorStore: ObservableObject {
                 projectURL = last
             }
         } catch { self.error = error.localizedDescription }
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1.0 / 30, preferredTimescale: 600), queue: .main) { [weak self] time in
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1.0 / 30, preferredTimescale: 600), queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                guard self.player.currentItem != nil else { return }
-                if time.seconds.isFinite { self.playhead = time.seconds }
+                guard !self.isBuilding, self.player.currentItem != nil else { return }
+                let current = self.player.currentTime()
+                if current.seconds.isFinite { self.playhead = current.seconds }
                 self.isPlaying = self.player.rate != 0
             }
         }
@@ -518,61 +526,165 @@ final class EditorStore: ObservableObject {
         }
     }
 
-    func rebuild() {
-        previewTask?.cancel()
-        player.pause()
-        isPlaying = false
-        sourceName = nil
-        player.replaceCurrentItem(with: nil)
-        guard project.duration > 0 else { isBuilding = false; playhead = 0; return }
-        isBuilding = true
+    func rebuild(reload: Bool = false) {
+        if !reload, isBuilding, sourceName == nil, pendingPreview?.canReusePreview(for: project) == true { return }
+        if !reload, previewError == nil, !isBuilding, sourceName == nil, let item = player.currentItem,
+           item === readyItem, item.status == .readyToPlay, let previewBundle {
+            do {
+                if let mix = try previewBundle.updatedAudioMix(for: project) {
+                    item.audioMix = mix
+                    return
+                }
+            } catch { self.error = error.localizedDescription; return }
+        }
+        let generation = beginPreview(source: nil)
+        guard project.duration > 0 else {
+            itemObserver = nil
+            player.replaceCurrentItem(with: nil)
+            readyItem = nil
+            previewBundle = nil
+            finishPreview()
+            playhead = 0
+            return
+        }
         let snapshot = project
-        let position = min(playhead, max(0, project.duration - 1.0 / 30))
+        pendingPreview = snapshot
         previewTask = Task {
             do {
                 try await Task.sleep(for: .milliseconds(150))
                 let bundle = try await CompositionBuilder.build(snapshot)
-                try Task.checkCancellation()
-                setPlayerItem(bundle.playerItem())
-                seek(position)
-                isBuilding = false
+                try checkPreview(generation)
+                let item = bundle.playerItem()
+                try await installPreview(item, generation: generation, duration: snapshot.duration)
+                // Mix-only edits during assembly/readiness do not invalidate the video build.
+                guard let mix = try bundle.updatedAudioMix(for: project) else { throw ProjectError.invalid("Preview changed during preparation. Reload Preview to retry.") }
+                item.audioMix = mix
+                previewBundle = bundle
+                finishPreview()
             } catch is CancellationError {
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.error = error.localizedDescription
-                isBuilding = false
-            }
+            } catch { failPreview(error, generation: generation) }
         }
     }
 
-    private func setPlayerItem(_ item: AVPlayerItem) {
-        player.replaceCurrentItem(with: item)
-        itemObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-            if item.status == .failed {
-                Task { @MainActor in self?.error = item.error?.localizedDescription ?? "Preview failed." }
+    private func beginPreview(source: String?) -> UUID {
+        previewTask?.cancel()
+        pendingPreview = nil
+        previewGeneration = UUID()
+        player.currentItem?.cancelPendingSeeks()
+        player.pause()
+        isPlaying = false
+        sourceName = source
+        isBuilding = true
+        return previewGeneration
+    }
+
+    private func checkPreview(_ generation: UUID) throws {
+        try Task.checkCancellation()
+        guard generation == previewGeneration else { throw CancellationError() }
+    }
+
+    @MainActor
+    private final class SeekCompletion {
+        var finished: Bool?
+    }
+
+    private func installPreview(_ item: AVPlayerItem, generation: UUID, duration: Double) async throws {
+        try checkPreview(generation)
+        setPlayerItem(item, generation: generation)
+        let deadline = Date().addingTimeInterval(15)
+        while item.status != .readyToPlay {
+            try checkPreview(generation)
+            if item.status == .failed { throw item.error ?? ProjectError.invalid("Preview failed.") }
+            guard Date() < deadline else { throw ProjectError.invalid("Preview readiness timed out. Use Reload Preview or return to Timeline to retry.") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        while true {
+            try checkPreview(generation)
+            let revision = seekRevision
+            let position = min(max(0, playhead), max(0, duration - 1.0 / 30))
+            let completion = SeekCompletion()
+            item.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+                Task { @MainActor in completion.finished = finished }
+            }
+            while completion.finished == nil {
+                try checkPreview(generation)
+                if item.status == .failed { throw item.error ?? ProjectError.invalid("Preview failed.") }
+                guard Date() < deadline else { throw ProjectError.invalid("Preview seek timed out. Use Reload Preview or return to Timeline to retry.") }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try checkPreview(generation)
+            guard player.currentItem === item else { throw CancellationError() }
+            guard completion.finished == true else { throw ProjectError.invalid("Preview seek was interrupted. Use Reload Preview or return to Timeline to retry.") }
+            if revision != seekRevision { continue }
+            guard item.status == .readyToPlay else { throw item.error ?? ProjectError.invalid("Preview is no longer ready. Reload Preview to retry.") }
+            playhead = position
+            return
+        }
+    }
+
+    private func finishPreview() {
+        pendingPreview = nil
+        readyItem = player.currentItem
+        readySourceName = sourceName
+        if error == previewError { error = nil }
+        previewError = nil
+        isBuilding = false
+        previewTask = nil
+    }
+
+    private func failPreview(_ failure: Error, generation: UUID) {
+        guard !Task.isCancelled, generation == previewGeneration else { return }
+        pendingPreview = nil
+        player.currentItem?.cancelPendingSeeks()
+        previewError = failure.localizedDescription
+        error = previewError
+        isBuilding = false
+        previewTask = nil
+        // Keep the last usable picture if a replacement fails, without hiding the error.
+        if let readyItem, readyItem.status == .readyToPlay {
+            sourceName = readySourceName
+            setPlayerItem(readyItem, generation: generation)
+        }
+    }
+
+    private func setPlayerItem(_ item: AVPlayerItem, generation: UUID) {
+        itemObserver = nil
+        if player.currentItem !== item { player.replaceCurrentItem(with: item) }
+        itemObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self, self.previewGeneration == generation, self.player.currentItem === item,
+                      item.status == .failed else { return }
+                self.previewError = item.error?.localizedDescription ?? "Preview failed. Use Reload Preview or return to Timeline to retry."
+                self.error = self.previewError
             }
         }
     }
 
     func preview(_ item: MediaItem) {
         guard !locked else { return }
-        previewTask?.cancel()
-        player.pause()
-        isBuilding = false
-        sourceName = item.name
-        setPlayerItem(AVPlayerItem(url: URL(fileURLWithPath: item.path)))
+        let generation = beginPreview(source: item.name)
         playhead = 0
-        isPlaying = false
+        previewTask = Task {
+            do {
+                try await installPreview(AVPlayerItem(url: URL(fileURLWithPath: item.path)), generation: generation, duration: item.duration)
+                previewBundle = nil
+                finishPreview()
+            } catch is CancellationError {
+            } catch { failPreview(error, generation: generation) }
+        }
     }
 
     func seek(_ seconds: Double) {
+        guard seconds.isFinite else { return }
         let position = max(0, min(seconds, previewDuration))
         playhead = position
+        seekRevision += 1
+        guard !isBuilding else { return }
         player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func togglePlayback() {
-        guard !isBuilding, player.currentItem != nil else { return }
+        guard !isBuilding, player.currentItem?.status == .readyToPlay else { return }
         if player.rate != 0 { player.pause(); isPlaying = false }
         else {
             if playhead >= previewDuration - 0.04 { seek(0) }
