@@ -147,3 +147,25 @@ The link conflict alert's individual buttons, every preset combination's exporte
 Native checks cover preset undo/redo, independent previous/next link removal, and selecting the final dot with a `sourceOut + 1e-7` key on clipped 180px and 24px rails. Existing camera gestures, split, persistence, decoded export, speed/transition preview and audio checks remain passing. Core regressions cover link restrictions, migration, independent pairs, invalid-link cleanup and boundary roundoff. The initial full core run exposed insertion retaining a link between separated split halves; insertion now normalizes before validation, and the original save/reopen regression passes with added pre-save unlink assertions.
 
 No exhaustive UI acceptance of every conflict-alert button, VoiceOver navigation, every timeline zoom or every exported easing combination is claimed. Only generated fixtures and isolated projects were used; personal projects were not modified.
+
+## Current follow-up: live framing and direct rotation
+
+- Framing pan/zoom/rotation sliders now draft continuously into the camera rectangle and a camera-only rendered preview, committing once on release. Explicit SwiftUI slider gestures retain keyboard and accessibility adjustment support.
+- Scrubbing the framing rail updates the interpolated pose and original picture/video frame without changing keyframes. Video image generation requests the exact source time; still decoding is keyed by media identity rather than scrub position.
+- Added a draggable round rotation handle above the camera rectangle. Angular drag movement preserves pan/zoom and supports repeated rotations from an already-rotated pose.
+- The small live preview reuses the core `FramingRenderer.apply` fit/fill and transform implementation; titles, effects, transitions and other overlays remain the main viewer/export's responsibility.
+
+### Live framing validation
+
+| Tier | Result | Evidence |
+|---|---|---|
+| Packaged native build | PASS | `.build/framing-live-build.log`, exit 0 |
+| Targeted core framing/rendering tests | PASS | **23 tests, zero failures**; `.build/framing-live-tests.log`, exit 0 |
+| Focused native framing | PASS | `.build/framing-live-verified.log`, explicit `NATIVE SMOKE PASS`, exit 0 |
+| Full native regression suite | PASS | `.build/framing-live-full.log`, explicit `NATIVE SMOKE PASS`, exit 0 |
+
+New native gestures verify all four sliders change rendered pixels before release without mutating the project, commit the shown pose, and undo/redo atomically. Rotation checks cover 0→90→45 degrees, draft preview, unchanged pan/zoom and separate undo steps. Picture and video scrub checks verify interpolated framing, changed rendered pixels and no model edits. Existing split, linking, duration, persistence, export and fractional-speed/transition checks remain passing.
+
+Desktop foreground contention required an isolated copy with a distinct test bundle identifier and explicit activation of that test process. An initial native slider attempt did not deliver live draft updates under the native harness; the explicit gesture-backed sliders pass the exact pre-release pixel tests. A transformed AppKit debug probe caused a layout assertion at a right-angle rotation; that test-only probe was removed, and the actual handle is now exercised using its geometric position. No ordinary app instance or personal project was stopped or modified.
+
+Keyboard/VoiceOver adjustments are implemented but not exhaustively interaction-tested. This validation covers generated fixtures, not every image format or large-media performance target.

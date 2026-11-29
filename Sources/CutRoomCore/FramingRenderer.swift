@@ -1,8 +1,8 @@
 import CoreImage
 
 /// Camera coordinates use top-left normalized source space; Core Image uses bottom-left pixels.
-enum FramingRenderer {
-    static func apply(_ pose: FramingTransform, to image: CIImage, bounds: CGRect, fill: Bool = false) -> CIImage {
+public enum FramingRenderer {
+    public static func apply(_ pose: FramingTransform, to image: CIImage, bounds: CGRect, fill: Bool = false) -> CIImage {
         let extent = image.extent
         let scale = (fill ? max(bounds.width / extent.width, bounds.height / extent.height)
                          : min(bounds.width / extent.width, bounds.height / extent.height)) * pose.zoom

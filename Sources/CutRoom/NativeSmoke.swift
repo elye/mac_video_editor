@@ -11,6 +11,9 @@ enum NativeSmoke {
     static var inspectorEnvelopeViews: [UUID: NSView] = [:]
     static weak var cameraFrameView: NSView?
     static weak var framingRailView: NSView?
+    static var framingSliderViews: [String: NSView] = [:]
+    static var framingPreviewImage: CGImage?
+    static var framingPreviewPose: FramingTransform?
     static var directory: URL {
         if let path = ProcessInfo.processInfo.environment["CUTROOM_SMOKE_DIRECTORY"] {
             return URL(fileURLWithPath: path, isDirectory: true)
@@ -319,7 +322,7 @@ enum NativeSmoke {
         guard let probe = cameraFrameView, let window = probe.window else { throw ProjectError.invalid("Camera editor did not present its drag surface") }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        for _ in 0..<30 where !NSApp.isActive || !window.isKeyWindow { try await Task.sleep(for: .milliseconds(100)) }
+        for _ in 0..<200 where !NSApp.isActive || !window.isKeyWindow { try await Task.sleep(for: .milliseconds(100)) }
         if !NSApp.isActive { NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps]) }
         try await Task.sleep(for: .milliseconds(500))
         window.makeKeyAndOrderFront(nil)
@@ -349,6 +352,10 @@ enum NativeSmoke {
         editor.undo()
         try require(editor.project == beforeResize, "Camera resize is one undo step")
         editor.redo()
+        try await liveFramingChecks(editor, clipID: id, keyframeID: middle)
+        try await scrubFramingChecks(editor, clipID: id)
+        editor.selectedFramingID = middle
+        try await Task.sleep(for: .milliseconds(200))
         try capture(window, to: directory.appendingPathComponent("framing-editor.png"))
         guard let rail = framingRailView else { throw ProjectError.invalid("Framing slider did not expose its dots") }
         let beforeMove = editor.project
@@ -423,8 +430,10 @@ enum NativeSmoke {
         editor.selectClip(videoClip.id)
         editor.openFramingEditor()
         try require(editor.framingClip?.framingKeyframes?.count == 2, "Video uses the same framing editor")
-        editor.showFramingEditor = false
         editor.setFramingKeyframe(videoClip.id, time: videoClip.sourceOut, transform: changed)
+        try await Task.sleep(for: .milliseconds(700))
+        try await scrubFramingChecks(editor, clipID: videoClip.id)
+        editor.showFramingEditor = false
         editor.add(picture)
         let neighbor = editor.selectedClip!
         let beforeLink = editor.project
@@ -466,6 +475,106 @@ enum NativeSmoke {
         editor.edit("Restore framing smoke fixture") { $0 = original }
         try await ready(editor)
         print("FRAMING PASS: picture import/source preview, duration and undo, native camera pan/resize with atomic undo, intermediate frames, moving preview, linked split, unlink, save/reopen, decoded export, animated video and picture overlays, independent duplication")
+    }
+
+    private static func framingPreviewPixels() throws -> Data {
+        guard let image = framingPreviewImage, let pixels = image.dataProvider?.data else {
+            throw ProjectError.invalid("Live framing preview did not render")
+        }
+        return pixels as Data
+    }
+
+    private static func liveFramingChecks(_ editor: EditorStore, clipID: UUID, keyframeID: UUID) async throws {
+        let controls: [(String, WritableKeyPath<FramingTransform, Double>, ClosedRange<Double>)] = [
+            ("Horizontal (%)", \.centerX, 0...1), ("Vertical (%)", \.centerY, 0...1),
+            ("Zoom (×)", \.zoom, 1...8), ("Rotation (°)", \.rotation, -180...180)
+        ]
+        for (title, keyPath, range) in controls {
+            guard let slider = framingSliderViews[title], let window = slider.window else { throw ProjectError.invalid("Missing \(title) slider") }
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(nil)
+            try await Task.sleep(for: .milliseconds(200))
+            try require(NSApp.isActive && window.isKeyWindow, "Slider window must remain active")
+            let before = editor.project
+            let pose = editor.visualClip(clipID)!.framingKeyframes!.first { $0.id == keyframeID }!.transform
+            let pixels = try framingPreviewPixels()
+            let fraction = (pose[keyPath: keyPath] - range.lowerBound) / (range.upperBound - range.lowerBound)
+            let start = slider.convert(CGPoint(x: 8 + fraction * (slider.bounds.width - 16), y: slider.bounds.midY), to: nil)
+            let end = CGPoint(x: start.x + 18, y: start.y)
+            try await mouse(window, type: .leftMouseDown, at: start)
+            try await mouse(window, type: .leftMouseDragged, at: end)
+            try await Task.sleep(for: .milliseconds(300))
+            try require(editor.project == before, "\(title) draft must not commit while dragging")
+            try require(abs((framingPreviewPose?[keyPath: keyPath] ?? pose[keyPath: keyPath]) - pose[keyPath: keyPath]) > 0.001, "\(title) updates the camera before release")
+            try require(try framingPreviewPixels() != pixels, "\(title) updates picture pixels before release")
+            let preview = framingPreviewPose
+            try await mouse(window, type: .leftMouseUp, at: end)
+            try require(editor.visualClip(clipID)!.framingKeyframes!.first { $0.id == keyframeID }!.transform == preview, "\(title) commits the shown preview")
+            let committed = editor.project
+            editor.undo()
+            try require(editor.project == before, "\(title) is one undo step")
+            editor.redo()
+            try require(editor.project == committed, "\(title) redo restores the previewed pose")
+            editor.undo()
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        guard let canvas = cameraFrameView, let window = canvas.window else { throw ProjectError.invalid("Camera rotation canvas is missing") }
+        let before = editor.project
+        let pose = editor.visualClip(clipID)!.framingKeyframes!.first { $0.id == keyframeID }!.transform
+        let scale = min((canvas.bounds.width - 64) / 640, (canvas.bounds.height - 64) / 360)
+        let center = canvas.convert(CGPoint(x: canvas.bounds.midX + 640 * scale * (pose.centerX - 0.5), y: canvas.bounds.midY + 360 * scale * (pose.centerY - 0.5)), to: nil)
+        let radius = 180 * scale / pose.zoom + 18
+        let start = CGPoint(x: center.x, y: center.y + radius)
+        let end = CGPoint(x: center.x + radius, y: center.y)
+        let pixels = try framingPreviewPixels()
+        try await mouse(window, type: .leftMouseDown, at: start)
+        try await mouse(window, type: .leftMouseDragged, at: end)
+        try require(editor.project == before, "Rotation handle drafts without committing")
+        try require(abs((framingPreviewPose?.rotation ?? 0) - 90) < 2, "Rotation handle follows a quarter turn")
+        try require(try framingPreviewPixels() != pixels, "Rotation handle updates picture pixels before release")
+        try await mouse(window, type: .leftMouseUp, at: end)
+        try require(abs(editor.visualClip(clipID)!.framingKeyframes!.first { $0.id == keyframeID }!.transform.rotation - 90) < 2, "Rotation handle commits its angle")
+        try capture(window, to: directory.appendingPathComponent("framing-live-rotation.png"))
+        let quarterTurn = editor.project
+        try await Task.sleep(for: .milliseconds(200))
+        let rotatedStart = end
+        let diagonal = CGPoint(x: center.x + radius / sqrt(2), y: center.y + radius / sqrt(2))
+        try await mouse(window, type: .leftMouseDown, at: rotatedStart)
+        try await mouse(window, type: .leftMouseDragged, at: diagonal)
+        try require(editor.project == quarterTurn, "A second rotation remains a draft")
+        try require(abs((framingPreviewPose?.rotation ?? 0) - 45) < 2, "Already-rotated handle follows the cursor without jumping")
+        try await mouse(window, type: .leftMouseUp, at: diagonal)
+        let rotatedPose = editor.visualClip(clipID)!.framingKeyframes!.first { $0.id == keyframeID }!.transform
+        try require(abs(rotatedPose.rotation - 45) < 2 && rotatedPose.centerX == pose.centerX && rotatedPose.centerY == pose.centerY && rotatedPose.zoom == pose.zoom, "Repeated rotation preserves pan and zoom")
+        editor.undo()
+        try require(editor.project == quarterTurn, "Second rotation undoes independently")
+        editor.undo()
+        try require(editor.project == before, "Rotation handle is one undo step")
+        try await Task.sleep(for: .milliseconds(200))
+        print("LIVE FRAMING PASS: pan/zoom/rotation sliders update rendered pixels before release; rotation handle quarter-turn; atomic undo/redo")
+    }
+
+    private static func scrubFramingChecks(_ editor: EditorStore, clipID: UUID) async throws {
+        guard let rail = framingRailView, let window = rail.window else { throw ProjectError.invalid("Framing scrub rail is missing") }
+        window.makeKeyAndOrderFront(nil)
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
+        let before = editor.project
+        let clip = editor.visualClip(clipID)!
+        var previous: Data?
+        for fraction in [0.15, 0.45] {
+            let location = rail.convert(CGPoint(x: 8 + fraction * (rail.bounds.width - 16), y: rail.bounds.midY), to: nil)
+            try await mouse(window, type: .leftMouseDown, at: location)
+            try await mouse(window, type: .leftMouseDragged, at: location)
+            try await Task.sleep(for: .milliseconds(500))
+            let expected = clip.framingTransform(at: clip.sourceIn + fraction * (clip.sourceOut - clip.sourceIn))
+            try require(editor.selectedFramingID == nil && abs((framingPreviewPose?.zoom ?? 0) - expected.zoom) < 0.001, "Scrubbing shows the interpolated camera immediately")
+            let pixels = try framingPreviewPixels()
+            if let previous { try require(pixels != previous, "Scrubbing changes rendered picture/video pixels") }
+            previous = pixels
+            try await mouse(window, type: .leftMouseUp, at: location)
+        }
+        try require(editor.project == before, "Scrubbing never edits keyframes")
+        print("FRAMING SCRUB PASS: \(editor.media(clip.mediaID)!.kind), interpolated pose and changing preview pixels, no project mutation")
     }
 
     private static func framingMotionChecks(_ editor: EditorStore, clipID: UUID) async throws {

@@ -1,12 +1,13 @@
 import AppKit
 import AVFoundation
+import CoreImage
 import SwiftUI
 import CutRoomCore
 
 struct FramingEditorView: View {
     @ObservedObject var editor: EditorStore
     let clipID: UUID
-    @State private var image: NSImage?
+    @State private var image: CGImage?
     @State private var imageError: String?
     @State private var cursor = 0.0
     @State private var draft: FramingTransform?
@@ -19,7 +20,10 @@ struct FramingEditorView: View {
     private var selected: FramingKeyframe? { points.first { $0.id == editor.selectedFramingID } }
     private var sourceTime: Double { selected?.time ?? ((clip?.sourceIn ?? 0) + cursor * (clip?.speed ?? 1)) }
     private var pose: FramingTransform { draft ?? selected?.transform ?? clip?.framingTransform(at: sourceTime) ?? FramingTransform() }
-    private var imageKey: String { "\(clip?.mediaID.uuidString ?? "")-\(sourceTime)" }
+    private var imageKey: String {
+        if let clip, editor.media(clip.mediaID)?.kind == .image { return clip.mediaID.uuidString }
+        return "\(clip?.mediaID.uuidString ?? "")-\(sourceTime)"
+    }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -33,8 +37,17 @@ struct FramingEditorView: View {
             if let clip {
                 HStack(alignment: .top, spacing: 18) {
                     VStack(spacing: 10) {
-                        cameraCanvas
-                        Text("Drag the frame to pan. Drag a corner to zoom. Rotation turns the camera; areas outside the image show the background.")
+                        HStack(alignment: .top, spacing: 12) {
+                            cameraCanvas
+                            if let image {
+                                VStack(spacing: 8) {
+                                    Text("Live framing preview").font(.caption).foregroundStyle(.secondary)
+                                    FramingPreview(image: image, pose: pose, aspect: editor.framingAspect(clipID), fill: editor.framingFill(clipID))
+                                    Text("Scrub or drag a control to see the result before releasing.").font(.caption2).foregroundStyle(.secondary)
+                                }.frame(width: 160)
+                            }
+                        }
+                        Text("Drag the frame to pan, a corner to zoom, or the round handle above it to rotate. Areas outside the image show the background.")
                             .font(.caption).foregroundStyle(.secondary)
                         HStack {
                             Text(timecode(cursor)).monospacedDigit().frame(width: 72)
@@ -71,6 +84,7 @@ struct FramingEditorView: View {
             if let selected { cursor = (selected.time - clip.sourceIn) / clip.speed }
         }
         .onChange(of: selected?.id) { _, _ in draft = nil }
+        .onChange(of: selected?.transform) { _, _ in draft = nil }
         .onChange(of: selected?.time) { _, time in
             guard let time, let clip else { return }
             cursor = (time - clip.sourceIn) / clip.speed
@@ -83,17 +97,17 @@ struct FramingEditorView: View {
         GeometryReader { geometry in
             ZStack {
                 Color.black.opacity(0.7)
-                if let image, image.size.width > 0, image.size.height > 0 {
+                if let image {
                     let aspect = editor.framingAspect(clipID)
                     let fill = editor.framingFill(clipID)
-                    let source = image.size
+                    let source = CGSize(width: image.width, height: image.height)
                     let unitScale = fill ? max(aspect / source.width, 1 / source.height) : min(aspect / source.width, 1 / source.height)
                     let cameraSize = CGSize(width: aspect / unitScale, height: 1 / unitScale)
                     let scale = min((geometry.size.width - 64) / max(source.width, cameraSize.width),
                                     (geometry.size.height - 64) / max(source.height, cameraSize.height))
                     let size = CGSize(width: source.width * scale, height: source.height * scale)
                     let origin = CGPoint(x: (geometry.size.width - size.width) / 2, y: (geometry.size.height - size.height) / 2)
-                    Image(nsImage: image).resizable().frame(width: size.width, height: size.height)
+                    Image(decorative: image, scale: 1).resizable().frame(width: size.width, height: size.height)
                         .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
                     CameraRectangle(transform: pose, sourceSize: size,
                                     cameraSize: CGSize(width: cameraSize.width * scale, height: cameraSize.height * scale),
@@ -140,18 +154,10 @@ struct FramingEditorView: View {
                 FramingNumberControl(title: "Time (s)", value: (point.time - clip.sourceIn) / clip.speed, range: 0...clip.duration, slider: false) { seconds in
                     editor.setFramingKeyframe(clipID, id: point.id, time: clip.sourceIn + seconds * clip.speed, transform: point.transform)
                 }.disabled(abs(point.time - clip.sourceIn) < 0.000001 || abs(point.time - clip.sourceOut) < 0.000001)
-                FramingNumberControl(title: "Horizontal (%)", value: pose.centerX * 100, range: 0...100) { value in
-                    var changed = pose; changed.centerX = value / 100; apply(changed)
-                }
-                FramingNumberControl(title: "Vertical (%)", value: pose.centerY * 100, range: 0...100) { value in
-                    var changed = pose; changed.centerY = value / 100; apply(changed)
-                }
-                FramingNumberControl(title: "Zoom (×)", value: pose.zoom, range: 1...8) { value in
-                    var changed = pose; changed.zoom = value; apply(changed)
-                }
-                FramingNumberControl(title: "Rotation (°)", value: pose.rotation, range: -180...180) { value in
-                    var changed = pose; changed.rotation = value; apply(changed)
-                }
+                transformControl("Horizontal (%)", keyPath: \.centerX, range: 0...100, scale: 100)
+                transformControl("Vertical (%)", keyPath: \.centerY, range: 0...100, scale: 100)
+                transformControl("Zoom (×)", keyPath: \.zoom, range: 1...8)
+                transformControl("Rotation (°)", keyPath: \.rotation, range: -180...180)
                 Picker("Into frame", selection: Binding(get: { point.incomingEasing }, set: {
                     editor.setFramingEasing(clipID, point: point, incoming: $0, outgoing: point.outgoingEasing)
                 })) { ForEach(FramingEasing.allCases, id: \.self) { Text($0.title).tag($0) } }
@@ -175,6 +181,19 @@ struct FramingEditorView: View {
             }
             Text("Changes apply immediately. Close this panel to play the movie. Undo restores edits, including linked frames.").font(.caption).foregroundStyle(.secondary)
         }.id(selected?.id)
+    }
+
+    private func transformControl(_ title: String, keyPath: WritableKeyPath<FramingTransform, Double>, range: ClosedRange<Double>, scale: Double = 1) -> some View {
+        FramingNumberControl(title: title, value: pose[keyPath: keyPath] * scale, range: range, preview: { value in
+            var changed = pose
+            changed[keyPath: keyPath] = value / scale
+            draft = changed
+        }) { value in
+            var changed = pose
+            changed[keyPath: keyPath] = value / scale
+            apply(changed)
+            draft = nil
+        }
     }
 
     private func apply(_ transform: FramingTransform) {
@@ -206,12 +225,17 @@ struct FramingEditorView: View {
                 let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: media.path)))
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 1600, height: 1600)
+                generator.requestedTimeToleranceBefore = .zero
+                generator.requestedTimeToleranceAfter = .zero
                 let time = min(max(0, media.duration - 1.0 / 600), max(0, sourceTime))
                 cgImage = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
             }
             try Task.checkCancellation()
-            image = NSImage(cgImage: cgImage, size: CGSize(width: cgImage.width, height: cgImage.height))
-        } catch is CancellationError {} catch { image = nil; imageError = error.localizedDescription }
+            image = cgImage
+        } catch is CancellationError {} catch {
+            guard !Task.isCancelled else { return }
+            image = nil; imageError = error.localizedDescription
+        }
     }
 }
 
@@ -257,6 +281,32 @@ private struct CameraRectangle: View {
                         }.onEnded { _ in finish() })
                     .accessibilityLabel("Resize framing corner \(index + 1)")
             }
+            Rectangle().fill(Color.yellow).frame(width: 2, height: 18)
+                .position(x: width / 2, y: -9).allowsHitTesting(false)
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 10, weight: .bold)).foregroundStyle(.black)
+                .frame(width: 20, height: 20).background(.yellow, in: Circle())
+                .frame(width: 28, height: 28).contentShape(Circle())
+                .position(x: width / 2, y: -18)
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("camera-editor"))
+                    .onChanged { value in
+                        if initial == nil { initial = transform }
+                        guard var changed = initial else { return }
+                        let fixed = CGPoint(x: origin.x + sourceSize.width * changed.centerX, y: origin.y + sourceSize.height * changed.centerY)
+                        let start = atan2(value.startLocation.y - fixed.y, value.startLocation.x - fixed.x)
+                        let end = atan2(value.location.y - fixed.y, value.location.x - fixed.x)
+                        let angle = changed.rotation * .pi / 180 + end - start
+                        changed.rotation = atan2(sin(angle), cos(angle)) * 180 / .pi
+                        latest = changed; onDraft(changed)
+                    }.onEnded { _ in finish() })
+                .help("Drag around the center to rotate the camera frame.")
+                .accessibilityLabel("Rotate camera frame")
+                .accessibilityValue("\(Int(transform.rotation)) degrees")
+                .accessibilityAdjustableAction { direction in
+                    var changed = transform
+                    changed.rotation = min(180, max(-180, changed.rotation + (direction == .increment ? 1 : -1)))
+                    onCommit(changed)
+                }
         }
         .frame(width: width, height: height).rotationEffect(.degrees(transform.rotation)).position(center)
         .allowsHitTesting(enabled)
@@ -277,6 +327,7 @@ private struct FramingNumberControl: View {
     let value: Double
     let range: ClosedRange<Double>
     var slider = true
+    var preview: ((Double) -> Void)?
     let commit: (Double) -> Void
     @State private var text = ""
     @State private var sliding: Double?
@@ -293,14 +344,50 @@ private struct FramingNumberControl: View {
                     }
             }
             if slider {
-                Slider(value: Binding(get: { sliding ?? min(range.upperBound, max(range.lowerBound, value)) }, set: { sliding = $0; text = String(format: "%.3f", $0) }), in: range, onEditingChanged: { active in
-                    if !active, let sliding { commit(sliding); self.sliding = nil }
-                }).controlSize(.small).accessibilityLabel(title)
+                GeometryReader { geometry in
+                    let width = max(1, geometry.size.width - 16)
+                    let current = min(range.upperBound, max(range.lowerBound, sliding ?? value))
+                    let fraction = (current - range.lowerBound) / (range.upperBound - range.lowerBound)
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.6)).frame(height: 4)
+                        Capsule().fill(studioAccent).frame(width: 8 + width * fraction, height: 4)
+                        Circle().fill(.white).frame(width: 16, height: 16).offset(x: width * fraction)
+                    }
+                    .frame(height: 16).contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0)
+                        .onChanged { event in
+                            let fraction = min(1, max(0, (event.location.x - 8) / width))
+                            let changed = range.lowerBound + fraction * (range.upperBound - range.lowerBound)
+                            sliding = changed
+                            text = String(format: "%.3f", changed)
+                            preview?(changed)
+                        }
+                        .onEnded { _ in
+                            if let sliding { commit(sliding); self.sliding = nil }
+                        })
+                }
+                .frame(height: 16)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(title)
+                .accessibilityValue(String(format: "%.3f", sliding ?? value))
+                .accessibilityAdjustableAction { adjust($0 == .increment ? 1 : -1) }
+                .focusable()
+                .onKeyPress(.rightArrow) { adjust(1); return .handled }
+                .onKeyPress(.leftArrow) { adjust(-1); return .handled }
+                    .background {
+                        if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
+                            FramingControlProbe { NativeSmoke.framingSliderViews[title] = $0 }
+                        }
+                    }
             }
         }
         .onAppear { text = String(format: "%.3f", value) }
         .onChange(of: value) { _, newValue in if sliding == nil { text = String(format: "%.3f", newValue) } }
         .help("Enter a value and press Return, or use the slider.")
+    }
+
+    private func adjust(_ direction: Double) {
+        commit(min(range.upperBound, max(range.lowerBound, value + direction * (range.upperBound - range.lowerBound) / 100)))
     }
 }
 
