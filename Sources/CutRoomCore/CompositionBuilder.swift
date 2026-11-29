@@ -183,6 +183,10 @@ public enum CompositionBuilder {
         video.renderSize = size
         video.frameDuration = CMTime(value: 1, timescale: CMTimeScale(exportSettings?.frameRate ?? 30))
         video.instructions = instructions
+        guard try await video.isValid(for: composition, timeRange: CMTimeRange(start: .zero, duration: composition.duration), validationDelegate: nil) else {
+            throw ProjectError.invalid("The video timeline contains invalid frame timing. Your edits are preserved, but this preview cannot be rendered.")
+        }
+        try Task.checkCancellation()
         return RenderBundle(composition: composition, videoComposition: video, audioMix: audioMix(for: project, tracks: audioTracks),
                             project: project, audioTracks: audioTracks)
     }
@@ -332,5 +336,9 @@ public enum CompositionBuilder {
         }
     }
 
-    private static func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
+    private static func time(_ seconds: Double) -> CMTime {
+        // Match TimeMapping's nearest-tick schedule. CMTime(seconds:) truncates floating-point
+        // roundoff, which can create instruction gaps or request a track before it starts.
+        CMTime(value: Int64((seconds * 600).rounded()), timescale: 600)
+    }
 }

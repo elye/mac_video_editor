@@ -342,6 +342,68 @@ final class MediaTests: XCTestCase {
     }
 
     @MainActor
+    func testFractionalTrimAndSpeedProduceContinuousVideoInstructions() async throws {
+        let directory = try temporaryDirectory()
+        let source = directory.appendingPathComponent("fractional-timing.mov")
+        try await DemoMedia.create(at: source, seconds: 6, width: 160, height: 90)
+        var project = Project()
+        let media = MediaItem(name: "Fractional timing", path: source.path, duration: 6, kind: .video)
+        project.media = [media]
+        project.clips = [Clip(mediaID: media.id, sourceOut: 5.725977604166669),
+                         Clip(mediaID: media.id, sourceOut: 1.6336)]
+        for speed in [0.5, 0.73, 1, 1.37, 2] {
+            for frames in [0, 1, 12, 13] {
+                project.clips[1].speed = speed
+                guard frames <= project.maximumTransitionFrames(after: project.clips[0].id) else { continue }
+                project.transitions = frames == 0 ? [] : [ClipTransition(from: project.clips[0].id, to: project.clips[1].id,
+                                                                        style: .blurDissolve, durationFrames: frames)]
+                let bundle = try await CompositionBuilder.build(project, renderScale: 1.0 / 12)
+                let context = "speed=\(speed), transitionFrames=\(frames)"
+                var end = CMTime.zero
+                for instruction in bundle.videoComposition.instructions {
+                    XCTAssertEqual(CMTimeCompare(instruction.timeRange.start, end), 0, "No instruction gap or overlap: \(context)")
+                    end = CMTimeRangeGetEnd(instruction.timeRange)
+                    for trackID in instruction.requiredSourceTrackIDs ?? [] {
+                        let track = try XCTUnwrap(bundle.composition.track(withTrackID: (trackID as! NSNumber).int32Value))
+                        let occupied = try XCTUnwrap(track.segments.first { !$0.isEmpty })
+                        XCTAssertGreaterThanOrEqual(CMTimeCompare(instruction.timeRange.start, occupied.timeMapping.target.start), 0, context)
+                        XCTAssertLessThanOrEqual(CMTimeCompare(end, CMTimeRangeGetEnd(occupied.timeMapping.target)), 0, context)
+                    }
+                }
+                XCTAssertEqual(CMTimeCompare(end, bundle.composition.duration), 0, "Instructions cover the entire composition: \(context)")
+                let valid = try await bundle.videoComposition.isValid(for: bundle.composition,
+                    timeRange: CMTimeRange(start: .zero, duration: bundle.composition.duration), validationDelegate: nil)
+                XCTAssertTrue(valid, context)
+            }
+        }
+
+        project.clips[1].speed = 0.5
+        project.transitions = [ClipTransition(from: project.clips[0].id, to: project.clips[1].id, style: .blurDissolve, durationFrames: 12)]
+        let package = directory.appendingPathComponent("Fractional.cutroom")
+        try ProjectStorage.save(project, to: package)
+        let reopened = try ProjectStorage.load(from: package)
+        XCTAssertEqual(reopened.clips, project.clips)
+        XCTAssertEqual(reopened.transitions, project.transitions)
+        let bundle = try await CompositionBuilder.build(reopened, renderScale: 1.0 / 12)
+        let preview = AVAssetImageGenerator(asset: bundle.composition)
+        preview.videoComposition = bundle.videoComposition
+        preview.requestedTimeToleranceBefore = .zero
+        preview.requestedTimeToleranceAfter = .zero
+        let output = directory.appendingPathComponent("fractional-export.mp4")
+        let exporter = try bundle.exporter(to: output)
+        await exporter.export()
+        XCTAssertEqual(exporter.status, .completed, exporter.error?.localizedDescription ?? "Export failed")
+        let exported = AVAssetImageGenerator(asset: AVURLAsset(url: output))
+        for seconds in [0.5, 5.35, 5.6, 6.2, 8.4] {
+            let time = CMTime(seconds: seconds, preferredTimescale: 600)
+            for generator in [preview, exported] {
+                let frame = try await generator.image(at: time).image
+                XCTAssertGreaterThan(Set(frame.dataProvider!.data! as Data).count, 25, "Visible frame at \(seconds)")
+            }
+        }
+    }
+
+    @MainActor
     func testTransitionPixelsAndExportAgreement() async throws {
         let directory = try temporaryDirectory()
         let source = directory.appendingPathComponent("transition.mov")

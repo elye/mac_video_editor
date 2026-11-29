@@ -242,6 +242,40 @@ enum NativeSmoke {
         print("PREVIEW LIFECYCLE PASS: audio item/time/playback identity, undo/redo, rapid main/overlay custom speeds, moving decoded frames, seek readiness, source/empty cancellation, failure recovery")
     }
 
+    private static func fractionalTimingChecks(_ editor: EditorStore) async throws {
+        let original = editor.project
+        let media = original.media.first { $0.kind == .video }!
+        var fixture = Project()
+        fixture.media = original.media
+        fixture.clips = [Clip(mediaID: media.id, sourceOut: 5.725977604166669),
+                         Clip(mediaID: media.id, sourceOut: 1.6336)]
+        fixture.transitions = [ClipTransition(from: fixture.clips[0].id, to: fixture.clips[1].id,
+                                             style: .blurDissolve, durationFrames: 13)]
+        editor.edit("Fractional timing fixture") { $0 = fixture }
+        editor.selectClip(fixture.clips[1].id)
+        editor.updateClip(\.speed, 0.5, label: "Fractional timing speed")
+        editor.selectBoundary(after: fixture.clips[0].id)
+        editor.updateTransition(\.durationFrames, 12, label: "Fractional timing transition")
+        try await ready(editor)
+        let edited = editor.project
+        for position in [0.5, 5.25, 6.2] {
+            editor.seek(position)
+            try await Task.sleep(for: .milliseconds(150))
+            try await movingFrames(editor)
+        }
+        editor.rebuild(reload: true)
+        try await ready(editor)
+        editor.seek(0.5)
+        try await Task.sleep(for: .milliseconds(150))
+        try await movingFrames(editor)
+        try require(editor.project == edited, "Reload repairs fractional timing without changing edits")
+        editor.edit("Restore fractional timing fixture") { $0 = original }
+        if let clip = original.clips.first { editor.selectClip(clip.id) }
+        else if let audio = original.audio.first { editor.selectAudio(audio.id) }
+        try await ready(editor)
+        print("FRACTIONAL TIMING PASS: speed and transition-frame edits, moving frames before/during/after overlap, reload without lost settings")
+    }
+
     private static func readyAfterRecovery(_ editor: EditorStore) async throws {
         for _ in 0..<400 where editor.isBuilding { try await Task.sleep(for: .milliseconds(50)) }
         try await ready(editor)
@@ -407,6 +441,7 @@ enum NativeSmoke {
             try await lyricChecks(editor, window: window)
             try await exportChecks(editor, window: window)
             try await previewLifecycleChecks(editor)
+            try await fractionalTimingChecks(editor)
             if let error = editor.error { throw ProjectError.invalid(error) }
             print("NATIVE SMOKE PASS: timeline mouse editing, transitions/overlays, music-only lyrics/edit/history/save/reopen/playback, fail-closed offline recognition, desktop/compact layouts, export dialog, compact export, cancellation and destination preservation. Automatic transcription accuracy requires separate permission-enabled testing.")
             print("Evidence: \(directory.path)")
