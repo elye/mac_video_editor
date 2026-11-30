@@ -1,10 +1,27 @@
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import CoreText
 import Foundation
 
 /// Used on the compositor's serial queue. Cache glyphs, never individual animation frames.
 final class TextClipRenderer {
-    private let cache = NSCache<NSString, CIImage>()
+    private struct Cell {
+        var letter: Int
+        var word: Int
+        var bounds: CGRect
+        var crop: CGRect
+    }
+
+    private final class Layout {
+        let image: CIImage
+        let rows: [[Cell]]
+
+        init(image: CIImage, rows: [[Cell]]) {
+            self.image = image; self.rows = rows
+        }
+    }
+
+    private let cache = NSCache<NSString, Layout>()
 
     init() {
         cache.countLimit = 64
@@ -12,16 +29,21 @@ final class TextClipRenderer {
     }
 
     func glyphs(for clip: TextClip, canvas: CGSize) throws -> CIImage {
+        try layout(for: clip, canvas: canvas).image
+    }
+
+    private func layout(for clip: TextClip, canvas: CGSize) throws -> Layout {
         let key = "\(canvas.width):\(canvas.height):\(clip.size):\(clip.color.rawValue):\(clip.text)" as NSString
         if let cached = cache.object(forKey: key) { return cached }
-        let image = try rasterize(clip, canvas: canvas)
-        cache.setObject(image, forKey: key, cost: Int(image.extent.width * image.extent.height) * 4)
-        return image
+        let layout = try rasterize(clip, canvas: canvas)
+        cache.setObject(layout, forKey: key, cost: Int(layout.image.extent.width * layout.image.extent.height) * 4)
+        return layout
     }
 
     func image(for clip: TextClip, at time: Double, canvas: CGSize, poseOverride: TextPose?) throws -> CIImage? {
         guard time >= clip.start, time < clip.end, !clip.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let glyphs = try glyphs(for: clip, canvas: canvas)
+        let layout = try layout(for: clip, canvas: canvas)
+        let glyphs = layout.image
         let presentation = clip.presentation(at: time - clip.start, poseOverride: poseOverride)
         let pose = presentation.pose
         let transform = CGAffineTransform(translationX: pose.x * canvas.width, y: (1 - pose.y) * canvas.height)
@@ -32,9 +54,71 @@ final class TextClipRenderer {
         guard !visible.isEmpty else { return nil }
         let crop = visible.applying(CGAffineTransform(translationX: glyphs.extent.minX, y: glyphs.extent.minY)
             .scaledBy(x: glyphs.extent.width, y: glyphs.extent.height))
-        let image = glyphs.cropped(to: crop).transformed(by: transform)
+        var visibleGlyphs = glyphs.cropped(to: crop)
+        if let fade = presentation.wipeFade {
+            let bounds = glyphs.extent
+            let mask = try wipeMask(fade, layout: layout)
+            visibleGlyphs = visibleGlyphs.applyingFilter("CIBlendWithAlphaMask", parameters: [
+                kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: bounds),
+                kCIInputMaskImageKey: mask.cropped(to: bounds)
+            ])
+        }
+        let image = visibleGlyphs.transformed(by: transform)
         guard presentation.opacity < 1 else { return image }
         return image.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: presentation.opacity)])
+    }
+
+    private func wipeMask(_ fade: TextPresentation.WipeFade, layout: Layout) throws -> CIImage {
+        func ramp(in bounds: CGRect, progress: Double) throws -> CIImage {
+            let origin: CGPoint, travel: CGVector
+            switch fade.edge {
+            case .left: origin = CGPoint(x: bounds.minX, y: bounds.midY); travel = CGVector(dx: bounds.width, dy: 0)
+            case .right: origin = CGPoint(x: bounds.maxX, y: bounds.midY); travel = CGVector(dx: -bounds.width, dy: 0)
+            case .bottom: origin = CGPoint(x: bounds.midX, y: bounds.minY); travel = CGVector(dx: 0, dy: bounds.height)
+            case .top: origin = CGPoint(x: bounds.midX, y: bounds.maxY); travel = CGVector(dx: 0, dy: -bounds.height)
+            }
+            func point(_ offset: Double) -> CGPoint {
+                CGPoint(x: origin.x + offset * travel.dx, y: origin.y + offset * travel.dy)
+            }
+            let gradient = CIFilter.linearGradient()
+            gradient.point0 = point(2 * progress - 1); gradient.color0 = .black
+            gradient.point1 = point(2 * progress); gradient.color1 = .clear
+            guard let mask = gradient.outputImage else { throw ProjectError.invalid("Cannot render text wipe gradient.") }
+            return mask
+        }
+        if fade.grouping == .title { return try ramp(in: layout.image.extent, progress: fade.progress) }
+        let id: KeyPath<Cell, Int> = fade.grouping == .letter ? \.letter : \.word
+        var ranks = [Int: Int]()
+        for row in fade.edge == .bottom ? Array(layout.rows.reversed()) : layout.rows {
+            for cell in fade.edge == .right ? Array(row.reversed()) : row {
+                if ranks[cell[keyPath: id]] == nil { ranks[cell[keyPath: id]] = ranks.count }
+            }
+        }
+        let phase = fade.progress * Double(ranks.count)
+        let active = Int(phase)
+        var mask = CIImage(color: .clear).cropped(to: layout.image.extent)
+        let solid = CIImage(color: .black)
+        for row in layout.rows {
+            var completed = CGRect.null, i = 0
+            while i < row.count {
+                let cell = row[i], group = cell[keyPath: id]
+                var crop = cell.crop, bounds = cell.bounds
+                i += 1
+                while i < row.count && row[i][keyPath: id] == group {
+                    crop = crop.union(row[i].crop); bounds = bounds.union(row[i].bounds); i += 1
+                }
+                if let rank = ranks[group], rank < active {
+                    completed = completed.union(crop)
+                } else {
+                    if !completed.isNull { mask = solid.cropped(to: completed).composited(over: mask); completed = .null }
+                    if ranks[group] == active {
+                        mask = try ramp(in: bounds, progress: phase - Double(active)).cropped(to: crop).composited(over: mask)
+                    }
+                }
+            }
+            if !completed.isNull { mask = solid.cropped(to: completed).composited(over: mask) }
+        }
+        return mask
     }
 
 }
@@ -84,7 +168,7 @@ public final class TextLayerRenderer {
 }
 
 extension TextClipRenderer {
-    private func rasterize(_ clip: TextClip, canvas: CGSize) throws -> CIImage {
+    private func rasterize(_ clip: TextClip, canvas: CGSize) throws -> Layout {
         let color: CGColor
         switch clip.color {
         case .white: color = CGColor(gray: 1, alpha: 1)
@@ -112,8 +196,51 @@ extension TextClipRenderer {
             throw ProjectError.invalid("Cannot create the text clip bitmap.")
         }
         let path = CGPath(rect: CGRect(x: 1, y: 1, width: width - 2, height: height - 2), transform: nil)
-        CTFrameDraw(CTFramesetterCreateFrame(framesetter, CFRange(), path, nil), context)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRange(), path, nil)
+        CTFrameDraw(frame, context)
         guard let bitmap = context.makeImage() else { throw ProjectError.invalid("Cannot render text clip.") }
-        return CIImage(cgImage: bitmap)
+        return Layout(image: CIImage(cgImage: bitmap), rows: cells(in: frame, text: clip.text, width: width, height: height))
+    }
+
+    private func cells(in frame: CTFrame, text: String, width: Int, height: Int) -> [[Cell]] {
+        var units: [(letter: Int, word: Int)?] = [], word = 0, afterSpace = true
+        for character in text {
+            if afterSpace && !character.isWhitespace { word += 1 }
+            afterSpace = character.isWhitespace
+            let unit: (Int, Int)? = afterSpace ? nil : (units.count, word)
+            units += Array(repeating: unit, count: character.utf16.count)
+        }
+        let lines = CTFrameGetLines(frame) as! [CTLine]
+        guard !lines.isEmpty else { return [] }
+        var origins = Array(repeating: CGPoint.zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(), &origins)
+        let path = CTFrameGetPath(frame).boundingBox
+        var rows: [[Cell]] = []
+        var upper = CGFloat(height)
+        for (index, line) in lines.enumerated() {
+            let origin = origins[index]
+            var ascent: CGFloat = 0, descent: CGFloat = 0
+            _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+            let baseline = origin.y + path.minY
+            let lower = index == lines.count - 1 ? 0 : (baseline - descent).rounded()
+            var spans: [Int: CGRect] = [:]
+            CTLineEnumerateCaretOffsets(line) { x, offset, _, _ in
+                guard units.indices.contains(offset), let unit = units[offset] else { return }
+                let point = CGRect(x: path.minX + origin.x + x, y: baseline - descent, width: 0, height: ascent + descent)
+                spans[unit.letter] = (spans[unit.letter] ?? .null).union(point)
+            }
+            let ordered = spans.filter { $0.value.width > 0 }.sorted { $0.value.minX < $1.value.minX }
+            var row: [Cell] = [], left: CGFloat = 0
+            for (i, entry) in ordered.enumerated() {
+                let right = i + 1 == ordered.count ? CGFloat(width) : ((entry.value.maxX + ordered[i + 1].value.minX) / 2).rounded()
+                if let unit = units[entry.key] {
+                    row.append(Cell(letter: unit.letter, word: unit.word, bounds: entry.value,
+                                    crop: CGRect(x: left, y: lower, width: right - left, height: upper - lower)))
+                }
+                left = right
+            }
+            rows.append(row); upper = lower
+        }
+        return rows
     }
 }

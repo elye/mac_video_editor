@@ -151,6 +151,12 @@ extension EditorStore {
         editSelectedTextFrame("Text effect fade") { if enter { $0.fadeOnEnter = enabled } else { $0.fadeOnExit = enabled } }
     }
 
+    func changeTextWipeGrouping(enter: Bool, grouping: TextWipeGrouping) {
+        editSelectedTextFrame("Text wipe grouping") {
+            if enter { $0.enterWipeGrouping = grouping } else { $0.exitWipeGrouping = grouping }
+        }
+    }
+
     func changeTextEasing(arrive: Bool, curve: FramingEasing) {
         editSelectedTextFrame("Text motion curve") { if arrive { $0.arrive = curve } else { $0.depart = curve } }
     }

@@ -8,7 +8,7 @@ public enum TextAnimation: String, Codable, CaseIterable, Sendable {
     }
 
     public enum Style: String, CaseIterable { case none, fade, pop, slide, wipe }
-    public enum Edge: String, CaseIterable { case left, right, top, bottom }
+    public enum Edge: String, CaseIterable, Sendable { case left, right, top, bottom }
 
     public var style: Style {
         switch self {
@@ -52,6 +52,18 @@ public enum TextColor: String, Codable, CaseIterable, Sendable {
     case white, yellow, black
 }
 
+public enum TextWipeGrouping: String, Codable, CaseIterable, Sendable {
+    case title, word, letter
+
+    public var label: String {
+        switch self {
+        case .title: return "All at once"
+        case .word: return "Word by word"
+        case .letter: return "Letter by letter"
+        }
+    }
+}
+
 public struct TextPose: Codable, Equatable, Sendable {
     public var x: Double
     public var y: Double
@@ -82,6 +94,8 @@ public struct TextKeyframe: Identifiable, Codable, Equatable, Sendable {
     public var exitCurve: FramingEasing?
     public var fadeOnEnter = false
     public var fadeOnExit = false
+    public var enterWipeGrouping: TextWipeGrouping = .title
+    public var exitWipeGrouping: TextWipeGrouping = .title
 
     public init(id: UUID = UUID(), time: Double, pose: TextPose, enter: TextAnimation = .none, exit: TextAnimation = .none) {
         self.id = id; self.time = time; self.pose = pose; self.enter = enter; self.exit = exit
@@ -104,10 +118,19 @@ public struct TextKeyframe: Identifiable, Codable, Equatable, Sendable {
         exitCurve = try c.decodeIfPresent(FramingEasing.self, forKey: .exitCurve)
         fadeOnEnter = try c.decodeIfPresent(Bool.self, forKey: .fadeOnEnter) ?? false
         fadeOnExit = try c.decodeIfPresent(Bool.self, forKey: .fadeOnExit) ?? false
+        enterWipeGrouping = try c.decodeIfPresent(TextWipeGrouping.self, forKey: .enterWipeGrouping) ?? .title
+        exitWipeGrouping = try c.decodeIfPresent(TextWipeGrouping.self, forKey: .exitWipeGrouping) ?? .title
     }
 }
 
 public struct TextPresentation: Equatable, Sendable {
+    struct WipeFade: Equatable, Sendable {
+        var edge: TextAnimation.Edge
+        var progress: Double
+        var grouping: TextWipeGrouping
+    }
+
+    var wipeFade: WipeFade?
     public var pose: TextPose
     public var opacity: Double
     // Normalized Core Image coordinates within the unrotated title bitmap.
@@ -267,13 +290,12 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
             let curve = (exiting ? exitKey?.exitCurve : enterKey?.enterCurve) ?? effect.defaultEffectCurve
             let remaining = curve.accelerating(1 - max(0, rawProgress))
             let progress = 1 - remaining
-            if (effect.style == .slide || effect.style == .wipe) && (exiting ? exitKey?.fadeOnExit : enterKey?.fadeOnEnter) == true {
-                result.opacity *= progress
-            }
+            let fades = (exiting ? exitKey?.fadeOnExit : enterKey?.fadeOnEnter) == true
             switch effect {
             case .none: break
             case .fade: result.opacity *= max(0, progress)
             case .slideUp, .slideDown, .slideLeft, .slideRight:
+                if fades { result.opacity *= progress }
                 let offset = (exiting ? -0.15 : 0.15) * remaining
                 switch effect {
                 case .slideUp: result.pose.y += offset
@@ -283,6 +305,11 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
                 }
             case .wipeLeft, .wipeRight, .wipeUp, .wipeDown:
                 let p = max(0, progress)
+                if fades && p > 0 {
+                    result.wipeFade = .init(edge: effect.edge(enter: !exiting), progress: p,
+                                            grouping: (exiting ? exitKey?.exitWipeGrouping : enterKey?.enterWipeGrouping) ?? .title)
+                    return
+                }
                 switch effect {
                 case .wipeRight, .wipeLeft:
                     result.visibleRect = CGRect(x: (effect == .wipeLeft) != exiting ? 1 - p : 0, y: 0, width: p, height: 1)

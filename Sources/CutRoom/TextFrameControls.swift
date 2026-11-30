@@ -47,6 +47,12 @@ struct TextFrameControls: View {
                             }
                             Toggle(enter ? "Also fade in" : "Also fade out", isOn: Binding(get: { enter ? key.fadeOnEnter : key.fadeOnExit },
                                 set: { editor.changeTextEffectFade(enter: enter, enabled: $0) }))
+                            if effect.style == .wipe && (enter ? key.fadeOnEnter : key.fadeOnExit) {
+                                Picker("Gradient", selection: Binding(get: { enter ? key.enterWipeGrouping : key.exitWipeGrouping },
+                                    set: { editor.changeTextWipeGrouping(enter: enter, grouping: $0) })) {
+                                    ForEach(TextWipeGrouping.allCases, id: \.self) { Text($0.label).tag($0) }
+                                }
+                            }
                         }
                         if effect != .none {
                             Picker(enter ? "Enter curve" : "Exit curve", selection: Binding(get: {

@@ -21,20 +21,103 @@ final class TextClipTests: XCTestCase {
                 title.keyframes[0].enterCurve = curve; title.keyframes[1].exitCurve = curve
                 title.keyframes[0].fadeOnEnter = true; title.keyframes[1].fadeOnExit = false
                 let enter = title.presentation(at: 0.5), exit = title.presentation(at: 3.5)
-                XCTAssertEqual(enter.opacity, 1 - remaining, accuracy: 1e-10)
                 XCTAssertEqual(exit.opacity, 1)
                 if style == .slide {
+                    XCTAssertEqual(enter.opacity, 1 - remaining, accuracy: 1e-10)
                     XCTAssertEqual(enter.pose.x, 0.5 - 0.15 * remaining, accuracy: 1e-10)
                     XCTAssertEqual(exit.pose.x, 0.5 + 0.15 * remaining, accuracy: 1e-10)
                 } else {
-                    XCTAssertEqual(enter.visibleRect.width, 1 - remaining, accuracy: 1e-10)
+                    XCTAssertEqual(try XCTUnwrap(enter.wipeFade).progress, 1 - remaining, accuracy: 1e-10)
                     XCTAssertEqual(exit.visibleRect.width, 1 - remaining, accuracy: 1e-10)
                 }
                 title.keyframes[1].fadeOnExit = true
                 let reopened = try JSONDecoder().decode(TextClip.self, from: JSONEncoder().encode(title))
-                XCTAssertEqual(reopened.presentation(at: 3.5).opacity, 1 - remaining, accuracy: 1e-10)
+                let faded = reopened.presentation(at: 3.5)
+                XCTAssertEqual(faded.wipeFade?.progress ?? faded.opacity, 1 - remaining, accuracy: 1e-10)
             }
         }
+    }
+
+    func testWipeFadeVariesLinearlyAcrossGlyphInkOnBothEntryAndExit() throws {
+        var title = TextClip(start: 0, duration: 4)
+        title.text = "L L"
+        title.resetAppearance()
+        title.size = 0.4
+        title.keyframes[0].enterDuration = 1; title.keyframes[1].exitDuration = 1
+        title.keyframes[0].fadeOnEnter = true; title.keyframes[1].fadeOnExit = true
+        let renderer = TextClipRenderer(), canvas = CGSize(width: 320, height: 180), context = CIContext()
+        let bounds = try renderer.glyphs(for: title, canvas: canvas).extent
+        func pixels(_ time: Double) throws -> [UInt8] {
+            let image = try XCTUnwrap(renderer.image(for: title, at: time, canvas: canvas, poseOverride: nil))
+            var bytes = [UInt8](repeating: 0, count: 320 * 180 * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 320 * 4, bounds: CGRect(origin: .zero, size: canvas),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return bytes
+        }
+        let full = try pixels(2)
+        let ink = (0..<(320 * 180)).filter { full[$0 * 4 + 3] == 255 }
+        XCTAssertGreaterThan(ink.count, 100)
+        for edge in TextAnimation.Edge.allCases {
+            title.keyframes[0].enter = TextAnimation(style: .wipe, edge: edge, enter: true)
+            title.keyframes[1].exit = TextAnimation(style: .wipe, edge: edge, enter: false)
+            for time in [0.5, 3.5] {
+                let faded = try pixels(time)
+                var maxError = 0.0
+                for i in ink {
+                    let x = (Double(i % 320) + 0.5 - 160) / bounds.width
+                    let y = (Double(i / 320) + 0.5 - 90) / bounds.height
+                    let offset: Double
+                    switch edge {
+                    case .left: offset = -x
+                    case .right: offset = x
+                    case .top: offset = -y
+                    case .bottom: offset = y
+                    }
+                    maxError = max(maxError, abs(Double(faded[i * 4 + 3]) / 255 - (0.5 + offset)))
+                }
+                XCTAssertLessThan(maxError, 0.03, "\(edge) at \(time)s")
+            }
+        }
+    }
+
+    func testGroupedWipeCompletesOneLetterOrWordAtATime() throws {
+        var title = TextClip(start: 0, duration: 4)
+        title.resetAppearance()
+        title.text = "LL LL"; title.size = 0.3
+        title.keyframes[0].enter = .wipeRight; title.keyframes[1].exit = .wipeRight
+        title.keyframes[0].enterDuration = 1; title.keyframes[1].exitDuration = 1
+        title.keyframes[0].fadeOnEnter = true; title.keyframes[1].fadeOnExit = true
+        title.keyframes[0].enterWipeGrouping = .letter; title.keyframes[1].exitWipeGrouping = .word
+        title = try JSONDecoder().decode(TextClip.self, from: JSONEncoder().encode(title))
+        let renderer = TextClipRenderer(), canvas = CGSize(width: 320, height: 180), context = CIContext()
+        func pixels(_ time: Double) throws -> [UInt8] {
+            let image = try XCTUnwrap(renderer.image(for: title, at: time, canvas: canvas, poseOverride: nil))
+            var bytes = [UInt8](repeating: 0, count: 320 * 180 * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 320 * 4, bounds: CGRect(origin: .zero, size: canvas),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return bytes
+        }
+        let full = try pixels(2)
+        var letters = [[Int]](), inkInPreviousColumn = false
+        for x in 0..<320 {
+            let ink = (0..<180).map { ($0 * 320 + x) * 4 + 3 }.filter { full[$0] == 255 }
+            if !ink.isEmpty {
+                if !inkInPreviousColumn { letters.append([]) }
+                letters[letters.count - 1] += ink
+            }
+            inkInPreviousColumn = !ink.isEmpty
+        }
+        XCTAssertEqual(letters.count, 4)
+        func means(_ time: Double) throws -> [Int] {
+            let frame = try pixels(time)
+            return letters.map { ink in ink.reduce(0) { $0 + Int(frame[$1]) } / ink.count }
+        }
+        XCTAssertEqual(try means(0.25), [255, 0, 0, 0])
+        XCTAssertEqual(try means(3.5), [0, 0, 255, 255])
+        let partial = try means(3.75)
+        XCTAssertEqual(Array(partial.prefix(2)), [0, 0])
+        XCTAssertGreaterThan(try XCTUnwrap(partial.last), partial[2])
+        XCTAssertGreaterThan(partial[2], 0)
     }
 
     func testIndependentBoundaryLinksFollowTheVisibleRowAndSurviveReload() throws {
