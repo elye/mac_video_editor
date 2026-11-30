@@ -15,7 +15,8 @@ extension EditorStore {
             error = "Choose a time before the end of the video to add text."
             return
         }
-        let clip = TextClip(start: start, duration: project.clips.isEmpty ? 3 : min(3, project.duration - start))
+        var clip = TextClip(start: start, duration: project.clips.isEmpty ? 3 : min(3, project.duration - start))
+        clip.materializeCenterFrame()
         if atomicEdit("Add text", { $0.textClips.append(clip) }) { selectText(clip.id, at: start) }
     }
 
@@ -25,10 +26,12 @@ extension EditorStore {
         selectedOverlayID = nil
         selectedAudioID = nil
         selectedBoundaryFrom = nil
-        selectedTextKeyID = nil
         selectedTextID = id
         let visibleEnd = min(project.duration, clip.start + clip.duration)
         let position = time ?? min(project.duration, (clip.start + visibleEnd) / 2)
+        if !clip.editableFrames.contains(where: { $0.id == selectedTextKeyID }) {
+            selectedTextKeyID = clip.editableFrames.min { abs($0.time - (position - clip.start)) < abs($1.time - (position - clip.start)) }?.id
+        }
         if sourceName != nil { playhead = position; rebuild() }
         else { seek(position) }
     }
@@ -82,11 +85,6 @@ extension EditorStore {
         }), let rightID { selectText(rightID, at: time) }
     }
 
-    func textEditTime(_ clip: TextClip) -> Double {
-        if let key = clip.keyframes.first(where: { $0.id == selectedTextKeyID }) { return key.time }
-        return min(clip.duration, max(0, playhead - clip.start))
-    }
-
     func selectTextFrame(_ clip: TextClip, key: TextKeyframe) {
         player.pause()
         isPlaying = false
@@ -97,36 +95,51 @@ extension EditorStore {
 
     func addTextFrame(_ id: UUID, at time: Double) {
         guard let clip = project.textClips.first(where: { $0.id == id }) else { return }
-        editTextPose(id, at: time, pose: clip.pose(at: time))
-        if let clip = project.textClips.first(where: { $0.id == id }),
-           let key = clip.keyframes.first(where: { $0.id == selectedTextKeyID }) { selectTextFrame(clip, key: key) }
-    }
-
-    func editTextPose(_ id: UUID, at time: Double, pose: TextPose) {
-        var keyID: UUID?
-        if atomicEdit("Edit text frame", { project in
+        if let existing = clip.editableFrames.first(where: { abs($0.time - time) < 1.0 / 1200 }) {
+            selectTextFrame(clip, key: existing)
+            return
+        }
+        var newID: UUID?
+        if atomicEdit("Add text frame", { project in
             guard let i = project.textClips.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text clip no longer exists.") }
-            keyID = try project.textClips[i].setKeyframe(at: time, pose: pose)
-        }) {
-            if selectedTextID != id { selectText(id, at: (project.textClips.first { $0.id == id }?.start ?? 0) + time) }
-            selectedTextKeyID = keyID
+            project.textClips[i].materializeCenterFrame()
+            newID = try project.textClips[i].setKeyframe(at: time, pose: clip.pose(at: time))
+        }), let updated = project.textClips.first(where: { $0.id == id }), let key = updated.keyframes.first(where: { $0.id == newID }) {
+            selectTextFrame(updated, key: key)
         }
     }
 
-    func changeTextAnimation(_ id: UUID, at time: Double, enter: Bool, preset: TextAnimation) {
-        var keyID: UUID?
-        if atomicEdit("Text frame animation", { project in
+    private func editSelectedTextFrame(_ label: String, _ apply: (inout TextKeyframe) -> Void) {
+        guard let id = selectedTextID, let frame = selectedTextKeyID else { return }
+        atomicEdit(label) { project in
             guard let i = project.textClips.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text clip no longer exists.") }
-            var clip = project.textClips[i]
-            let frame = try clip.setKeyframe(at: time, pose: clip.pose(at: time))
-            guard let index = clip.keyframes.firstIndex(where: { $0.id == frame }) else { throw ProjectError.invalid("Text frame no longer exists.") }
-            if enter { clip.keyframes[index].enter = preset } else { clip.keyframes[index].exit = preset }
-            keyID = frame
-            project.textClips[i] = clip
-        }) { selectedTextKeyID = keyID }
+            project.textClips[i].materializeCenterFrame()
+            guard let k = project.textClips[i].keyframes.firstIndex(where: { $0.id == frame }) else { throw ProjectError.invalid("Text frame no longer exists.") }
+            apply(&project.textClips[i].keyframes[k])
+        }
+    }
+
+    func editTextPose(_ pose: TextPose) { editSelectedTextFrame("Edit text frame") { $0.pose = pose } }
+
+    func changeTextAnimation(enter: Bool, preset: TextAnimation) {
+        editSelectedTextFrame("Text frame animation") { if enter { $0.enter = preset } else { $0.exit = preset } }
+    }
+
+    func moveTextFrame(_ clip: TextClip, key: TextKeyframe, to time: Double) {
+        selectTextFrame(clip, key: key)
+        editSelectedTextFrame("Move text frame") { $0.time = time }
+        if let updated = selectedText, let frame = updated.editableFrames.first(where: { $0.id == key.id }) { selectTextFrame(updated, key: frame) }
+    }
+
+    func resetTextAppearance(_ id: UUID) {
+        if atomicEdit("Reset text appearance", { project in
+            guard let i = project.textClips.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text clip no longer exists.") }
+            project.textClips[i].resetAppearance()
+        }), let clip = selectedText, let key = clip.keyframes.first { selectTextFrame(clip, key: key) }
     }
 
     func removeTextFrame(_ id: UUID, key: TextKeyframe) {
+        guard selectedText?.keyframes.count ?? 0 > 1 else { return }
         atomicEdit("Remove text frame") { project in
             guard let i = project.textClips.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text clip no longer exists.") }
             try project.textClips[i].removeKeyframe(id: key.id)

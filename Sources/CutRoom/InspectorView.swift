@@ -124,7 +124,12 @@ struct InspectorView: View {
         Text("Timeline text").font(.headline)
         TextField("Text", text: textBinding(clip, \.text, "Edit text"), axis: .vertical)
             .lineLimit(2...5).textFieldStyle(.roundedBorder)
-        TextFrameControls(editor: editor, clip: clip)
+        section("Appearance") {
+            TextFrameControls(editor: editor, clip: clip).id(clip.id)
+            Picker("Color", selection: textBinding(clip, \.color, "Text color")) {
+                ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }
+            }
+        }
         section("Movie timing") {
             LabeledContent("Start (s)") {
                 TextField("Start seconds", value: textBinding(clip, \.start, "Text start"), format: .number)
@@ -137,12 +142,6 @@ struct InspectorView: View {
             if !editor.project.clips.isEmpty && clip.start + clip.duration > editor.project.duration {
                 Label("Text outside the movie range is not played or exported.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
-            }
-        }
-        section("Appearance") {
-            numeric("Size", value: textBinding(clip, \.size, "Text size"), range: 0.02...0.25, suffix: "× H")
-            Picker("Color", selection: textBinding(clip, \.color, "Text color")) {
-                ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }
             }
         }
     }

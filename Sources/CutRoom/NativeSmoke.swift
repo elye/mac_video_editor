@@ -13,6 +13,7 @@ enum NativeSmoke {
     static weak var framingRailView: NSView?
     static var textStrips: [UUID: NSView] = [:]
     static weak var textMenuView: NSView?
+    static var textFrameRails: [UUID: NSView] = [:]
     static var framingSliderViews: [String: NSView] = [:]
     static var framingPreviewImage: CGImage?
     static var framingPreviewPose: FramingTransform?
@@ -646,6 +647,8 @@ enum NativeSmoke {
         editor.seek(0.5)
         editor.addText()
         guard let title = editor.selectedText else { throw ProjectError.invalid("Adding text did not select a title") }
+        try require(title.keyframes.count == 1 && title.keyframes[0].time == title.duration / 2 && editor.selectedTextKeyID == title.keyframes[0].id,
+                    "New title starts with a selected midpoint dot")
         try require(abs(title.start - 0.5) < 0.001 && editor.selectedClip == nil, "Text is independent of the selected video")
         try await ready(editor)
         try require(abs(editor.playhead - title.start) < 0.001, "Adding text leaves its leading edge at the playhead")
@@ -724,9 +727,13 @@ enum NativeSmoke {
         pose.x = 0.72
         pose.zoom = 1.4
         pose.rotation = 18
-        editor.editTextPose(first.id, at: 1, pose: pose)
-        editor.changeTextAnimation(first.id, at: 1, enter: true, preset: .fade)
-        editor.changeTextAnimation(first.id, at: 1, enter: false, preset: .pop)
+        editor.editTextPose(pose)
+        let frameCount = editor.selectedText!.keyframes.count
+        editor.seek(first.start + 0.3)
+        editor.changeTextAnimation(enter: true, preset: .fade)
+        editor.changeTextAnimation(enter: false, preset: .pop)
+        try require(editor.selectedText!.keyframes.count == frameCount, "Scrubbing and changing effects never add a dot")
+        editor.seek(first.start + 1)
         let frame = editor.selectedText?.keyframes.first(where: { abs($0.time - 1) < 0.00001 })
         try require(frame?.pose == pose && frame?.enter == .fade && frame?.exit == .pop, "Transform and independent effects stay on the selected frame")
         try await Task.sleep(for: .milliseconds(150))
@@ -738,6 +745,7 @@ enum NativeSmoke {
         let beforeDrag = editor.project
         try await mouse(previewWindow, type: .leftMouseDown, at: dragStart)
         try await mouse(previewWindow, type: .leftMouseDragged, at: dragEnd)
+        try require((editor.textPoseDraft?.x ?? 1) < pose.x, "Inspector receives live viewer drag before release")
         try require(editor.project == beforeDrag, "Viewer previews without mutating history during drag")
         try await mouse(previewWindow, type: .leftMouseUp, at: dragEnd)
         try require((editor.selectedText?.pose(at: 1).x ?? 1) < pose.x, "Dragging the title in the viewer moves its key")
@@ -759,6 +767,31 @@ enum NativeSmoke {
             editor.undo()
             try require(editor.project == beforeDrag, "Viewer handle edit is one undo step")
         }
+        previewWindow.setContentSize(NSSize(width: 1440, height: 900))
+        try await Task.sleep(for: .milliseconds(200))
+        guard let rail = textFrameRails[first.id], let slider = framingSliderViews["Horizontal (%)"], rail.window != nil, slider.window != nil, let selected = editor.selectedTextKeyID else {
+            try capture(previewWindow, to: directory.appendingPathComponent("text-inspector.png"))
+            throw ProjectError.invalid("Inspector frame rail, transform slider or selection missing")
+        }
+        rail.scrollToVisible(rail.bounds)
+        try await Task.sleep(for: .milliseconds(150))
+        let x = 8 + (rail.bounds.width - 16) / first.duration
+        let dot = rail.convert(CGPoint(x: x, y: rail.bounds.midY), to: nil)
+        let earlier = CGPoint(x: dot.x - (rail.bounds.width - 16) / first.duration * 0.3, y: dot.y)
+        try await mouse(previewWindow, type: .leftMouseDown, at: dot)
+        try await mouse(previewWindow, type: .leftMouseDragged, at: earlier)
+        try await mouse(previewWindow, type: .leftMouseUp, at: earlier)
+        try require(editor.selectedTextKeyID == selected && abs((editor.selectedText?.keyframes.first { $0.id == selected }?.time ?? 0) - 0.7) < 0.04, "Dragging the selected dot retimes it")
+        slider.scrollToVisible(slider.bounds)
+        try await Task.sleep(for: .milliseconds(150))
+        let left = slider.convert(CGPoint(x: slider.bounds.width * 0.72, y: slider.bounds.midY), to: nil)
+        let right = slider.convert(CGPoint(x: slider.bounds.width * 0.87, y: slider.bounds.midY), to: nil)
+        try await mouse(previewWindow, type: .leftMouseDown, at: left)
+        try await mouse(previewWindow, type: .leftMouseDragged, at: right)
+        try require((editor.textPoseDraft?.x ?? 0) > 0.8, "Appearance slider updates preview draft before release")
+        try await mouse(previewWindow, type: .leftMouseUp, at: right)
+        try require((editor.selectedText?.keyframes.first { $0.id == selected }?.pose.x ?? 0) > 0.8 && editor.textPoseDraft == nil,
+                    "Appearance slider commits to the selected dot")
         editor.togglePlayback()
         try await Task.sleep(for: .milliseconds(100))
         let playingFrom = editor.player.currentTime().seconds
@@ -767,6 +800,11 @@ enum NativeSmoke {
         try require(editor.player.currentItem === baseItem && editor.player.rate > 0 && editor.player.currentTime().seconds > playingFrom,
                     "Editing a title does not interrupt the playing movie")
         editor.togglePlayback()
+        editor.resetTextAppearance(first.id)
+        guard let reset = editor.selectedText, let center = reset.keyframes.first else { throw ProjectError.invalid("Reset lost the title") }
+        try require(reset.keyframes.count == 1 && center.time == reset.duration / 2 && center.pose == TextPose() &&
+                    editor.selectedTextKeyID == center.id && center.enter == .none && center.exit == .none && reset.text == "Live text",
+                    "Reset preserves wording and selects one default midpoint dot")
     }
 
     static func run(_ editor: EditorStore) async {

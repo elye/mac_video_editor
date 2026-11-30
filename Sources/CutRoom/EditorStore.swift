@@ -15,9 +15,10 @@ final class EditorStore: ObservableObject {
     @Published var selectedAudioID: UUID?
     @Published var selectedOverlayID: UUID?
     @Published var selectedTextID: UUID? {
-        didSet { if selectedTextID != oldValue { selectedTextKeyID = nil } }
+        didSet { if selectedTextID != oldValue { selectedTextKeyID = nil; textPoseDraft = nil } }
     }
     @Published var selectedTextKeyID: UUID?
+    @Published var textPoseDraft: TextPose?
     @Published var lyricEditorID: UUID?
     @Published var lyricProgress: Double?
     @Published var selectedBoundaryFrom: UUID?
@@ -364,7 +365,9 @@ final class EditorStore: ObservableObject {
         if !project.audio.contains(where: { $0.id == selectedAudioID }) { selectedAudioID = nil }
         if !project.overlays.contains(where: { $0.id == selectedOverlayID }) { selectedOverlayID = nil }
         if selectedTextID != nil && selectedText == nil { selectedTextID = nil }
-        if let key = selectedTextKeyID, selectedText?.keyframes.contains(where: { $0.id == key }) != true { selectedTextKeyID = nil }
+        if let clip = selectedText, !clip.editableFrames.contains(where: { $0.id == selectedTextKeyID }) {
+            selectedTextKeyID = clip.editableFrames.min { abs($0.time - (playhead - clip.start)) < abs($1.time - (playhead - clip.start)) }?.id
+        }
         if framingClip == nil { showFramingEditor = false; selectedFramingID = nil }
         if let from = selectedBoundaryFrom, nextClip(after: from) == nil { selectedBoundaryFrom = nil }
         do {
@@ -762,7 +765,6 @@ final class EditorStore: ObservableObject {
 
     func seek(_ seconds: Double) {
         guard seconds.isFinite else { return }
-        if selectedTextKeyID != nil { selectedTextKeyID = nil }
         let position = max(0, min(seconds, previewDuration))
         playhead = position
         seekRevision += 1
@@ -774,7 +776,6 @@ final class EditorStore: ObservableObject {
         guard !isBuilding, player.currentItem?.status == .readyToPlay else { return }
         if player.rate != 0 { player.pause(); isPlaying = false }
         else {
-            selectedTextKeyID = nil
             if playhead >= previewDuration - 0.04 { seek(0) }
             player.play()
             isPlaying = true

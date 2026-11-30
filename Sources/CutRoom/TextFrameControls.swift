@@ -4,64 +4,101 @@ import CutRoomCore
 struct TextFrameControls: View {
     @ObservedObject var editor: EditorStore
     let clip: TextClip
-    private var local: Double { editor.textEditTime(clip) }
-    private var key: TextKeyframe? { clip.keyframes.first { abs($0.time - local) < 1.0 / 1200 } }
-    private var inRange: Bool {
-        editor.sourceName == nil && editor.playhead >= clip.start && editor.playhead <= clip.start + clip.duration
-    }
+    @State private var drag: (id: UUID, time: Double)?
+    private var cursor: Double { editor.playhead - clip.start }
+    private var frames: [TextKeyframe] { clip.editableFrames }
+    private var key: TextKeyframe? { frames.first { $0.id == editor.selectedTextKeyID } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Text frames").font(.headline)
-            Text("Position the playhead, then add a frame or drag the text in the movie preview.")
-                .font(.caption).foregroundStyle(.secondary)
-            if !clip.keyframes.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack {
-                        ForEach(clip.keyframes) { frame in
-                            Button { editor.selectTextFrame(clip, key: frame) } label: {
-                                Label(timecode(frame.time), systemImage: frame.id == key?.id ? "diamond.fill" : "diamond")
-                            }.font(.caption).help("Select frame \(timecode(frame.time)) into this title")
+            Text("Text frames").font(.subheadline)
+            rail
+            HStack {
+                Button("Add at Playhead") { editor.addTextFrame(clip.id, at: cursor) }
+                    .disabled(!(0...clip.duration).contains(cursor) || frames.contains { abs($0.time - cursor) < 1.0 / 1200 })
+                Button("Remove") { if let key { editor.removeTextFrame(clip.id, key: key) } }
+                    .disabled(frames.count == 1 || key == nil)
+            }
+            if let key {
+                Text("Selected: \(timecode(drag?.time ?? key.time))").foregroundStyle(.secondary)
+                slider("Horizontal", \.x, 0...1, key, factor: 100, unit: "%")
+                slider("Vertical", \.y, 0...1, key, factor: 100, unit: "%")
+                slider("Size", \.zoom, 0.1...10, key, factor: clip.size * 100, unit: "% H")
+                slider("Rotation", \.rotation, -360...360, key, factor: 1, unit: "°")
+                ForEach([true, false], id: \.self) { enter in
+                    Picker(enter ? "Enter" : "Exit", selection: Binding(get: { enter ? key.enter : key.exit },
+                        set: { editor.changeTextAnimation(enter: enter, preset: $0) })) {
+                        ForEach(TextAnimation.allCases, id: \.self) { effect in
+                            Text(effect == .slideUp ? "Slide Up" : effect.rawValue.capitalized).tag(effect)
                         }
                     }
                 }
             }
-            HStack {
-                Button("Add Frame Here") { editor.addTextFrame(clip.id, at: local) }
-                    .disabled(!inRange || key != nil)
-                if let key {
-                    Button("Remove Frame") { editor.removeTextFrame(clip.id, key: key) }
-                }
-            }
-            Group {
-                poseField("Horizontal (0–1)", \.x)
-                poseField("Vertical (0–1)", \.y)
-                poseField("Zoom", \.zoom)
-                poseField("Rotation (°)", \.rotation)
-                animationPicker("Enter", enter: true)
-                animationPicker("Exit", enter: false)
-            }.disabled(!inRange)
+            Button("Reset Appearance") { editor.resetTextAppearance(clip.id) }
+                .help("Restore default color, size, position, rotation and animations with one dot at the midpoint. Keeps the text and timing.")
         }.font(.caption)
     }
 
-    private func poseField(_ title: String, _ path: WritableKeyPath<TextPose, Double>) -> some View {
-        LabeledContent(title) {
-            TextField(title, value: Binding(get: { clip.pose(at: local)[keyPath: path] }, set: {
-                var pose = clip.pose(at: local)
-                pose[keyPath: path] = $0
-                editor.editTextPose(clip.id, at: local, pose: pose)
-            }), format: .number.precision(.fractionLength(0...3))).frame(width: 72)
+    private func slider(_ label: String, _ path: WritableKeyPath<TextPose, Double>, _ range: ClosedRange<Double>,
+                        _ frame: TextKeyframe, factor: Double, unit: String) -> some View {
+        func pose(_ value: Double) -> TextPose {
+            var changed = frame.pose
+            changed[keyPath: path] = min(range.upperBound, max(range.lowerBound, value / factor))
+            return changed
+        }
+        return FramingNumberControl(title: "\(label) (\(unit))", value: (editor.textPoseDraft ?? frame.pose)[keyPath: path] * factor,
+                                    range: (range.lowerBound * factor)...(range.upperBound * factor), preview: { value in
+            if editor.textPoseDraft == nil { editor.selectTextFrame(clip, key: frame) }
+            editor.textPoseDraft = pose(value)
+        }) { value in
+            if editor.textPoseDraft == nil { editor.selectTextFrame(clip, key: frame) }
+            editor.editTextPose(pose(value))
+            editor.textPoseDraft = nil
         }
     }
 
-    private func animationPicker(_ title: String, enter: Bool) -> some View {
-        Picker(title, selection: Binding(get: {
-            if let key { return enter ? key.enter : key.exit }
-            return clip.keyframes.isEmpty && (enter || clip.animation == .fade) ? clip.animation : .none
-        }, set: { editor.changeTextAnimation(clip.id, at: local, enter: enter, preset: $0) })) {
-            ForEach(TextAnimation.allCases, id: \.self) { preset in
-                Text(preset == .slideUp ? "Slide Up" : preset.rawValue.capitalized).tag(preset)
+    private var rail: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width - 16)
+            ZStack(alignment: .leading) {
+                Capsule().fill(.secondary.opacity(0.5)).frame(height: 3).padding(.horizontal, 8)
+                Rectangle().fill(.clear).contentShape(Rectangle()).gesture(DragGesture(minimumDistance: 0).onChanged {
+                    editor.seek(clip.start + min(1, max(0, ($0.location.x - 8) / width)) * clip.duration)
+                })
+                Rectangle().fill(.secondary).frame(width: 2, height: 22)
+                    .offset(x: 7 + width * min(1, max(0, cursor / clip.duration))).allowsHitTesting(false)
+                ForEach(frames) { frame in
+                    let time = drag.flatMap { $0.id == frame.id ? $0.time : nil } ?? frame.time
+                    Circle().fill(key?.id == frame.id ? Color.yellow : studioAccent)
+                        .frame(width: 10, height: 10).frame(width: 16, height: 28).contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("textFrameRail"))
+                            .onChanged { value in
+                                guard abs(value.translation.width) > 2 else { return }
+                                drag = (frame.id, boundedTime(frame, frame.time + value.translation.width / width * clip.duration))
+                            }.onEnded { _ in
+                                if let drag, drag.id == frame.id { editor.moveTextFrame(clip, key: frame, to: drag.time) }
+                                else { editor.selectTextFrame(clip, key: frame) }
+                                drag = nil
+                            })
+                        .accessibilityLabel("Text frame at \(timecode(time))")
+                        .accessibilityAddTraits(.isButton).accessibilityAction { editor.selectTextFrame(clip, key: frame) }
+                        .accessibilityAdjustableAction { direction in
+                            editor.moveTextFrame(clip, key: frame, to: boundedTime(frame, frame.time + (direction == .increment ? 0.1 : -0.1)))
+                        }
+                        .offset(x: width * time / clip.duration)
+                }
+            }.coordinateSpace(name: "textFrameRail")
+        }.frame(height: 28)
+        .overlay {
+            if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
+                FramingControlProbe { NativeSmoke.textFrameRails[clip.id] = $0 }.allowsHitTesting(false)
             }
         }
+    }
+
+    private func boundedTime(_ frame: TextKeyframe, _ time: Double) -> Double {
+        let lower = frames.last { $0.time < frame.time }.map { min(frame.time, $0.time + 1.0 / 600) } ?? 0
+        let upper = frames.first { $0.time > frame.time }.map { max(frame.time, $0.time - 1.0 / 600) } ?? clip.duration
+        return min(upper, max(lower, time))
     }
 }

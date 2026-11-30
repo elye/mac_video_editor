@@ -38,9 +38,9 @@ struct TextTimelineTrack: View {
                             .background(Color.purple.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
                             .overlay(alignment: .bottomLeading) {
                                 ZStack(alignment: .leading) {
-                                    ForEach(clip.keyframes) { key in
+                                    ForEach(clip.editableFrames) { key in
                                         Image(systemName: "diamond.fill").font(.system(size: 6))
-                                            .foregroundStyle(editor.selectedTextKeyID == key.id ? .yellow : .white)
+                                            .foregroundStyle(editor.selectedTextID == clip.id && editor.selectedTextKeyID == key.id ? .yellow : .white)
                                             .offset(x: min(max(0, clip.duration * pixelsPerSecond - 7), max(0, key.time * pixelsPerSecond - 3.5)))
                                     }
                                 }.allowsHitTesting(false)

@@ -75,6 +75,32 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
 
     public var end: Double { start + duration }
 
+    // Older titles and split segments may have no local key. Offer a stable editing
+    // handle without altering their saved motion or split continuation on selection.
+    public var editableFrames: [TextKeyframe] {
+        guard keyframes.isEmpty else { return keyframes }
+        let time = duration / 2
+        let neighbors = motionKeys
+        let inherited = neighbors.min { abs($0.time - time) < abs($1.time - time) }
+        var bytes = id.uuid
+        // A split may retain this title's original center dot outside its local range.
+        while neighbors.contains(where: { $0.id == UUID(uuid: bytes) }) { bytes.15 &+= 1 }
+        return [TextKeyframe(id: UUID(uuid: bytes), time: time, pose: pose(at: time), enter: inherited?.enter ?? animation,
+                             exit: inherited?.exit ?? (animation == .fade ? .fade : .none))]
+    }
+
+    public mutating func materializeCenterFrame() {
+        if keyframes.isEmpty { keyframes = editableFrames }
+    }
+
+    public mutating func resetAppearance() {
+        let centerID = keyframes.contains { $0.id == id } ? id : editableFrames.min { abs($0.time - duration / 2) < abs($1.time - duration / 2) }?.id ?? id
+        continuation = nil
+        animation = .none
+        x = 0.5; y = 0.5; rotation = 0; zoom = 1; size = 0.08; color = .white
+        keyframes = [TextKeyframe(id: centerID, time: duration / 2, pose: TextPose())]
+    }
+
     private var motionKeys: [TextKeyframe] {
         guard let continuation else { return keyframes }
         return continuation.before + keyframes + continuation.after

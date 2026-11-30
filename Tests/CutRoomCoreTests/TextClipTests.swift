@@ -2,6 +2,28 @@ import XCTest
 @testable import CutRoomCore
 
 final class TextClipTests: XCTestCase {
+    func testDefaultDotOnSplitSegmentAndReset() throws {
+        var title = TextClip(start: 2, duration: 4)
+        title.text = "Keep this title"
+        title.materializeCenterFrame()
+        _ = try title.split(at: 1)
+        XCTAssertTrue(title.keyframes.isEmpty)
+        let center = title.editableFrames[0]
+        XCTAssertEqual(center.time, 0.5)
+        title.materializeCenterFrame()
+        try title.setAnimations(id: center.id, enter: .pop, exit: .fade)
+        var project = Project()
+        project.textClips = [title]
+        XCTAssertNoThrow(try project.validate())
+        _ = try title.setKeyframe(at: 0.8, pose: TextPose(zoom: 3))
+        title.resetAppearance()
+        XCTAssertEqual(title.keyframes, [TextKeyframe(id: center.id, time: 0.5, pose: TextPose())])
+        XCTAssertEqual(title.text, "Keep this title")
+        XCTAssertEqual(title.start, 2)
+        XCTAssertEqual(title.duration, 1)
+        XCTAssertEqual(title.presentation(at: 0).opacity, 1)
+    }
+
     func testLocalKeyframesInterpolateAndEditByID() throws {
         var title = TextClip(start: 12, duration: 4)
         let a = TextPose(x: 0.1, y: 0.2, zoom: 1, rotation: -60)

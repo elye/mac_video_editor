@@ -322,7 +322,7 @@ private struct CameraRectangle: View {
     }
 }
 
-private struct FramingNumberControl: View {
+struct FramingNumberControl: View {
     let title: String
     let value: Double
     let range: ClosedRange<Double>

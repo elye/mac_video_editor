@@ -34,7 +34,7 @@ final class TextPreviewOverlayView: NSView {
     private enum Tool { case move, zoom, rotate }
     private struct Drag {
         var id: UUID
-        var time: Double
+        var keyID: UUID
         var tool: Tool
         var start: CGPoint
         var center: CGPoint
@@ -86,14 +86,14 @@ final class TextPreviewOverlayView: NSView {
         guard time.isFinite, time >= 0, time < project.duration else { clear(); return }
         let active = project.textClips.filter { time >= $0.start && time < $0.end }
         let lines = lyrics.filter { time >= $0.start && time < $0.end }
+        let override = editor.textPoseDraft.flatMap { pose in editor.selectedTextID.map { (id: $0, pose: pose) } }
         let poses = active.map { clip in
-            clip.presentation(at: time - clip.start, poseOverride: drag?.id == clip.id ? drag?.draft : nil)
+            clip.presentation(at: time - clip.start, poseOverride: override?.id == clip.id ? override?.pose : nil)
         }
         let scale = min(1, bounds.width * (window?.backingScaleFactor ?? 1) / canvas.width)
         let next = Signature(titles: active.map(\.id), poses: poses, tracks: lines.map(\.trackID),
                              cues: lines.map(\.cue.id), rasterScale: scale)
         if signature != next {
-            let override = drag.map { (id: $0.id, pose: $0.draft) }
             do {
                 if let image = try renderer.image(textClips: active, lyrics: lines, at: time, canvas: canvas, poseOverride: override) {
                     let transform = CGAffineTransform(scaleX: scale, y: scale)
@@ -138,14 +138,10 @@ final class TextPreviewOverlayView: NSView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         guard let editor, !editor.locked, let clip = editor.selectedText, let selection,
-              let tool = selection.tool(at: point) else { return }
-        var time = min(clip.duration, max(0, editor.playhead - clip.start))
-        // A terminal key is displayed on the last visible tick, not at the half-open clip end.
-        if let key = clip.keyframes.first(where: { $0.id == editor.selectedTextKeyID }), abs(key.time - time) <= 1.0 / 600 + 1e-8 {
-            time = key.time
-        }
-        let pose = clip.pose(at: time)
-        drag = Drag(id: clip.id, time: time, tool: tool, start: point, center: selection.center,
+              let tool = selection.tool(at: point), let key = clip.editableFrames.first(where: { $0.id == editor.selectedTextKeyID }) else { return }
+        editor.selectTextFrame(clip, key: key)
+        let pose = key.pose
+        drag = Drag(id: clip.id, keyID: key.id, tool: tool, start: point, center: selection.center,
                     previousAngle: atan2(point.y - selection.center.y, point.x - selection.center.x), original: pose, draft: pose)
     }
 
@@ -170,6 +166,7 @@ final class TextPreviewOverlayView: NSView {
         }
         drag.draft = pose
         self.drag = drag
+        editor?.textPoseDraft = pose
         render()
     }
 
@@ -177,14 +174,16 @@ final class TextPreviewOverlayView: NSView {
         if drag != nil { mouseDragged(with: event) }
         guard let drag else { return }
         self.drag = nil
-        if drag.draft != drag.original, let editor, !editor.locked, editor.selectedTextID == drag.id {
-            editor.editTextPose(drag.id, at: drag.time, pose: drag.draft)
+        editor?.textPoseDraft = nil
+        if drag.draft != drag.original, let editor, !editor.locked, editor.selectedTextID == drag.id, editor.selectedTextKeyID == drag.keyID {
+            editor.editTextPose(drag.draft)
             update(editor, canvas: canvas)
         } else { render() }
     }
 
     override func cancelOperation(_ sender: Any?) {
         drag = nil
+        editor?.textPoseDraft = nil
         render()
     }
 
