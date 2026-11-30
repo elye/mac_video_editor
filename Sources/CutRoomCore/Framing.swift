@@ -37,7 +37,7 @@ private let framingBoundaryTolerance = 1e-6
 public enum FramingEasing: String, CaseIterable, Codable, Sendable {
     case ease, linear, exponential
 
-    fileprivate func accelerating(_ fraction: Double) -> Double {
+    func accelerating(_ fraction: Double) -> Double {
         switch self {
         case .ease: return fraction * fraction
         case .linear: return fraction

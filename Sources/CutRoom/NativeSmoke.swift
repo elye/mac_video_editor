@@ -817,6 +817,20 @@ enum NativeSmoke {
             editor.undo()
             try require(editor.project == before, "\(label) undoes in one step")
         }
+        guard let title = editor.selectedText, let startKey = title.keyframes.first, let endKey = title.keyframes.last else {
+            throw ProjectError.invalid("Missing text endpoints")
+        }
+        editor.selectTextFrame(title, key: startKey)
+        editor.changeTextAnimation(enter: true, preset: .wipeRight)
+        for (frame, inset) in [(endKey, rail.bounds.width - 8), (startKey, 8.0)] {
+            rail.scrollToVisible(rail.bounds)
+            try await Task.sleep(for: .milliseconds(150))
+            let point = rail.convert(CGPoint(x: inset, y: rail.bounds.midY), to: nil)
+            try await mouse(previewWindow, type: .leftMouseDown, at: point)
+            try await mouse(previewWindow, type: .leftMouseUp, at: point)
+            try require(editor.selectedTextKeyID == frame.id && editor.inspectingTextFrame && overlay.displayedImage != nil &&
+                        abs(editor.playhead - (title.start + frame.time)) < 0.002, "One click selects and displays the paused endpoint even with a wipe")
+        }
         editor.togglePlayback()
         try await Task.sleep(for: .milliseconds(100))
         let playingFrom = editor.player.currentTime().seconds

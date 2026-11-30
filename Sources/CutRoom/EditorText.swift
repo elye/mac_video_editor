@@ -93,6 +93,7 @@ extension EditorStore {
         let visibleTime = min(key.time, max(0, clip.duration - 1.0 / 600))
         selectText(clip.id, at: clip.start + visibleTime)
         selectedTextKeyID = key.id
+        inspectingTextFrame = true
     }
 
     func addTextFrame(_ id: UUID, at time: Double) {
@@ -140,6 +141,14 @@ extension EditorStore {
 
     func changeTextEffectDuration(enter: Bool, seconds: Double) {
         editSelectedTextFrame("Text effect duration") { if enter { $0.enterDuration = seconds } else { $0.exitDuration = seconds } }
+    }
+
+    func changeTextEffectCurve(enter: Bool, curve: FramingEasing) {
+        editSelectedTextFrame("Text effect curve") { if enter { $0.enterCurve = curve } else { $0.exitCurve = curve } }
+    }
+
+    func changeTextEffectFade(enter: Bool, enabled: Bool) {
+        editSelectedTextFrame("Text effect fade") { if enter { $0.fadeOnEnter = enabled } else { $0.fadeOnExit = enabled } }
     }
 
     func changeTextEasing(arrive: Bool, curve: FramingEasing) {

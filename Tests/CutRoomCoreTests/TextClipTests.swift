@@ -3,6 +3,40 @@ import CoreImage
 @testable import CutRoomCore
 
 final class TextClipTests: XCTestCase {
+    func testSlideAndWipeProgressAndOptionalFadeShareTheSelectedEffectCurve() throws {
+        var title = TextClip(start: 0, duration: 4)
+        title.resetAppearance()
+        for style in [TextAnimation.Style.slide, .wipe] {
+            for enter in [true, false] {
+                for edge in TextAnimation.Edge.allCases {
+                    let effect = TextAnimation(style: style, edge: edge, enter: enter)
+                    XCTAssertEqual(effect.edge(enter: enter), edge)
+                    XCTAssertEqual(effect.style, style)
+                }
+            }
+            title.keyframes[0].enter = TextAnimation(style: style, edge: .left, enter: true)
+            title.keyframes[1].exit = TextAnimation(style: style, edge: .right, enter: false)
+            title.keyframes[0].enterDuration = 1; title.keyframes[1].exitDuration = 1
+            for (curve, remaining) in [(FramingEasing.linear, 0.5), (.ease, 0.25), (.exponential, 31.0 / 1023)] {
+                title.keyframes[0].enterCurve = curve; title.keyframes[1].exitCurve = curve
+                title.keyframes[0].fadeOnEnter = true; title.keyframes[1].fadeOnExit = false
+                let enter = title.presentation(at: 0.5), exit = title.presentation(at: 3.5)
+                XCTAssertEqual(enter.opacity, 1 - remaining, accuracy: 1e-10)
+                XCTAssertEqual(exit.opacity, 1)
+                if style == .slide {
+                    XCTAssertEqual(enter.pose.x, 0.5 - 0.15 * remaining, accuracy: 1e-10)
+                    XCTAssertEqual(exit.pose.x, 0.5 + 0.15 * remaining, accuracy: 1e-10)
+                } else {
+                    XCTAssertEqual(enter.visibleRect.width, 1 - remaining, accuracy: 1e-10)
+                    XCTAssertEqual(exit.visibleRect.width, 1 - remaining, accuracy: 1e-10)
+                }
+                title.keyframes[1].fadeOnExit = true
+                let reopened = try JSONDecoder().decode(TextClip.self, from: JSONEncoder().encode(title))
+                XCTAssertEqual(reopened.presentation(at: 3.5).opacity, 1 - remaining, accuracy: 1e-10)
+            }
+        }
+    }
+
     func testIndependentBoundaryLinksFollowTheVisibleRowAndSurviveReload() throws {
         var a = TextClip(start: 0, duration: 2), b = TextClip(start: 2, duration: 2), c = TextClip(start: 4, duration: 2)
         a.resetAppearance(); b.resetAppearance(); c.resetAppearance()

@@ -15,10 +15,11 @@ final class EditorStore: ObservableObject {
     @Published var selectedAudioID: UUID?
     @Published var selectedOverlayID: UUID?
     @Published var selectedTextID: UUID? {
-        didSet { if selectedTextID != oldValue { selectedTextKeyID = nil; textPoseDraft = nil } }
+        didSet { if selectedTextID != oldValue { selectedTextKeyID = nil; textPoseDraft = nil; inspectingTextFrame = false } }
     }
     @Published var selectedTextKeyID: UUID?
     @Published var textPoseDraft: TextPose?
+    @Published var inspectingTextFrame = false
     @Published var lyricEditorID: UUID?
     @Published var lyricProgress: Double?
     @Published var selectedBoundaryFrom: UUID?
@@ -151,7 +152,9 @@ final class EditorStore: ObservableObject {
                 guard let self else { return }
                 guard !self.isBuilding, self.player.currentItem != nil else { return }
                 let current = self.player.currentTime()
-                if current.seconds.isFinite { self.playhead = current.seconds }
+                // While paused the editor owns the exact scrub position, even between
+                // player ticks. A pending seek may still report the preceding frame.
+                if current.seconds.isFinite, self.isPlaying || self.player.rate != 0 { self.playhead = current.seconds }
                 self.isPlaying = self.player.rate != 0
             }
         }
@@ -767,6 +770,7 @@ final class EditorStore: ObservableObject {
 
     func seek(_ seconds: Double) {
         guard seconds.isFinite else { return }
+        if inspectingTextFrame { inspectingTextFrame = false }
         let position = max(0, min(seconds, previewDuration))
         playhead = position
         seekRevision += 1
@@ -776,6 +780,7 @@ final class EditorStore: ObservableObject {
 
     func togglePlayback() {
         guard !isBuilding, player.currentItem?.status == .readyToPlay else { return }
+        if inspectingTextFrame { inspectingTextFrame = false }
         if player.rate != 0 { player.pause(); isPlaying = false }
         else {
             if playhead >= previewDuration - 0.04 { seek(0) }

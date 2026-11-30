@@ -6,6 +6,46 @@ public enum TextAnimation: String, Codable, CaseIterable, Sendable {
     public var label: String {
         rawValue.reduce("") { $0 + ($1.isUppercase ? " " : "") + String($1) }.capitalized
     }
+
+    public enum Style: String, CaseIterable { case none, fade, pop, slide, wipe }
+    public enum Edge: String, CaseIterable { case left, right, top, bottom }
+
+    public var style: Style {
+        switch self {
+        case .none: return .none
+        case .fade: return .fade
+        case .pop: return .pop
+        case .slideLeft, .slideRight, .slideUp, .slideDown: return .slide
+        case .wipeLeft, .wipeRight, .wipeUp, .wipeDown: return .wipe
+        }
+    }
+
+    public func edge(enter: Bool) -> Edge {
+        switch self {
+        case .slideRight, .wipeRight: return enter ? .left : .right
+        case .slideLeft, .wipeLeft: return enter ? .right : .left
+        case .slideDown, .wipeDown: return enter ? .top : .bottom
+        default: return enter ? .bottom : .top
+        }
+    }
+
+    public init(style: Style, edge: Edge, enter: Bool) {
+        switch style {
+        case .none: self = .none
+        case .fade: self = .fade
+        case .pop: self = .pop
+        case .slide, .wipe:
+            let slide = style == .slide
+            switch edge {
+            case .left: self = enter ? (slide ? .slideRight : .wipeRight) : (slide ? .slideLeft : .wipeLeft)
+            case .right: self = enter ? (slide ? .slideLeft : .wipeLeft) : (slide ? .slideRight : .wipeRight)
+            case .top: self = enter ? (slide ? .slideDown : .wipeDown) : (slide ? .slideUp : .wipeUp)
+            case .bottom: self = enter ? (slide ? .slideUp : .wipeUp) : (slide ? .slideDown : .wipeDown)
+            }
+        }
+    }
+
+    public var defaultEffectCurve: FramingEasing { style == .slide ? .ease : .linear }
 }
 
 public enum TextColor: String, Codable, CaseIterable, Sendable {
@@ -38,6 +78,10 @@ public struct TextKeyframe: Identifiable, Codable, Equatable, Sendable {
     public var depart: FramingEasing
     public var enterDuration: Double?
     public var exitDuration: Double?
+    public var enterCurve: FramingEasing?
+    public var exitCurve: FramingEasing?
+    public var fadeOnEnter = false
+    public var fadeOnExit = false
 
     public init(id: UUID = UUID(), time: Double, pose: TextPose, enter: TextAnimation = .none, exit: TextAnimation = .none) {
         self.id = id; self.time = time; self.pose = pose; self.enter = enter; self.exit = exit
@@ -56,6 +100,10 @@ public struct TextKeyframe: Identifiable, Codable, Equatable, Sendable {
         depart = try c.decodeIfPresent(FramingEasing.self, forKey: .depart) ?? .linear
         enterDuration = try c.decodeIfPresent(Double.self, forKey: .enterDuration)
         exitDuration = try c.decodeIfPresent(Double.self, forKey: .exitDuration)
+        enterCurve = try c.decodeIfPresent(FramingEasing.self, forKey: .enterCurve)
+        exitCurve = try c.decodeIfPresent(FramingEasing.self, forKey: .exitCurve)
+        fadeOnEnter = try c.decodeIfPresent(Bool.self, forKey: .fadeOnEnter) ?? false
+        fadeOnExit = try c.decodeIfPresent(Bool.self, forKey: .fadeOnExit) ?? false
     }
 }
 
@@ -182,17 +230,20 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
     /// Each key owns the time between its neighboring midpoints, including the clip edges for
     /// the first/last keys. Its independent entrance and exit occupy at most half that span each.
     public func presentation(at localTime: Double, poseOverride: TextPose? = nil) -> TextPresentation {
+        if let poseOverride { return TextPresentation(pose: poseOverride, opacity: 1) }
         let keys = motionKeys
         let t = min(duration, max(0, localTime))
-        var result = TextPresentation(pose: poseOverride ?? interpolatedPose(at: t, keys: keys), opacity: 1)
+        var result = TextPresentation(pose: interpolatedPose(at: t, keys: keys), opacity: 1)
         let start = -(continuation?.lead ?? 0), end = duration + (continuation?.tail ?? 0)
         var lo = start, hi = end
         var entrance = animation, exit: TextAnimation = animation == .fade ? .fade : .none
         var enterDuration: Double?, exitDuration: Double?
+        var enterKey: TextKeyframe?, exitKey: TextKeyframe?
         if keys.count == 2, abs(keys[0].time - start) < 1e-10, abs(keys[1].time - end) < 1e-10,
            keys[0].enterDuration != nil, keys[1].exitDuration != nil, keys[0].exit == .none, keys[1].enter == .none {
             entrance = keys[0].enter; enterDuration = keys[0].enterDuration
             exit = keys[1].exit; exitDuration = keys[1].exitDuration
+            enterKey = keys[0]; exitKey = keys[1]
         } else if !keys.isEmpty {
             var i = 0
             while i + 1 < keys.count {
@@ -203,6 +254,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
             }
             entrance = keys[i].enter; exit = keys[i].exit
             enterDuration = keys[i].enterDuration; exitDuration = keys[i].exitDuration
+            enterKey = keys[i]; exitKey = keys[i]
         }
         let span = hi - lo
         guard span > 1.0 / 30 else { return result }
@@ -210,14 +262,19 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         let inRamp = entrance == .none ? 0 : min(span, enterDuration ?? legacyRamp)
         let outRamp = exit == .none ? 0 : min(span, exitDuration ?? legacyRamp)
         let scale = span / max(span, inRamp + outRamp)
-        func apply(_ effect: TextAnimation, _ progress: Double, exiting: Bool) {
-            guard progress < 1 else { return }
-            let remaining = 1 - max(0, progress)
+        func apply(_ effect: TextAnimation, _ rawProgress: Double, exiting: Bool) {
+            guard rawProgress < 1 else { return }
+            let curve = (exiting ? exitKey?.exitCurve : enterKey?.enterCurve) ?? effect.defaultEffectCurve
+            let remaining = curve.accelerating(1 - max(0, rawProgress))
+            let progress = 1 - remaining
+            if (effect.style == .slide || effect.style == .wipe) && (exiting ? exitKey?.fadeOnExit : enterKey?.fadeOnEnter) == true {
+                result.opacity *= progress
+            }
             switch effect {
             case .none: break
             case .fade: result.opacity *= max(0, progress)
             case .slideUp, .slideDown, .slideLeft, .slideRight:
-                let offset = (exiting ? -0.15 : 0.15) * remaining * remaining
+                let offset = (exiting ? -0.15 : 0.15) * remaining
                 switch effect {
                 case .slideUp: result.pose.y += offset
                 case .slideDown: result.pose.y -= offset

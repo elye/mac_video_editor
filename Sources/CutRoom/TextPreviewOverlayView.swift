@@ -86,7 +86,8 @@ final class TextPreviewOverlayView: NSView {
         guard time.isFinite, time >= 0, time < project.duration else { clear(); return }
         let active = project.textClips.filter { time >= $0.start && time < $0.end }
         let lines = lyrics.filter { time >= $0.start && time < $0.end }
-        let override = editor.textPoseDraft.flatMap { pose in editor.selectedTextID.map { (id: $0, pose: pose) } }
+        let frame = editor.inspectingTextFrame && !editor.isPlaying ? editor.selectedText?.editableFrames.first { $0.id == editor.selectedTextKeyID } : nil
+        let override = (editor.textPoseDraft ?? frame?.pose).flatMap { pose in editor.selectedTextID.map { (id: $0, pose: pose) } }
         let poses = active.map { clip in
             clip.presentation(at: time - clip.start, poseOverride: override?.id == clip.id ? override?.pose : nil)
         }

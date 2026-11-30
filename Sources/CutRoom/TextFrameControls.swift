@@ -27,7 +27,7 @@ struct TextFrameControls: View {
                 slider("Rotation", \.rotation, -360...360, key, factor: 1, unit: "°")
                 ForEach([true, false], id: \.self) { enter in
                     if enter ? key.time > 0 : key.time < clip.duration {
-                        Picker(enter ? "Arrive" : "Depart", selection: Binding(get: { enter ? key.arrive : key.depart },
+                        Picker(enter ? "Motion: Arrive" : "Motion: Depart", selection: Binding(get: { enter ? key.arrive : key.depart },
                             set: { editor.changeTextEasing(arrive: enter, curve: $0) })) {
                             ForEach(FramingEasing.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
                         }
@@ -35,11 +35,25 @@ struct TextFrameControls: View {
                 }
                 ForEach([true, false], id: \.self) { enter in
                     if (enter ? key.time < clip.duration : key.time > 0) || (enter ? key.enter : key.exit) != .none {
-                        Picker(enter ? "Enter" : "Exit", selection: Binding(get: { enter ? key.enter : key.exit },
-                            set: { editor.changeTextAnimation(enter: enter, preset: $0) })) {
-                            ForEach(TextAnimation.allCases, id: \.self) { Text($0.label).tag($0) }
+                        let effect = enter ? key.enter : key.exit
+                        Picker(enter ? "Enter" : "Exit", selection: Binding(get: { effect.style },
+                            set: { editor.changeTextAnimation(enter: enter, preset: TextAnimation(style: $0, edge: effect.edge(enter: enter), enter: enter)) })) {
+                            ForEach(TextAnimation.Style.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
                         }
-                        if (enter ? key.enter : key.exit) != .none {
+                        if effect.style == .slide || effect.style == .wipe {
+                            Picker(enter ? "From" : "Toward", selection: Binding(get: { effect.edge(enter: enter) },
+                                set: { editor.changeTextAnimation(enter: enter, preset: TextAnimation(style: effect.style, edge: $0, enter: enter)) })) {
+                                ForEach(TextAnimation.Edge.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                            }
+                            Toggle(enter ? "Also fade in" : "Also fade out", isOn: Binding(get: { enter ? key.fadeOnEnter : key.fadeOnExit },
+                                set: { editor.changeTextEffectFade(enter: enter, enabled: $0) }))
+                        }
+                        if effect != .none {
+                            Picker(enter ? "Enter curve" : "Exit curve", selection: Binding(get: {
+                                (enter ? key.enterCurve : key.exitCurve) ?? effect.defaultEffectCurve
+                            }, set: { editor.changeTextEffectCurve(enter: enter, curve: $0) })) {
+                                ForEach(FramingEasing.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }
                             let seconds = (enter ? key.enterDuration : key.exitDuration) ?? 0.35
                             FramingNumberControl(title: enter ? "Enter duration (s)" : "Exit duration (s)",
                                                  value: seconds, range: 0...max(clip.duration, seconds)) {
