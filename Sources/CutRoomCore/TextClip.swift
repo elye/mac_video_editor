@@ -70,10 +70,39 @@ public struct TextEffect: Codable, Equatable, Sendable {
     public var curve: FramingEasing
     // nil selects a sharp wipe edge.
     public var gradient: TextWipeGrouping?
+    fileprivate var smoothPop: Bool?
+
+    fileprivate func paired(fromEnter: Bool) -> Self {
+        // Horizontal slides continue through the resting position instead of retracing.
+        if animation == .slideRight || animation == .slideLeft { return self }
+        var copy = self
+        copy.animation = TextAnimation(style: animation.style, edge: animation.edge(enter: fromEnter), enter: !fromEnter)
+        return copy
+    }
 
     public init(_ animation: TextAnimation, duration: Double? = 0.35, curve: FramingEasing? = nil, gradient: TextWipeGrouping? = nil) {
         self.animation = animation; self.duration = duration
         self.curve = curve ?? animation.defaultEffectCurve; self.gradient = gradient
+    }
+}
+
+public enum TextTitlePreset: String, CaseIterable, Sendable {
+    case none, fade, pop, slide, wipe
+
+    fileprivate func layers(enter: Bool, duration: Double, curve: FramingEasing) -> [TextEffect] {
+        func effect(_ animation: TextAnimation, gradient: TextWipeGrouping? = nil) -> TextEffect {
+            TextEffect(animation, duration: duration, curve: curve, gradient: gradient)
+        }
+        switch self {
+        case .none: return []
+        case .fade: return [effect(.fade)]
+        case .pop:
+            var pop = effect(.pop)
+            pop.smoothPop = true
+            return [pop, effect(.fade)]
+        case .slide: return [effect(.slideRight), effect(.fade)]
+        case .wipe: return [effect(TextAnimation(style: .wipe, edge: .left, enter: enter), gradient: .letter)]
+        }
     }
 }
 
@@ -189,6 +218,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
     public var rotation = 0.0
     public var keyframes: [TextKeyframe] = []
     public var linkedNextTextID: UUID?
+    private var pairEndpoints: Bool?
 
     // At a split retain the neighboring interpolation/effect spans, not a second entrance.
     private struct Continuation: Codable, Equatable, Sendable {
@@ -241,9 +271,111 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
 
     public mutating func resetAppearance() {
         continuation = nil
+        pairEndpoints = nil
         animation = .none
         x = 0.5; y = 0.5; rotation = 0; zoom = 1; size = 0.08; color = .white
         keyframes = [TextKeyframe(time: 0, pose: TextPose()), TextKeyframe(time: duration, pose: TextPose())]
+    }
+
+    /// Identify the preset from the actual stacks so undo, reload and manual edits cannot leave a stale label.
+    public var titlePreset: TextTitlePreset? {
+        let frames = editableFrames
+        let endpoints = (frames[0].effects(entering: true), frames[frames.count - 1].effects(entering: false))
+        for key in motionKeys {
+            if key.time != 0 && !key.effects(entering: true).isEmpty { return nil }
+            if key.time != duration && !key.effects(entering: false).isEmpty { return nil }
+        }
+        guard endpointsMatch(entrance: endpoints.0, exit: endpoints.1) else { return nil }
+        return Self.matchPreset(endpoints.0, entering: true)
+    }
+
+    private static func matchPreset(_ stack: [TextEffect], entering: Bool) -> TextTitlePreset? {
+        guard let first = stack.first else { return TextTitlePreset.none }
+        guard let seconds = first.duration else { return nil }
+        return TextTitlePreset.allCases.first { preset in
+            let expected = preset.layers(enter: entering, duration: seconds, curve: first.curve)
+            return expected.count == stack.count && expected.allSatisfy(stack.contains)
+        }
+    }
+
+    public func endpointEffects(entering: Bool) -> [TextEffect] {
+        let frames = editableFrames
+        return (entering ? frames[0] : frames[frames.count - 1]).effects(entering: entering)
+    }
+
+    public func endpointPreset(entering: Bool) -> TextTitlePreset? {
+        Self.matchPreset(endpointEffects(entering: entering), entering: entering)
+    }
+
+    private func endpointsMatch(entrance: [TextEffect], exit: [TextEffect]) -> Bool {
+        entrance.count == exit.count && entrance.allSatisfy { exit.contains($0.paired(fromEnter: true)) }
+    }
+
+    public var endpointEffectsMatch: Bool {
+        endpointsMatch(entrance: endpointEffects(entering: true), exit: endpointEffects(entering: false))
+    }
+
+    public var pairsTitleEffects: Bool { pairEndpoints ?? endpointEffectsMatch }
+
+    public mutating func setTitlePairing(_ paired: Bool, keepEnter: Bool) {
+        if paired && !endpointEffectsMatch {
+            let copy = endpointEffects(entering: keepEnter).map { $0.paired(fromEnter: keepEnter) }
+            setEndpointEffects(copy, entering: !keepEnter)
+        }
+        pairEndpoints = paired
+    }
+
+    private mutating func materializeEndpoints() {
+        let frames = editableFrames
+        // Capture both virtual endpoints before materializing either (legacy unkeyed titles).
+        for frame in [frames[0], frames[frames.count - 1]] where !keyframes.contains(where: { $0.id == frame.id }) {
+            continuation?.after.removeAll { $0.id == frame.id }
+            keyframes.insert(frame, at: frame.time == 0 ? 0 : keyframes.count)
+        }
+    }
+
+    private mutating func setEndpointEffects(_ effects: [TextEffect], entering: Bool) {
+        materializeEndpoints()
+        keyframes[entering ? 0 : keyframes.count - 1].setEffects(effects, entering: entering)
+    }
+
+    public mutating func editFrameEffects(id: UUID, entering: Bool, change: (inout [TextEffect]) -> Void) throws {
+        guard let frame = editableFrames.first(where: { $0.id == id }) else { throw ProjectError.invalid("Text frame no longer exists.") }
+        var stack = frame.effects(entering: entering)
+        change(&stack)
+        let paired = pairsTitleEffects
+        if frame.time == (entering ? 0 : duration) {
+            setEndpointEffects(stack, entering: entering)
+            if paired { setEndpointEffects(stack.map { $0.paired(fromEnter: entering) }, entering: !entering) }
+            pairEndpoints = paired
+        } else {
+            try materializeFrame(id: id)
+            guard let index = keyframes.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text frame no longer exists.") }
+            keyframes[index].setEffects(stack, entering: entering)
+        }
+    }
+
+    public mutating func applyTitlePreset(_ preset: TextTitlePreset, seconds: Double, curve: FramingEasing, entering: Bool? = nil) throws {
+        guard (0...Self.maximumEnd).contains(seconds) else { throw ProjectError.invalid("Invalid text preset duration.") }
+        if let entering {
+            setEndpointEffects(preset.layers(enter: entering, duration: seconds, curve: curve), entering: entering)
+            pairEndpoints = false
+            return
+        }
+        materializeEndpoints()
+        pairEndpoints = true
+        animation = .none
+        let endTime = duration
+        func configure(_ key: inout TextKeyframe) {
+            key.setEffects(key.time == 0 ? preset.layers(enter: true, duration: seconds, curve: curve) : [], entering: true)
+            key.setEffects(key.time == endTime ? preset.layers(enter: false, duration: seconds, curve: curve) : [], entering: false)
+        }
+        for i in keyframes.indices { configure(&keyframes[i]) }
+        if var c = continuation {
+            for i in c.before.indices { configure(&c.before[i]) }
+            for i in c.after.indices { configure(&c.after[i]) }
+            continuation = c
+        }
     }
 
     private var motionKeys: [TextKeyframe] {
@@ -266,6 +398,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
         keyframes = try c.decodeIfPresent([TextKeyframe].self, forKey: .keyframes) ?? []
         linkedNextTextID = try c.decodeIfPresent(UUID.self, forKey: .linkedNextTextID)
+        pairEndpoints = try c.decodeIfPresent(Bool.self, forKey: .pairEndpoints)
         continuation = try c.decodeIfPresent(Continuation.self, forKey: .continuation)
     }
 
@@ -351,7 +484,9 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
                 default:
                     result.visibleRect = CGRect(x: 0, y: (effect == .wipeDown) != exiting ? 1 - p : 0, width: 1, height: p)
                 }
-            case .pop: result.pose.zoom *= 1 - 0.45 * remaining * remaining + 0.16 * sin(.pi * max(0, progress))
+            case .pop:
+                result.pose.zoom *= layer.smoothPop == true ? 1 - 0.45 * remaining :
+                    1 - 0.45 * remaining * remaining + 0.16 * sin(.pi * max(0, progress))
             }
         }
         for layer in entrance { apply(layer, elapsed: t - lo, exiting: false) }
@@ -437,6 +572,8 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         continuation = Continuation(lead: lead, tail: tail + oldDuration - cut, before: continuation?.before ?? [],
                                     after: Array(keys.filter { $0.time >= cut }.prefix(2)))
         duration = cut
+        if !endpointEffectsMatch { pairEndpoints = false }
+        if !right.endpointEffectsMatch { right.pairEndpoints = false }
         return right
     }
 

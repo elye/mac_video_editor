@@ -63,6 +63,7 @@ struct EditorView: View {
             if let id = editor.lyricEditorID { LyricsEditorView(editor: editor, clipID: id) }
         }
         .sheet(isPresented: $editor.showExportSettings) { ExportSettingsView(editor: editor) }
+        .sheet(isPresented: $editor.showTextEffects) { TextEffectsDialog(editor: editor) }
         .sheet(isPresented: $editor.showFramingEditor) {
             if let clip = editor.framingClip { FramingEditorView(editor: editor, clipID: clip.id) }
         }

@@ -3,6 +3,83 @@ import CoreImage
 @testable import CutRoomCore
 
 final class TextClipTests: XCTestCase {
+    func testUnpairPreservesPlaybackAndRePairUsesChosenEndpoint() throws {
+        var title = TextClip(start: 0, duration: 4)
+        try title.applyTitlePreset(.wipe, seconds: 1, curve: .linear)
+        let before = title
+        title.setTitlePairing(false, keepEnter: true)
+        title = try JSONDecoder().decode(TextClip.self, from: JSONEncoder().encode(title))
+        XCTAssertFalse(title.pairsTitleEffects)
+        for time in [0.25, 2, 3.75] { XCTAssertEqual(title.presentation(at: time), before.presentation(at: time)) }
+        try title.applyTitlePreset(.slide, seconds: 0.6, curve: .exponential, entering: false)
+        XCTAssertEqual(title.endpointEffects(entering: true), before.endpointEffects(entering: true))
+        XCTAssertFalse(title.endpointEffectsMatch)
+        for keepEnter in [true, false] {
+            var linked = title
+            linked.setTitlePairing(true, keepEnter: keepEnter)
+            XCTAssertTrue(linked.pairsTitleEffects)
+            XCTAssertEqual(linked.titlePreset, keepEnter ? .wipe : .slide)
+            XCTAssertEqual(linked.endpointEffects(entering: keepEnter), title.endpointEffects(entering: keepEnter))
+            let end = try XCTUnwrap(linked.editableFrames.last)
+            try linked.editFrameEffects(id: end.id, entering: false) { $0 = [TextEffect(.slideDown, duration: 0.9)] }
+            XCTAssertEqual(linked.endpointEffects(entering: true), [TextEffect(.slideUp, duration: 0.9)])
+        }
+    }
+
+    func testPairedPresetDirectionsThroughoutAndPopNeverReboundsOnExit() throws {
+        var title = TextClip(start: 0, duration: 4)
+        for preset in [TextTitlePreset.pop, .slide, .wipe] {
+            try title.applyTitlePreset(preset, seconds: 1, curve: .ease)
+            var lastZoom = 0.0
+            for step in 0...16 {
+                let t = Double(step) / 16
+                let p = title.presentation(at: t)
+                var expected = p
+                if preset == .slide { expected.pose.x = 1 - p.pose.x }
+                let exit = title.presentation(at: 4 - t)
+                XCTAssertEqual(exit.pose.x, expected.pose.x, accuracy: 1e-12)
+                expected.pose.x = exit.pose.x
+                XCTAssertEqual(exit, expected)
+                if preset == .pop {
+                    XCTAssertGreaterThan(p.pose.zoom, lastZoom)
+                    XCTAssertLessThanOrEqual(p.pose.zoom, 1)
+                    lastZoom = p.pose.zoom
+                }
+            }
+        }
+    }
+
+    func testTitlePresetsPairEndpointsAndRecognizeCustomTiming() throws {
+        var title = TextClip(start: 2, duration: 4)
+        let pose = TextPose(x: 0.3, rotation: 20)
+        _ = try title.setKeyframe(at: 2, pose: pose)
+        for (preset, entrance, exit) in [
+            (TextTitlePreset.pop, [TextAnimation.pop, .fade], [TextAnimation.pop, .fade]),
+            (.slide, [.slideRight, .fade], [.slideRight, .fade]),
+            (.wipe, [.wipeRight], [.wipeLeft]), (.fade, [.fade], [.fade])
+        ] {
+            try title.applyTitlePreset(preset, seconds: 0.8, curve: .exponential)
+            XCTAssertEqual(title.titlePreset, preset)
+            let a = title.keyframes[0].effects(entering: true), b = title.keyframes[2].effects(entering: false)
+            XCTAssertEqual(a.map(\.animation), entrance); XCTAssertEqual(b.map(\.animation), exit)
+            if preset == .slide {
+                XCTAssertLessThan(title.presentation(at: 0.4).pose.x, pose.x)
+                XCTAssertGreaterThan(title.presentation(at: 3.6).pose.x, pose.x)
+            } else if preset == .wipe {
+                XCTAssertEqual(title.presentation(at: 0.4).wipeFade?.edge, .left)
+                XCTAssertEqual(title.presentation(at: 3.6).wipeFade?.edge, .left)
+            }
+            XCTAssertTrue((a + b).allSatisfy { $0.duration == 0.8 && $0.curve == .exponential && $0.gradient == (preset == .wipe ? .letter : nil) })
+            XCTAssertEqual(title.keyframes[1].pose, pose)
+            var changed = b
+            changed[0].duration = 1
+            title.keyframes[2].setEffects(changed, entering: false)
+            let reopened = try JSONDecoder().decode(TextClip.self, from: JSONEncoder().encode(title))
+            XCTAssertNil(reopened.titlePreset)
+            XCTAssertEqual(reopened.keyframes[0].effects(entering: true), a)
+        }
+    }
+
     func testStackedEffectsKeepIndependentTimingAfterReopenAndSplit() throws {
         var title = TextClip(start: 0, duration: 4)
         title.resetAppearance()
@@ -144,6 +221,11 @@ final class TextClipTests: XCTestCase {
         XCTAssertEqual(Array(partial.prefix(2)), [0, 0])
         XCTAssertGreaterThan(try XCTUnwrap(partial.last), partial[2])
         XCTAssertGreaterThan(partial[2], 0)
+        try title.applyTitlePreset(.wipe, seconds: 1, curve: .linear)
+        XCTAssertEqual(try means(0.25), [255, 0, 0, 0])
+        XCTAssertEqual(try means(0.5), [255, 255, 0, 0])
+        XCTAssertEqual(try means(3.25), [255, 255, 255, 0])
+        XCTAssertEqual(try means(3.75), [255, 0, 0, 0])
     }
 
     func testIndependentBoundaryLinksFollowTheVisibleRowAndSurviveReload() throws {

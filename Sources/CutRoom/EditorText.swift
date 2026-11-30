@@ -136,16 +136,33 @@ extension EditorStore {
     }
 
     func editTextEffects(enter: Bool, label: String, _ change: (inout [TextEffect]) -> Void) {
-        editSelectedTextFrame(label) { key in
-            var stack = key.effects(entering: enter)
-            change(&stack)
-            key.setEffects(stack, entering: enter)
+        guard let frame = selectedTextKeyID else { return }
+        editTitleAnimation(label) { clip in
+            try clip.editFrameEffects(id: frame, entering: enter, change: change)
         }
     }
 
     func shareTextEffectTiming(enter: Bool, from layer: TextEffect) {
         editTextEffects(enter: enter, label: "Share text effect timing") { stack in
             for i in stack.indices { stack[i].duration = layer.duration; stack[i].curve = layer.curve }
+        }
+    }
+
+    private func editTitleAnimation(_ label: String, _ edit: (inout TextClip) throws -> Void) {
+        guard let id = selectedTextID else { return }
+        atomicEdit(label) { project in
+            guard let i = project.textClips.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text clip no longer exists.") }
+            try edit(&project.textClips[i])
+        }
+    }
+
+    func applyTextPreset(_ preset: TextTitlePreset, seconds: Double, curve: FramingEasing, entering: Bool? = nil) {
+        editTitleAnimation("Set title animation") { try $0.applyTitlePreset(preset, seconds: seconds, curve: curve, entering: entering) }
+    }
+
+    func setTitlePairing(_ paired: Bool, keepEnter: Bool = true) {
+        editTitleAnimation(paired ? "Pair title animations" : "Unpair title animations") {
+            $0.setTitlePairing(paired, keepEnter: keepEnter)
         }
     }
 
