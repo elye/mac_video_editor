@@ -1,0 +1,9 @@
+metadata:
+  source_plan: ../plan.md
+  target_tasks: ../plan.md
+upstream_trace:
+  - {plan_item: P1, source_requirements: [REQ-017], tasks: [T001]}
+  - {plan_item: P2, source_requirements: [REQ-017], tasks: [T002]}
+  - {plan_item: P3, source_requirements: [REQ-017], tasks: [T003]}
+missing_plan_items: []
+orphan_tasks: []

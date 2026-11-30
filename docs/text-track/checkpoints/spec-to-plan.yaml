@@ -1,0 +1,10 @@
+metadata:
+  source_spec: ../../imovie-parity/spec.md
+  target_plan: ../plan.md
+requirements:
+  - req_id: REQ-017
+    scope: Independent timed titles with formatting and original animation presets; credits deferred.
+    plan_mapping:
+      items: [P1, P2, P3]
+missing_requirements: []
+orphan_plan_items: []

@@ -129,7 +129,7 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public var version = 8
+    public var version = 9
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape
     public var media: [MediaItem] = []
@@ -138,6 +138,7 @@ public struct Project: Codable, Equatable, Sendable {
     public var transitions: [ClipTransition] = []
     public var overlays: [OverlayClip] = []
     public var lyrics: [LyricTrack] = []
+    public var textClips: [TextClip] = []
 
     public init() {}
 
@@ -166,16 +167,21 @@ public struct Project: Codable, Equatable, Sendable {
         return withoutMixSettings(self) == withoutMixSettings(other)
     }
 
-    public var duration: Double { schedule.last?.end ?? (audio.map { $0.start + $0.duration } + overlays.map { $0.start + $0.duration }).max() ?? 0 }
+    public var duration: Double {
+        if let end = schedule.last?.end { return end }
+        return max(audio.map { $0.start + $0.duration }.max() ?? 0,
+                   overlays.map { $0.start + $0.duration }.max() ?? 0,
+                   textClips.map(\.end).max() ?? 0)
+    }
 
     private enum CodingKeys: String, CodingKey {
-        case version, name, format, media, clips, audio, transitions, overlays, lyrics
+        case version, name, format, media, clips, audio, transitions, overlays, lyrics, textClips
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let storedVersion = try values.decode(Int.self, forKey: .version)
-        guard (1...8).contains(storedVersion) else {
+        guard (1...9).contains(storedVersion) else {
             throw ProjectError.invalid("This project version is not supported.")
         }
         name = try values.decode(String.self, forKey: .name)
@@ -185,6 +191,7 @@ public struct Project: Codable, Equatable, Sendable {
         audio = try values.decode([AudioClip].self, forKey: .audio)
         if storedVersion >= 5 { overlays = try values.decode([OverlayClip].self, forKey: .overlays) }
         if storedVersion >= 6 { lyrics = try values.decode([LyricTrack].self, forKey: .lyrics) }
+        if storedVersion >= 9 { textClips = try values.decode([TextClip].self, forKey: .textClips) }
         if storedVersion >= 2 {
             transitions = try values.decode([ClipTransition].self, forKey: .transitions)
         } else if values.contains(.transitions) {
@@ -257,7 +264,8 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public func validate() throws {
-        guard version == 8 else { throw ProjectError.invalid("This project version is not supported.") }
+        guard version == 9 else { throw ProjectError.invalid("This project version is not supported.") }
+        try validateTextClips()
         try validateLyrics()
         try validateFraming()
         guard Set(media.map(\.id)).count == media.count,

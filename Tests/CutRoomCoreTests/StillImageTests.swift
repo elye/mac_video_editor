@@ -66,6 +66,118 @@ final class StillImageTests: XCTestCase {
         try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
     }
 
+    @MainActor
+    func testTextOnlyPreviewExportOverlapAndPlacement() async throws {
+        let directory = try fixtureDirectory()
+        var title = TextClip(start: 0.1, duration: 1)
+        title.text = "MMMM"
+        title.size = 0.17
+        title.x = 0.25
+        title.y = 0.25
+        var upper = title
+        upper.id = UUID()
+        upper.color = .yellow
+        upper.start = 0.4
+        upper.duration = 0.4
+        var project = Project()
+        project.textClips = [title, upper]
+        var settings = ExportPreset.small.settings
+        settings.frameRate = 30
+        let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+        var edited = project
+        edited.textClips[0].animation = .fade
+        XCTAssertFalse(project.canReusePreview(for: edited))
+        XCTAssertNil(try bundle.updatedAudioMix(for: edited))
+        let preview = generator(bundle)
+        let url = directory.appendingPathComponent("titles.mp4")
+        try await MovieExporter().write(bundle, to: url, settings: settings) { _ in }
+        let encoded = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        encoded.requestedTimeToleranceBefore = .zero
+        encoded.requestedTimeToleranceAfter = .zero
+        for source in [preview, encoded] {
+            for (time, color) in [(0.0, "black"), (0.2, "white"), (0.5, "yellow"), (0.8, "white")] {
+                let image = try await frame(source, at: time)
+                let pixels = rgba(image)
+                let ink = stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] > 170 }
+                if color == "black" {
+                    XCTAssertTrue(ink.isEmpty)
+                } else {
+                    XCTAssertGreaterThan(ink.count, 200)
+                    let yellow = ink.filter { pixels[$0 + 1] > 170 && pixels[$0 + 2] < 60 }
+                    XCTAssertEqual(yellow.count > ink.count / 2, color == "yellow")
+                    let positions = ink.map { $0 / 4 }
+                    let centerX = Double(positions.reduce(0) { $0 + $1 % image.width }) / Double(max(1, positions.count) * image.width)
+                    let centerY = Double(positions.reduce(0) { $0 + $1 / image.width }) / Double(max(1, positions.count) * image.height)
+                    XCTAssertEqual(centerX, title.x, accuracy: 0.04)
+                    XCTAssertEqual(centerY, title.y, accuracy: 0.04)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testTextAnimationAcrossCutAndShortClip() async throws {
+        let directory = try fixtureDirectory()
+        let source = directory.appendingPathComponent("black.mov")
+        try await DemoMedia.create(at: source, seconds: 1, width: 160, height: 90, solidBlack: true)
+        let media = MediaItem(name: "Black", path: source.path, duration: 1, kind: .video)
+        var project = Project()
+        project.media = [media]
+        project.clips = [Clip(mediaID: media.id, sourceOut: 0.5), Clip(mediaID: media.id, sourceOut: 0.5)]
+        var title = TextClip(start: 0.2, duration: 0.6)
+        title.text = "Motion"
+        title.size = 0.2
+        var short = title
+        short.id = UUID()
+        short.start = 0.9
+        short.duration = 1.0 / 30
+        short.animation = .fade
+        let outside = TextClip(start: 1, duration: 4)
+        for animation in [TextAnimation.fade, .slideUp, .pop] {
+            title.animation = animation
+            project.textClips = [title, short, outside]
+            let bundle = try await CompositionBuilder.build(project, renderScale: 1.0 / 6)
+            XCTAssertEqual(bundle.composition.duration.seconds, 1, accuracy: 0.002)
+            let source = generator(bundle)
+            func ink(_ seconds: Double) async throws -> (count: Int, row: Double, peak: UInt8) {
+                let image = try await frame(source, at: seconds)
+                let pixels = rgba(image)
+                var peak: UInt8 = 0, count = 0, total = 0
+                for i in stride(from: 0, to: pixels.count, by: 4) {
+                    peak = max(peak, pixels[i])
+                    if pixels[i] > 70 { count += 1; total += i / 4 / image.width }
+                }
+                return (count, Double(total) / Double(max(1, count)), peak)
+            }
+            let early = try await ink(0.2333333333)
+            let middle = try await ink(0.5)
+            let end = try await ink(0.8)
+            let brief = try await ink(0.9)
+            XCTAssertGreaterThan(middle.count, 100, "Title must not restart at the cut")
+            XCTAssertEqual(end.count, 0)
+            XCTAssertGreaterThan(brief.count, 100, "A one-frame fade should remain legible")
+            switch animation {
+            case .fade: XCTAssertGreaterThan(Int(middle.peak) - Int(early.peak), 40)
+            case .pop: XCTAssertGreaterThan(middle.count, early.count + 50)
+            case .slideUp: XCTAssertGreaterThan(early.row - middle.row, 8)
+            case .none: break
+            }
+        }
+
+    }
+
+    @MainActor
+    func testShortestTextOnlyProjectHasAFrame() async throws {
+        var project = Project()
+        var title = TextClip(start: 0, duration: 1.0 / 600)
+        title.animation = .fade
+        project.textClips = [title]
+        let bundle = try await CompositionBuilder.build(project, renderScale: 1.0 / 6)
+        let image = try await frame(generator(bundle), at: 0)
+        let bytes = rgba(image)
+        XCTAssertTrue(stride(from: 0, to: bytes.count, by: 4).contains { bytes[$0] > 170 })
+    }
+
     func testOrientedOriginalAndThumbnailAndInvalidImport() throws {
         let directory = try fixtureDirectory()
         let original = directory.appendingPathComponent("original.tiff")

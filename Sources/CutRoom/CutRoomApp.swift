@@ -69,7 +69,8 @@ struct CutRoomApp: App {
                 Button("Redo", action: editor.redo).keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!editor.canRedo || editor.locked)
             }
             CommandMenu("Clip") {
-                Button("Split at Playhead", action: editor.split).keyboardShortcut("b").disabled(editor.sourceName != nil || editor.locked)
+                Button("Split at Playhead", action: editor.split).keyboardShortcut("b").disabled(editor.selectedText != nil || editor.sourceName != nil || editor.locked)
+                Button("Add Text at Playhead", action: editor.addText).disabled(editor.locked)
                 Button("Duplicate", action: editor.duplicate).keyboardShortcut("d").disabled(editor.locked)
                 Button("Delete", action: editor.deleteSelection).keyboardShortcut(.delete, modifiers: .command).disabled(editor.locked)
                 Divider()

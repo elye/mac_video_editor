@@ -134,7 +134,7 @@ final class FramingTests: XCTestCase {
         clips[0]["framingKeyframes"] = keys
         json["clips"] = clips
         let loaded = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(loaded.version, 8)
+        XCTAssertEqual(loaded.version, 9)
         XCTAssertEqual(loaded.clips[0].framingTransform(at: 2.5).zoom, 2)
         try project.split(at: 3)
         let slice = try XCTUnwrap(project.clips[0].framingKeyframes![0].outgoingTimingSlice)
@@ -488,7 +488,7 @@ final class FramingTests: XCTestCase {
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as? [String: Any])
         json["version"] = 6
         let loaded = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(loaded.version, 8)
+        XCTAssertEqual(loaded.version, 9)
         XCTAssertNil(loaded.clips[0].framingKeyframes)
         XCTAssertEqual(loaded.clips[0].framingTransform(at: 3).zoom, 2)
         try project.setFramingKeyframe(clipID: id, at: 5, transform: .init(zoom: 3))

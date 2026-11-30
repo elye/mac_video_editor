@@ -99,6 +99,7 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let transition: ClipTransition?
     let transitionRange: CMTimeRange
     let overlays: [OverlayFrame]
+    var textClips: [TextClip] = []
     var lyrics: [TimedLyric] = []
     var fillCanvas = false
 
@@ -124,6 +125,7 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
     private var generation = 0
     private let effects: [any VideoEffect] = [ColorEffect()]
     private let lyricRenderer = LyricRenderer()
+    private let textRenderer = TextClipRenderer()
 
     public func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
 
@@ -199,6 +201,16 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                     case .add: image = foreground.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: image])
                     }
                     image = image.cropped(to: bounds)
+                }
+                do {
+                    for clip in instruction.textClips {
+                        if let text = try textRenderer.image(for: clip, at: request.compositionTime.seconds, canvas: bounds.size) {
+                            image = text.composited(over: image)
+                        }
+                    }
+                } catch {
+                    request.finish(with: error)
+                    return
                 }
                 if let lyric = instruction.lyrics.last(where: { request.compositionTime.seconds >= $0.start && request.compositionTime.seconds < $0.end }) {
                     guard let text = lyricRenderer.image(for: lyric, size: bounds.size) else {

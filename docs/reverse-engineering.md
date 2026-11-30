@@ -29,7 +29,7 @@ Discriminating checks: splitting a trimmed 2x clip must preserve duration and ad
 | Trim/split | Preserve source files; split converts timeline position into source time at the clip's speed | Implemented and unit-tested, including boundary rejection. |
 | Reorder/delete/duplicate | Modify project state; undo/redo restore prior state | Implemented; native controller smoke-tested. Drag gestures need manual interaction coverage. |
 | Speed | Constant 0.25x-4x video; associated source audio time-scaled with spectral pitch processing | Implemented; video duration and multi-speed output tested. Pitch quality not perceptually evaluated. |
-| Titles | Static per-clip white text, centered or lower-third, up to 160 characters | Implemented; glyph pixels and native preview verified. Not Apple's animated title templates. |
+| Titles | Static per-clip titles and an independent Text track with original None, Fade, Slide Up and Pop presets | Timed playback/export, overlap, placement and legacy titles verified. Not Apple's template catalog; scrolling credits are not implemented. |
 | Filters/adjustments | Built-in look, exposure, saturation | D1 confirms the workflow category. Independent Core Image filters implemented; monochrome output tested. No filter-by-filter iMovie matching claim. |
 | Framing | Honor source orientation, aspect-fit, centered zoom, three canvas formats | Implemented; rotated portrait footage tested. No free-position crop, rotate tool, or animated framing. |
 | Sound | Source volume/mute; added audio start, trim, gain, fades | D1 confirms background music. Rendered audio samples verified. UI mixing and subjective quality need more real-media coverage. |

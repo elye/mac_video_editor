@@ -33,6 +33,14 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 7. Save with Command-S. A `.cutroom` package contains a versioned project document and copies of all imported media, including unused library items. Open packages with Command-O or Finder.
 8. Export with Command-E, choose a preset or custom settings, then choose a destination. MP4 and MOV exports use the same effects and audio mix as preview, with selectable resolution, framing, bitrate, and frame rate. Export progress and cancellation are available.
 
+### Animated Text Track
+
+1. Place the playhead where the text should begin, then click **Add Text at Playhead** in the Text lane or choose **Clip → Add Text at Playhead**. A new title lasts three seconds, or the remaining video duration if shorter. With no video, you can start a text-only movie on a black canvas.
+2. Select the purple text clip. In the Inspector, enter its text, start and duration (seconds), position, size and color. Choose **None**, **Fade**, **Slide Up** or **Pop**. Scrub or play the timeline to see the animation; it is also rendered into the exported movie.
+3. Drag the strip to move it. **Duplicate** creates an independent copy at the same time. Overlapping titles occupy separate rows so you can select either; later-added titles appear on top in the movie. **Delete** removes only the selected title. Edits support undo and redo.
+
+Text uses movie time, so it can span cuts and transitions. Adding text does not change existing per-clip titles or lyrics. Text beyond the main video's end stays editable but is not exported.
+
 ### Pictures And Animated Framing
 
 1. Import a picture and use the **Pictures** library filter. Add it with **+** or drag it to the visual timeline. Each new picture lasts **5 seconds**. Change **Picture duration** in the Inspector and press Return or the checkmark; dragging either timeline edge also changes its duration. Duration changes stretch the picture's animation to fit.
@@ -101,7 +109,7 @@ Transitions overlap the selected clip ranges and shorten the movie: two five-sec
 
 Source audio supports equal-power crossfade, linear crossfade, or a switch at the overlap midpoint. Equal-power mixing can increase peaks for correlated loud signals; it is not a limiter. Clip titles and existing fades participate in the rendered transition. Preview is single-pass; looping, batch application, favorites, and additional transition families remain planned.
 
-Existing version-1 through version-7 projects open automatically; saved projects now use **version 8** to preserve pictures, linked framing and motion curves and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
+Existing version-1 through version-8 projects open automatically with an empty Text track. Saved projects use **version 9** and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
 
 ## Offline Automatic Lyrics
 
@@ -157,7 +165,7 @@ Up to **eight overlay clips per project** are supported, including split pieces 
 - Original, monochrome, warm, cool, and cinematic looks; exposure and saturation.
 - Still-picture clips with five-second defaults, editable duration, and picture overlays.
 - Source orientation, fit-to-canvas framing, and pan/zoom/rotation keyframes on pictures and videos, with linked split boundaries.
-- Static centered or lower-third titles; fades to/from black and audio fades.
+- Independent animated text clips, static centered or lower-third clip titles, fades to/from black and audio fades.
 - Nineteen transitions with frame-based duration and audio crossfade controls.
 - Picture-in-picture, split-screen, rotation, opacity, four blend modes, transparent fades, and layer ordering.
 - Main video, overlay video, and music volume envelopes with on-clip draggable lines/points, linear ramps, numeric adjustments, and undo/redo.

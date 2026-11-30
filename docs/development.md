@@ -83,7 +83,9 @@ In memory, media paths are absolute; the serialized portable package uses relati
 
 All imported library media is copied, not just used clips. Repeated saves currently copy the whole package. Source relinking and deduplication are roadmap items. Recovery JSON is separate and stores working absolute paths; it is not a portable backup of unsaved source media.
 
-Current saves use version 8 for linked camera keyframes and motion curves. Versions 1 through 6 read without framing data and retain their static appearance; version-7 keys decode with linear timing. New keys default to ease/ease. Versions 1 through 5 migrate with an empty lyric list; versions before 5 also receive an empty overlay list. Absent volume points mean unity gain, and version 1 receives an empty transition list. Earlier app builds reject version 8 instead of silently discarding motion data. Unknown versions/styles and malformed values are rejected. The [first transition implementation record](transitions-first-release.md) describes the historical version-2 release.
+Current saves use version 9 for independent timed text clips. Older projects open with an empty Text track and retain their static clip titles. Version 8 introduced explicit framing links and motion curves. Versions 1 through 6 read without framing data and retain their static appearance; version-7 keys decode with linear timing. New keys default to ease/ease. Versions 1 through 5 migrate with an empty lyric list; versions before 5 also receive an empty overlay list. Absent volume points mean unity gain, and version 1 receives an empty transition list. Older builds reject newer schemas rather than silently discarding data. Unknown versions/styles and malformed values are rejected.
+
+Timed text uses absolute project seconds and insertion order, independent of media IDs and of the row packing used for selection. Its time interval includes the start but excludes the end. Camera framing preview remains source-only; the movie compositor applies titles above visual overlays and below lyrics in preview and export. See the [animated Text track plan](text-track/plan.md).
 
 ## Lyrics And Offline Recognition
 

@@ -9,12 +9,13 @@ struct InspectorView: View {
             HStack {
                 Text("INSPECTOR").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 Spacer()
-                if editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedOverlay != nil || editor.selectedBoundaryFrom != nil {
+                if editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedOverlay != nil || editor.selectedBoundaryFrom != nil || editor.selectedText != nil {
                     ToolButton(title: "Project settings", symbol: "slider.horizontal.3") {
                         editor.selectedClipID = nil
                         editor.selectedAudioID = nil
                         editor.selectedBoundaryFrom = nil
                         editor.selectedOverlayID = nil
+                        editor.selectedTextID = nil
                     }
                 }
             }.padding(.horizontal, 16).frame(height: 42)
@@ -28,6 +29,7 @@ struct InspectorView: View {
                     else if let clip = editor.selectedClip { videoSettings(clip) }
                     else if let audio = editor.selectedAudio { audioSettings(audio) }
                     else if let overlay = editor.selectedOverlay { overlaySettings(overlay) }
+                    else if let text = editor.selectedText { textSettings(text) }
                     else { projectSettings }
                 }.padding(16)
             }
@@ -115,6 +117,46 @@ struct InspectorView: View {
                 project.clips[index].zoom = 1
             }
         }
+    }
+
+    @ViewBuilder
+    private func textSettings(_ clip: TextClip) -> some View {
+        Text("Timeline text").font(.headline)
+        TextField("Text", text: textBinding(clip, \.text, "Edit text"), axis: .vertical)
+            .lineLimit(2...5).textFieldStyle(.roundedBorder)
+        section("Animation") {
+            Picker("Preset", selection: textBinding(clip, \.animation, "Text animation")) {
+                ForEach(TextAnimation.allCases, id: \.self) { preset in
+                    Text(preset == .slideUp ? "Slide Up" : preset.rawValue.capitalized).tag(preset)
+                }
+            }
+        }
+        section("Movie timing") {
+            LabeledContent("Start (s)") {
+                TextField("Start seconds", value: textBinding(clip, \.start, "Text start"), format: .number)
+                    .frame(width: 84)
+            }
+            LabeledContent("Duration (s)") {
+                TextField("Duration seconds", value: textBinding(clip, \.duration, "Text duration"), format: .number)
+                    .frame(width: 84)
+            }
+            if !editor.project.clips.isEmpty && clip.start + clip.duration > editor.project.duration {
+                Label("Text outside the movie range is not played or exported.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+        }
+        section("Appearance") {
+            numeric("Horizontal center", value: textBinding(clip, \.x, "Text horizontal position"), range: 0...1, suffix: "")
+            numeric("Vertical center", value: textBinding(clip, \.y, "Text vertical position"), range: 0...1, suffix: "")
+            numeric("Size", value: textBinding(clip, \.size, "Text size"), range: 0.02...0.25, suffix: "× H")
+            Picker("Color", selection: textBinding(clip, \.color, "Text color")) {
+                ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }
+            }
+        }
+    }
+
+    private func textBinding<Value>(_ clip: TextClip, _ key: WritableKeyPath<TextClip, Value>, _ label: String) -> Binding<Value> {
+        Binding(get: { clip[keyPath: key] }, set: { editor.updateText(clip.id, key, $0, label: label) })
     }
 
     @ViewBuilder

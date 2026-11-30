@@ -51,7 +51,9 @@ public enum CompositionBuilder {
     public static func build(_ project: Project, renderScale: Double = 1, exportSettings: ExportSettings? = nil) async throws -> RenderBundle {
         try project.validate()
         try exportSettings?.validate()
-        guard project.duration >= 1.0 / 30 else { throw ProjectError.invalid("Add video or music before previewing or exporting.") }
+        guard project.duration >= (project.textClips.isEmpty ? 1.0 / 30 : 1.0 / 600) else {
+            throw ProjectError.invalid("Add a picture, video, text or music before previewing or exporting.")
+        }
         let composition = AVMutableComposition()
           guard let firstTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let secondTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -191,6 +193,7 @@ public enum CompositionBuilder {
         let lyrics = project.timedLyrics
         for instruction in instructions {
             instruction.fillCanvas = exportSettings?.fillFrame ?? false
+            instruction.textClips = project.textClips.filter { $0.start < CMTimeRangeGetEnd(instruction.timeRange).seconds && $0.end > instruction.timeRange.start.seconds }
             instruction.lyrics = lyrics.filter { $0.start < CMTimeRangeGetEnd(instruction.timeRange).seconds && $0.end > instruction.timeRange.start.seconds }
         }
         video.customVideoCompositorClass = FrameCompositor.self

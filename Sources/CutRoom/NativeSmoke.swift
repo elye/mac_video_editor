@@ -11,6 +11,7 @@ enum NativeSmoke {
     static var inspectorEnvelopeViews: [UUID: NSView] = [:]
     static weak var cameraFrameView: NSView?
     static weak var framingRailView: NSView?
+    static weak var selectedTextStrip: NSView?
     static var framingSliderViews: [String: NSView] = [:]
     static var framingPreviewImage: CGImage?
     static var framingPreviewPose: FramingTransform?
@@ -639,6 +640,43 @@ enum NativeSmoke {
         throw ProjectError.invalid("Retimed preview did not produce advancing visible frames")
     }
 
+    private static func timedTextChecks(_ editor: EditorStore) async throws {
+        let before = editor.project
+        editor.seek(0.5)
+        editor.addText()
+        guard let title = editor.selectedText else { throw ProjectError.invalid("Adding text did not select a title") }
+        try require(abs(title.start - 0.5) < 0.001 && editor.selectedClip == nil, "Text is independent of the selected video")
+        editor.updateText(title.id, \.text, "CUTROOM TEXT", label: "Edit text")
+        editor.updateText(title.id, \.animation, .slideUp, label: "Text animation")
+        editor.duplicate()
+        guard let copy = editor.selectedText, copy.id != title.id else { throw ProjectError.invalid("Duplicate text is not independently selected") }
+        try require(TextTimelineTrack.rows(for: editor.project.textClips).count == 2, "Overlapping titles remain separately selectable")
+        try await ready(editor)
+        for _ in 0..<50 where selectedTextStrip?.window == nil { try await Task.sleep(for: .milliseconds(50)) }
+        guard let strip = selectedTextStrip, let window = strip.window else { throw ProjectError.invalid("Text track is missing") }
+        strip.scrollToVisible(strip.bounds)
+        window.makeKeyAndOrderFront(nil)
+        try await Task.sleep(for: .milliseconds(300))
+        let origin = strip.convert(CGPoint(x: strip.bounds.midX, y: strip.bounds.midY), to: nil)
+        let target = CGPoint(x: origin.x + 32.5, y: origin.y)
+        let beforeMove = editor.project
+        try await mouse(window, type: .leftMouseDown, at: origin)
+        try await mouse(window, type: .leftMouseDragged, at: target)
+        try await mouse(window, type: .leftMouseUp, at: target)
+        try require(abs((editor.selectedText?.start ?? 0) - 1) < 0.03, "Dragging the text strip moves it on the movie timeline")
+        editor.undo()
+        try require(editor.project == beforeMove, "Dragging text undoes in one step")
+        editor.redo()
+        editor.deleteSelection()
+        try require(editor.project.textClips.count == 1 && editor.project.clips == before.clips, "Deleting text leaves video intact")
+        editor.undo()
+        try require(editor.project.textClips.count == 2, "Deleted text can be restored")
+        editor.edit("Restore text fixture") { $0 = before }
+        editor.selectClip(before.clips[0].id)
+        try await ready(editor)
+        print("TEXT TRACK PASS: add, edit, overlap, duplicate, native drag, undo/redo and independent deletion")
+    }
+
     static func run(_ editor: EditorStore) async {
         guard !started else { return }
         started = true
@@ -650,6 +688,15 @@ enum NativeSmoke {
             await editor.importURLs([source])
             guard let media = editor.project.media.last else { throw ProjectError.invalid("Import did not add media") }
             editor.add(media)
+            if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_FRAMING_ONLY"] != "1" {
+                try await ready(editor)
+                try await timedTextChecks(editor)
+                if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_TEXT_ONLY"] == "1" {
+                    print("NATIVE SMOKE PASS: focused text track checks")
+                    fflush(stdout)
+                    exit(0)
+                }
+            }
             if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_FRAMING_ONLY"] == "1" {
                 try await ready(editor)
                 try await framingChecks(editor)
@@ -877,6 +924,8 @@ enum NativeSmoke {
         guard let musicView = volumeViews[music.id], let musicPoint = music.volumePoints?.first(where: { $0.time == 3 }) else {
             throw ProjectError.invalid("Music point test fixture missing")
         }
+        musicView.scrollToVisible(musicView.bounds)
+        try await Task.sleep(for: .milliseconds(300))
         let musicFrame = musicView.convert(musicView.bounds, to: nil)
         let musicPosition = CGPoint(x: musicFrame.minX + 6 + (musicPoint.time - music.sourceIn) / music.duration * (musicFrame.width - 12),
                                     y: musicFrame.minY + 6 + music.volume * musicPoint.gain / 2 * (musicFrame.height - 12))

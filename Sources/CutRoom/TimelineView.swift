@@ -11,10 +11,13 @@ struct TimelineView: View {
             Divider()
             GeometryReader { geometry in
                 ScrollView([.horizontal, .vertical]) {
-                    let width = max(geometry.size.width - 90, editor.project.duration * pixelsPerSecond + 120)
+                    let textEnd = editor.project.textClips.map { $0.start + $0.duration }.max() ?? 0
+                    let width = max(geometry.size.width - 90, max(textEnd, editor.project.duration) * pixelsPerSecond + 120)
+                    let rows = TextTimelineTrack.rows(for: editor.project.textClips)
+                    let textHeight = Double(max(1, rows.count)) * TextTimelineTrack.rowHeight
                     HStack(alignment: .top, spacing: 0) {
-                        laneLabels
-                        timelineLanes(width: width)
+                        laneLabels(textTrackHeight: textHeight)
+                        timelineLanes(width: width, textRows: rows, textTrackHeight: textHeight)
                     }
                 }
             }
@@ -27,8 +30,9 @@ struct TimelineView: View {
                 ToolButton(title: "Undo", symbol: "arrow.uturn.backward", action: editor.undo).disabled(!editor.canUndo)
                 ToolButton(title: "Redo", symbol: "arrow.uturn.forward", action: editor.redo).disabled(!editor.canRedo)
                 Divider().frame(height: 18)
-                ToolButton(title: "Split at playhead", symbol: "scissors", action: editor.split).disabled(editor.sourceName != nil || editor.project.duration <= 0)
-                ToolButton(title: "Duplicate selection", symbol: "plus.square.on.square", action: editor.duplicate).disabled(editor.selectedClip == nil && editor.selectedAudio == nil && editor.selectedOverlay == nil)
+                ToolButton(title: "Split at playhead", symbol: "scissors", action: editor.split).disabled(editor.selectedText != nil || editor.sourceName != nil || editor.project.duration <= 0)
+                ToolButton(title: "Duplicate selection", symbol: "plus.square.on.square", action: editor.duplicate).disabled(editor.selectedClip == nil && editor.selectedAudio == nil && editor.selectedOverlay == nil && editor.selectedText == nil)
+                ToolButton(title: "Add text at playhead", symbol: "text.badge.plus", action: editor.addText)
                 ToolButton(title: "Transition after selected clip", symbol: "rectangle.on.rectangle") {
                     if let id = editor.selectedClipID { editor.selectBoundary(after: id) }
                 }.disabled(editor.selectedClipID.flatMap { editor.nextClip(after: $0) } == nil)
@@ -47,27 +51,30 @@ struct TimelineView: View {
         editor.media(overlay.clip.mediaID)?.kind != .image && !(overlay.clip.framingKeyframes ?? []).isEmpty ? 108 : 80
     }
 
-    private var laneLabels: some View {
+    private func laneLabels(textTrackHeight: Double) -> some View {
                         VStack(alignment: .leading, spacing: 0) {
                             Color.clear.frame(height: 30)
                             Label(editor.project.clips.isEmpty ? "Canvas" : "Video", systemImage: "film").frame(height: 110)
                             ForEach(Array(editor.project.overlays.reversed())) { overlay in
                                 Label("Layer \((editor.project.overlays.firstIndex(where: { $0.id == overlay.id }) ?? 0) + 1)", systemImage: "rectangle.on.rectangle").frame(height: overlayLaneHeight(overlay))
                             }
+                            Label("Text", systemImage: "textformat").frame(height: textTrackHeight)
                             ForEach(editor.project.audio) { _ in Label("Audio", systemImage: "waveform").frame(height: 80) }
                             if editor.project.audio.isEmpty { Label("Audio", systemImage: "waveform").frame(height: 40) }
                             ForEach(editor.project.lyrics) { _ in Label("Lyrics", systemImage: "text.quote").frame(height: 32) }
                         }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.leading, 14).frame(width: 84, alignment: .leading)
     }
 
-    private func timelineLanes(width: Double) -> some View {
+    private func timelineLanes(width: Double, textRows: [[TextClip]], textTrackHeight: Double) -> some View {
         let overlayHeight = editor.project.overlays.reduce(0.0) { $0 + overlayLaneHeight($1) }
-        let laneHeight = 140 + overlayHeight + Double(max(1, editor.project.audio.count) * 80 + editor.project.lyrics.count * 32)
+        let audioHeight = editor.project.audio.isEmpty ? 40.0 : Double(editor.project.audio.count) * 80
+        let laneHeight = 140 + overlayHeight + textTrackHeight + audioHeight + Double(editor.project.lyrics.count * 32)
         return ZStack(alignment: .topLeading) {
             VStack(alignment: .leading, spacing: 0) {
                 ruler(width: width)
                 mainVideoLane(width: width)
                 ForEach(Array(editor.project.overlays.reversed())) { overlay in overlayStrip(overlay, width: width) }
+                TextTimelineTrack(editor: editor, rows: textRows, pixelsPerSecond: pixelsPerSecond, width: width)
                 ForEach(editor.project.audio) { clip in audioStrip(clip, width: width) }
                 if editor.project.audio.isEmpty { Color.white.opacity(0.015).frame(height: 40) }
                 ForEach(editor.project.lyrics) { track in lyricStrip(track, width: width) }
@@ -82,8 +89,8 @@ struct TimelineView: View {
         }.frame(width: width).contentShape(Rectangle()).coordinateSpace(name: "timeline")
             .dropDestination(for: String.self) { values, location in
                 guard !editor.locked else { return false }
-                let audioTop = 140.0 + overlayHeight
-                let audioHeight = editor.project.audio.isEmpty ? 40.0 : Double(editor.project.audio.count) * 80
+                let audioTop = 140.0 + overlayHeight + textTrackHeight
+                if location.y >= audioTop - textTrackHeight && location.y < audioTop { return false }
                 if location.y >= audioTop && location.y < audioTop + audioHeight {
                     // Route here, not in a nested destination: rejected audio must never fall back to video append.
                     if let value = values.first, value.hasPrefix("media:"),
@@ -101,7 +108,7 @@ struct TimelineView: View {
                                 ZStack(alignment: .leading) {
                                     if editor.project.clips.isEmpty && editor.project.duration > 0 {
                                         Rectangle().fill(.black).frame(width: editor.project.duration * pixelsPerSecond, height: 102)
-                                            .overlay(alignment: .leading) { Label("Music canvas", systemImage: "music.note").font(.caption).foregroundStyle(.secondary).padding(10) }
+                                            .overlay(alignment: .leading) { Label("Background canvas", systemImage: "rectangle").font(.caption).foregroundStyle(.secondary).padding(10) }
                                     }
                                     ForEach(editor.project.clips) { clip in
                                         ClipStrip(editor: editor, clip: clip, pixelsPerSecond: pixelsPerSecond)
@@ -126,7 +133,7 @@ struct TimelineView: View {
                                     }.frame(width: width, height: overlayLaneHeight(overlay), alignment: .leading).clipped()
     }
 
-    private var hasSelection: Bool { editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedOverlay != nil || editor.selectedTransition != nil }
+    private var hasSelection: Bool { editor.selectedText != nil || editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedOverlay != nil || editor.selectedTransition != nil }
 
     private func lyricStrip(_ track: LyricTrack, width: Double) -> some View {
         let lyrics = editor.project.timedLyrics.filter { $0.trackID == track.id }
@@ -165,7 +172,7 @@ struct TimelineView: View {
     }
 
     private func ruler(width: Double) -> some View {
-        let step = pixelsPerSecond < 35 ? 5 : 1
+        let step = max(pixelsPerSecond < 35 ? 5 : 1, Int(ceil(width / pixelsPerSecond / 2000)))
         return ZStack(alignment: .topLeading) {
             Color.clear
             ForEach(Array(stride(from: 0, through: Int(width / pixelsPerSecond), by: step)), id: \.self) { second in

@@ -14,6 +14,7 @@ final class EditorStore: ObservableObject {
     @Published var selectedClipID: UUID?
     @Published var selectedAudioID: UUID?
     @Published var selectedOverlayID: UUID?
+    @Published var selectedTextID: UUID?
     @Published var lyricEditorID: UUID?
     @Published var lyricProgress: Double?
     @Published var selectedBoundaryFrom: UUID?
@@ -63,6 +64,7 @@ final class EditorStore: ObservableObject {
     var selectedClip: Clip? { project.clips.first { $0.id == selectedClipID } }
     var selectedAudio: AudioClip? { project.audio.first { $0.id == selectedAudioID } }
     var selectedOverlay: OverlayClip? { project.overlays.first { $0.id == selectedOverlayID } }
+    var selectedText: TextClip? { project.textClips.first { $0.id == selectedTextID } }
     var selectedTransition: ClipTransition? { project.transitions.first { $0.from == selectedBoundaryFrom } }
 
     func nextClip(after id: UUID) -> Clip? {
@@ -73,6 +75,7 @@ final class EditorStore: ObservableObject {
     func selectBoundary(after id: UUID) {
         guard let next = nextClip(after: id) else { return }
         selectedBoundaryFrom = id
+        selectedTextID = nil
         selectedOverlayID = nil
         selectedClipID = nil
         selectedAudioID = nil
@@ -288,6 +291,7 @@ final class EditorStore: ObservableObject {
     }
 
     func selectOverlay(_ id: UUID) {
+        selectedTextID = nil
         selectedOverlayID = id
         selectedClipID = nil
         selectedAudioID = nil
@@ -353,6 +357,7 @@ final class EditorStore: ObservableObject {
         if !project.clips.contains(where: { $0.id == selectedClipID }) { selectedClipID = nil }
         if !project.audio.contains(where: { $0.id == selectedAudioID }) { selectedAudioID = nil }
         if !project.overlays.contains(where: { $0.id == selectedOverlayID }) { selectedOverlayID = nil }
+        if selectedTextID != nil && selectedText == nil { selectedTextID = nil }
         if framingClip == nil { showFramingEditor = false; selectedFramingID = nil }
         if let from = selectedBoundaryFrom, nextClip(after: from) == nil { selectedBoundaryFrom = nil }
         do {
@@ -362,6 +367,7 @@ final class EditorStore: ObservableObject {
     }
 
     func selectClip(_ id: UUID) {
+        selectedTextID = nil
         selectedOverlayID = nil
         selectedBoundaryFrom = nil
         selectedClipID = id
@@ -373,6 +379,7 @@ final class EditorStore: ObservableObject {
     }
 
     func selectAudio(_ id: UUID) {
+        selectedTextID = nil
         selectedOverlayID = nil
         selectedBoundaryFrom = nil
         selectedAudioID = id
@@ -380,6 +387,7 @@ final class EditorStore: ObservableObject {
     }
 
     func add(_ media: MediaItem) {
+        selectedTextID = nil
         selectedOverlayID = nil
         selectedBoundaryFrom = nil
         lastEdit = ""
@@ -448,6 +456,7 @@ final class EditorStore: ObservableObject {
             lastEdit = ""
             edit("Insert video range") { $0 = candidate }
             guard project.clips.contains(where: { $0.id == id }) else { return false }
+            selectedTextID = nil
             selectedClipID = id
             selectedAudioID = nil
             selectedOverlayID = nil
@@ -517,7 +526,7 @@ final class EditorStore: ObservableObject {
     }
 
     func split() {
-        guard sourceName == nil else { return }
+        guard sourceName == nil, selectedTextID == nil else { return }
         var candidate = project
         do {
             if let overlay = selectedOverlay {
@@ -533,6 +542,10 @@ final class EditorStore: ObservableObject {
     }
 
     func deleteSelection() {
+        if let id = selectedTextID {
+            atomicEdit("Delete text") { $0.textClips.removeAll { $0.id == id } }
+            return
+        }
         if selectedBoundaryFrom != nil { setTransition(nil); return }
         edit("Delete") { project in
             project.clips.removeAll { $0.id == selectedClipID }
@@ -542,7 +555,10 @@ final class EditorStore: ObservableObject {
     }
 
     func duplicate() {
-        if let overlay = selectedOverlay {
+        if var text = selectedText {
+            text.id = UUID()
+            if atomicEdit("Duplicate text", { $0.textClips.append(text) }) { selectText(text.id) }
+        } else if let overlay = selectedOverlay {
             var copy = overlay
             copy.clip = overlay.clip.independentFramingCopy()
             copy.clip.id = UUID()
@@ -902,6 +918,7 @@ final class EditorStore: ObservableObject {
     }
 
     private func reset(_ value: Project, url: URL?) {
+        selectedTextID = nil
         projectGeneration = UUID()
         lyricEditorID = nil
         showFramingEditor = false
