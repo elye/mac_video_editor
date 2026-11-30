@@ -1,23 +1,103 @@
 import XCTest
+import CoreImage
 @testable import CutRoomCore
 
 final class TextClipTests: XCTestCase {
+    func testIndependentBoundaryLinksFollowTheVisibleRowAndSurviveReload() throws {
+        var a = TextClip(start: 0, duration: 2), b = TextClip(start: 2, duration: 2), c = TextClip(start: 4, duration: 2)
+        a.resetAppearance(); b.resetAppearance(); c.resetAppearance()
+        a.keyframes[1].pose = TextPose(x: 0.1, y: 0.8, zoom: 2, rotation: 30)
+        b.size = a.size * 2
+        b.keyframes[0].enter = .wipeDown
+        var p = Project()
+        p.textClips = [a, TextClip(start: 0.5, duration: 5), b, c]
+        XCTAssertEqual(p.textNeighbor(b.id, direction: .previous)?.id, a.id)
+        try p.setTextBoundaryLink(b.id, direction: .previous, linked: true, useOther: true)
+        try p.setTextBoundaryLink(b.id, direction: .next, linked: true)
+        XCTAssertEqual(p.textClips[2].keyframes[0].pose, TextPose(x: 0.1, y: 0.8, zoom: 1, rotation: 30))
+        XCTAssertEqual(p.textClips[2].keyframes[0].enter, .wipeDown)
+        p = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p))
+        p.textClips[2].keyframes[0].pose.rotation = -45
+        try p.syncTextBoundaries(from: b.id)
+        XCTAssertEqual(p.textClips[0].keyframes[1].pose.rotation, -45)
+        XCTAssertEqual(p.textClips[3].keyframes[0].pose.zoom, 2)
+        try p.validate()
+        try p.setTextBoundaryLink(b.id, direction: .previous, linked: false)
+        XCTAssertNil(p.textClips[0].linkedNextTextID)
+        XCTAssertEqual(p.textClips[2].linkedNextTextID, c.id)
+        p.textClips.removeLast()
+        p.normalizeTextBoundaryLinks()
+        XCTAssertNil(p.textClips[2].linkedNextTextID)
+        try p.validate()
+    }
+
+    func testDirectionalEffectsRenderDuringIndependentEnterAndExitDurations() throws {
+        var title = TextClip(start: 0, duration: 4)
+        title.text = "MMMM"
+        title.resetAppearance()
+        let renderer = TextClipRenderer(), canvas = CGSize(width: 320, height: 180)
+        let context = CIContext()
+        func ink(at time: Double) throws -> CGPoint {
+            let image = try XCTUnwrap(renderer.image(for: title, at: time, canvas: canvas, poseOverride: nil))
+            var bytes = [UInt8](repeating: 0, count: 320 * 180 * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 320 * 4, bounds: CGRect(origin: .zero, size: canvas),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            var x = 0, y = 0, count = 0
+            for i in 0..<(320 * 180) where bytes[4 * i + 3] > 128 {
+                x += i % 320; y += i / 320; count += 1
+            }
+            XCTAssertGreaterThan(count, 0)
+            return CGPoint(x: Double(x) / Double(max(1, count)), y: Double(y) / Double(max(1, count)))
+        }
+        let full = try ink(at: 2)
+        for effect in [TextAnimation.slideLeft, .slideRight, .slideUp, .slideDown, .wipeLeft, .wipeRight, .wipeUp, .wipeDown] {
+            title.keyframes[0].enter = effect; title.keyframes[0].enterDuration = 1.5
+            title.keyframes[1].exit = effect; title.keyframes[1].exitDuration = 0.6
+            let entrance = try ink(at: 0.75), exit = try ink(at: 3.7)
+            let horizontal = [.slideLeft, .slideRight, .wipeLeft, .wipeRight].contains(effect)
+            let direction: Double = [.slideLeft, .slideUp, .wipeLeft, .wipeUp].contains(effect) ? -1 : 1
+            XCTAssertLessThan((horizontal ? entrance.x - full.x : entrance.y - full.y) * direction, -1, "\(effect) entry")
+            XCTAssertGreaterThan((horizontal ? exit.x - full.x : exit.y - full.y) * direction, 1, "\(effect) exit")
+            XCTAssertEqual(try ink(at: 3.25), full)
+        }
+    }
+
+    func testMixedMotionCurvesAndLegacyLinearDecode() throws {
+        var title = TextClip(start: 0, duration: 4)
+        title.resetAppearance()
+        title.keyframes[0].pose.x = 0; title.keyframes[1].pose.x = 1
+        title.keyframes[0].depart = .exponential
+        title.keyframes[1].arrive = .linear
+        XCTAssertEqual(title.pose(at: 1).x, 0.5 * 31 / 1023, accuracy: 1e-10)
+        XCTAssertEqual(title.pose(at: 3).x, 0.75)
+        var data = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(title)) as? [String: Any])
+        var keys = try XCTUnwrap(data["keyframes"] as? [[String: Any]])
+        for i in keys.indices {
+            for field in ["arrive", "depart", "enterDuration", "exitDuration"] { keys[i].removeValue(forKey: field) }
+        }
+        data["keyframes"] = keys
+        let old = try JSONDecoder().decode(TextClip.self, from: JSONSerialization.data(withJSONObject: data))
+        XCTAssertEqual(old.pose(at: 1).x, 0.25)
+        let reloaded = try JSONDecoder().decode(TextClip.self, from: JSONEncoder().encode(title))
+        XCTAssertEqual(reloaded, title)
+    }
+
     func testDefaultDotOnSplitSegmentAndReset() throws {
         var title = TextClip(start: 2, duration: 4)
         title.text = "Keep this title"
-        title.materializeCenterFrame()
+        title.resetAppearance()
         _ = try title.split(at: 1)
-        XCTAssertTrue(title.keyframes.isEmpty)
-        let center = title.editableFrames[0]
-        XCTAssertEqual(center.time, 0.5)
-        title.materializeCenterFrame()
-        try title.setAnimations(id: center.id, enter: .pop, exit: .fade)
+        XCTAssertEqual(title.editableFrames.map(\.time), [0, 1])
+        let endpoint = title.editableFrames[1]
+        try title.materializeFrame(id: endpoint.id)
+        try title.setAnimations(id: endpoint.id, enter: .pop, exit: .fade)
         var project = Project()
         project.textClips = [title]
         XCTAssertNoThrow(try project.validate())
         _ = try title.setKeyframe(at: 0.8, pose: TextPose(zoom: 3))
         title.resetAppearance()
-        XCTAssertEqual(title.keyframes, [TextKeyframe(id: center.id, time: 0.5, pose: TextPose())])
+        XCTAssertEqual(title.keyframes.map(\.time), [0, 1])
+        XCTAssertTrue(title.keyframes.allSatisfy { $0.pose == TextPose() && $0.enter == .none && $0.exit == .none })
         XCTAssertEqual(title.text, "Keep this title")
         XCTAssertEqual(title.start, 2)
         XCTAssertEqual(title.duration, 1)
@@ -102,7 +182,7 @@ final class TextClipTests: XCTestCase {
         let decoded = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
         XCTAssertTrue(decoded.textClips.isEmpty)
         XCTAssertEqual(decoded.clips.first?.title, "Original")
-        XCTAssertEqual(decoded.version, 10)
+        XCTAssertEqual(decoded.version, Project.currentVersion)
     }
 
     func testInvalidTextDoesNotEnterProject() throws {
@@ -126,7 +206,7 @@ final class TextClipTests: XCTestCase {
     func testVersionNineTitleKeepsItsEntryAndFadeOnlyExit() throws {
         var title = TextClip(start: 2, duration: 1)
         title.y = 0.3
-        for effect in TextAnimation.allCases {
+        for effect in [TextAnimation.none, .fade, .slideUp, .pop] {
             title.animation = effect
             var project = Project(); project.textClips = [title]
             var data = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as? [String: Any])

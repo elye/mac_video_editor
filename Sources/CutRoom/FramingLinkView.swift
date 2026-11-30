@@ -14,6 +14,7 @@ extension FramingEasing {
 struct FramingLinkView: View {
     @ObservedObject var editor: EditorStore
     let clipID: UUID
+    var text = false
     @State private var conflict: FramingLinkDirection?
 
     var body: some View {
@@ -25,44 +26,62 @@ struct FramingLinkView: View {
         .alert("Which boundary frame should be used?", isPresented: Binding(get: { conflict != nil }, set: { if !$0 { conflict = nil } })) {
             if let direction = conflict {
                 Button(direction == .previous ? "Use This Start Frame" : "Use This End Frame") {
-                    editor.linkFramingBoundary(clipID, direction: direction, useOther: false)
+                    setLink(direction, linked: true, useOther: false)
                 }
                 Button(direction == .previous ? "Use Previous End Frame" : "Use Next Start Frame") {
-                    editor.linkFramingBoundary(clipID, direction: direction, useOther: true)
+                    setLink(direction, linked: true, useOther: true)
                 }
                 Button("Cancel", role: .cancel) { conflict = nil }
             }
         } message: {
-            Text("The two camera poses differ. Only these touching boundary frames will share the chosen pose. The other end of this clip stays independent.")
+            Text(text ? "The title frames differ. Choose which position, size and rotation to share. Text, effects and timing stay independent." : "The two camera poses differ. Only these touching boundary frames will share the chosen pose. The other end of this clip stays independent.")
         }
     }
 
     private func linkRow(_ direction: FramingLinkDirection) -> some View {
         let previous = direction == .previous
-        let neighbor = editor.project.framingNeighbor(clipID: clipID, direction: direction)
-        let linked = editor.project.linkedFramingNeighbor(clipID: clipID, direction: direction) != nil
+        let neighbor = text ? nil : editor.project.framingNeighbor(clipID: clipID, direction: direction)
+        let title = text ? editor.project.textNeighbor(clipID, direction: direction) : nil
+        let name = title.map { $0.text.isEmpty ? "Untitled text" : $0.text } ?? neighbor.map { editor.media($0.mediaID)?.name ?? "Clip" }
+        let linked = text ? title.map { previous ? $0.linkedNextTextID == clipID : editor.selectedText?.linkedNextTextID == $0.id } ?? false
+                          : editor.project.linkedFramingNeighbor(clipID: clipID, direction: direction) != nil
         return VStack(alignment: .leading, spacing: 5) {
-            Label(previous ? "Start → Previous clip’s end" : "End → Next clip’s start", systemImage: previous ? "arrow.left" : "arrow.right")
+            Label(previous ? "Start → Previous \(text ? "title" : "clip")’s end" : "End → Next \(text ? "title" : "clip")’s start", systemImage: previous ? "arrow.left" : "arrow.right")
                 .font(.caption).fontWeight(.medium)
-            if let neighbor {
-                Text("\(linked ? "Linked" : "Not linked"): \(editor.media(neighbor.mediaID)?.name ?? "Clip")")
+            if let name {
+                Text("\(linked ? "Linked" : "Not linked"): \(name)")
                     .font(.caption).foregroundStyle(linked ? studioAccent : .secondary)
                     .lineLimit(2)
                 Button(linked ? (previous ? "Unlink Previous" : "Unlink Next") : (previous ? "Link Previous" : "Link Next")) {
-                    if linked { editor.unlinkFramingBoundary(clipID, direction: direction) }
+                    if linked { setLink(direction, linked: false) }
                     else { choose(direction) }
                 }
             } else {
-                Text(previous ? "No previous clip" : "No next clip").font(.caption).foregroundStyle(.secondary)
+                Text(previous ? "No previous \(text ? "title" : "clip")" : "No next \(text ? "title" : "clip")").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
 
     private func choose(_ direction: FramingLinkDirection) {
+        if text {
+            guard let clip = editor.selectedText, let other = editor.project.textNeighbor(clipID, direction: direction) else { return }
+            if clip.boundaryMatches(other, direction: direction) { setLink(direction, linked: true) }
+            else { conflict = direction }
+            return
+        }
         guard let clip = editor.visualClip(clipID), let other = editor.project.framingNeighbor(clipID: clipID, direction: direction) else { return }
         let current = clip.framingTransform(at: direction == .previous ? clip.sourceIn : clip.sourceOut)
         let target = other.framingTransform(at: direction == .previous ? other.sourceOut : other.sourceIn)
         if current == target { editor.linkFramingBoundary(clipID, direction: direction, useOther: false) }
         else { conflict = direction }
+    }
+
+    private func setLink(_ direction: FramingLinkDirection, linked: Bool, useOther: Bool = false) {
+        if text {
+            editor.atomicEdit(linked ? "Link text frames" : "Unlink text frames") {
+                try $0.setTextBoundaryLink(clipID, direction: direction, linked: linked, useOther: useOther)
+            }
+        } else if linked { editor.linkFramingBoundary(clipID, direction: direction, useOther: useOther) }
+        else { editor.unlinkFramingBoundary(clipID, direction: direction) }
     }
 }

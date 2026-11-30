@@ -246,6 +246,7 @@ final class EditorStore: ObservableObject {
         candidate.removeOrphanedTransitions()
         candidate.removeOrphanedLyrics()
         candidate.normalizeFramingLinks()
+        candidate.normalizeTextBoundaryLinks()
         guard candidate != project else { return }
         do { try candidate.validate() } catch { self.error = error.localizedDescription; return }
         if lastEdit != label || Date().timeIntervalSince(lastEditTime) > 0.5 {
@@ -272,6 +273,7 @@ final class EditorStore: ObservableObject {
         do {
             try operation(&candidate)
             candidate.normalizeFramingLinks()
+            candidate.normalizeTextBoundaryLinks()
             try candidate.validate()
             lastEdit = ""
             edit(label) { $0 = candidate }

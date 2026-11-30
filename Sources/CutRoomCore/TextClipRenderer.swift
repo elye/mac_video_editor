@@ -28,7 +28,11 @@ final class TextClipRenderer {
             .rotated(by: -pose.rotation * .pi / 180)
             .scaledBy(x: pose.zoom, y: pose.zoom)
             .translatedBy(x: -glyphs.extent.midX, y: -glyphs.extent.midY)
-        let image = glyphs.transformed(by: transform)
+        let visible = presentation.visibleRect
+        guard !visible.isEmpty else { return nil }
+        let crop = visible.applying(CGAffineTransform(translationX: glyphs.extent.minX, y: glyphs.extent.minY)
+            .scaledBy(x: glyphs.extent.width, y: glyphs.extent.height))
+        let image = glyphs.cropped(to: crop).transformed(by: transform)
         guard presentation.opacity < 1 else { return image }
         return image.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: presentation.opacity)])
     }

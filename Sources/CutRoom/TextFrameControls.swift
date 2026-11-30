@@ -17,25 +17,40 @@ struct TextFrameControls: View {
                 Button("Add at Playhead") { editor.addTextFrame(clip.id, at: cursor) }
                     .disabled(!(0...clip.duration).contains(cursor) || frames.contains { abs($0.time - cursor) < 1.0 / 1200 })
                 Button("Remove") { if let key { editor.removeTextFrame(clip.id, key: key) } }
-                    .disabled(frames.count == 1 || key == nil)
+                    .disabled(key == nil || key?.time == 0 || key?.time == clip.duration)
             }
             if let key {
-                Text("Selected: \(timecode(drag?.time ?? key.time))").foregroundStyle(.secondary)
+                Text("\(key.time == 0 ? "Start" : key.time == clip.duration ? "End" : "Frame"): \(timecode(drag?.time ?? key.time))").foregroundStyle(.secondary)
                 slider("Horizontal", \.x, 0...1, key, factor: 100, unit: "%")
                 slider("Vertical", \.y, 0...1, key, factor: 100, unit: "%")
                 slider("Size", \.zoom, 0.1...10, key, factor: clip.size * 100, unit: "% H")
                 slider("Rotation", \.rotation, -360...360, key, factor: 1, unit: "°")
                 ForEach([true, false], id: \.self) { enter in
-                    Picker(enter ? "Enter" : "Exit", selection: Binding(get: { enter ? key.enter : key.exit },
-                        set: { editor.changeTextAnimation(enter: enter, preset: $0) })) {
-                        ForEach(TextAnimation.allCases, id: \.self) { effect in
-                            Text(effect == .slideUp ? "Slide Up" : effect.rawValue.capitalized).tag(effect)
+                    if enter ? key.time > 0 : key.time < clip.duration {
+                        Picker(enter ? "Arrive" : "Depart", selection: Binding(get: { enter ? key.arrive : key.depart },
+                            set: { editor.changeTextEasing(arrive: enter, curve: $0) })) {
+                            ForEach(FramingEasing.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                        }
+                    }
+                }
+                ForEach([true, false], id: \.self) { enter in
+                    if (enter ? key.time < clip.duration : key.time > 0) || (enter ? key.enter : key.exit) != .none {
+                        Picker(enter ? "Enter" : "Exit", selection: Binding(get: { enter ? key.enter : key.exit },
+                            set: { editor.changeTextAnimation(enter: enter, preset: $0) })) {
+                            ForEach(TextAnimation.allCases, id: \.self) { Text($0.label).tag($0) }
+                        }
+                        if (enter ? key.enter : key.exit) != .none {
+                            let seconds = (enter ? key.enterDuration : key.exitDuration) ?? 0.35
+                            FramingNumberControl(title: enter ? "Enter duration (s)" : "Exit duration (s)",
+                                                 value: seconds, range: 0...max(clip.duration, seconds)) {
+                                editor.changeTextEffectDuration(enter: enter, seconds: $0)
+                            }
                         }
                     }
                 }
             }
             Button("Reset Appearance") { editor.resetTextAppearance(clip.id) }
-                .help("Restore default color, size, position, rotation and animations with one dot at the midpoint. Keeps the text and timing.")
+                .help("Restore default appearance with identical Start and End frames. Keeps the text and timing.")
         }.font(.caption)
     }
 
@@ -73,7 +88,7 @@ struct TextFrameControls: View {
                         .frame(width: 10, height: 10).frame(width: 16, height: 28).contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("textFrameRail"))
                             .onChanged { value in
-                                guard abs(value.translation.width) > 2 else { return }
+                                guard frame.time > 0, frame.time < clip.duration, abs(value.translation.width) > 2 else { return }
                                 drag = (frame.id, boundedTime(frame, frame.time + value.translation.width / width * clip.duration))
                             }.onEnded { _ in
                                 if let drag, drag.id == frame.id { editor.moveTextFrame(clip, key: frame, to: drag.time) }

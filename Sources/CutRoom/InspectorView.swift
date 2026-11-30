@@ -130,6 +130,7 @@ struct InspectorView: View {
                 ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }
             }
         }
+        FramingLinkView(editor: editor, clipID: clip.id, text: true).id(clip.id)
         section("Movie timing") {
             LabeledContent("Start (s)") {
                 TextField("Start seconds", value: textBinding(clip, \.start, "Text start"), format: .number)

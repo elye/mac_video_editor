@@ -45,7 +45,7 @@ public enum FramingEasing: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    fileprivate static func progress(_ fraction: Double, outgoing: Self, incoming: Self) -> Double {
+    static func progress(_ fraction: Double, outgoing: Self, incoming: Self) -> Double {
         fraction <= 0.5 ? 0.5 * outgoing.accelerating(2 * fraction)
             : 1 - 0.5 * incoming.accelerating(2 * (1 - fraction))
     }

@@ -11,15 +11,7 @@ struct TextTimelineTrack: View {
     @State private var translation = 0.0
 
     static func rows(for clips: [TextClip]) -> [[TextClip]] {
-        var result: [[TextClip]] = []
-        for clip in clips.sorted(by: { $0.start < $1.start }) {
-            if let row = result.firstIndex(where: { row in
-                guard let last = row.last else { return true }
-                return last.start + last.duration <= clip.start
-            }) { result[row].append(clip) }
-            else { result.append([clip]) }
-        }
-        return result
+        TextClip.timelineRows(clips)
     }
 
     var body: some View {

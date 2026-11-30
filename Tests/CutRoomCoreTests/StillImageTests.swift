@@ -231,7 +231,7 @@ final class StillImageTests: XCTestCase {
             case .fade: XCTAssertGreaterThan(Int(middle.peak) - Int(early.peak), 40)
             case .pop: XCTAssertGreaterThan(middle.count, early.count + 50)
             case .slideUp: XCTAssertGreaterThan(early.row - middle.row, 8)
-            case .none: break
+            default: XCTFail("Unexpected test preset")
             }
         }
 

@@ -1,7 +1,11 @@
 import Foundation
 
 public enum TextAnimation: String, Codable, CaseIterable, Sendable {
-    case none, fade, slideUp, pop
+    case none, fade, pop, slideUp, slideDown, slideLeft, slideRight, wipeLeft, wipeRight, wipeUp, wipeDown
+
+    public var label: String {
+        rawValue.reduce("") { $0 + ($1.isUppercase ? " " : "") + String($1) }.capitalized
+    }
 }
 
 public enum TextColor: String, Codable, CaseIterable, Sendable {
@@ -30,15 +34,36 @@ public struct TextKeyframe: Identifiable, Codable, Equatable, Sendable {
     public var pose: TextPose
     public var enter: TextAnimation
     public var exit: TextAnimation
+    public var arrive: FramingEasing
+    public var depart: FramingEasing
+    public var enterDuration: Double?
+    public var exitDuration: Double?
 
     public init(id: UUID = UUID(), time: Double, pose: TextPose, enter: TextAnimation = .none, exit: TextAnimation = .none) {
         self.id = id; self.time = time; self.pose = pose; self.enter = enter; self.exit = exit
+        arrive = .ease; depart = .ease
+        enterDuration = 0.35; exitDuration = 0.35
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        time = try c.decode(Double.self, forKey: .time)
+        pose = try c.decode(TextPose.self, forKey: .pose)
+        enter = try c.decode(TextAnimation.self, forKey: .enter)
+        exit = try c.decode(TextAnimation.self, forKey: .exit)
+        arrive = try c.decodeIfPresent(FramingEasing.self, forKey: .arrive) ?? .linear
+        depart = try c.decodeIfPresent(FramingEasing.self, forKey: .depart) ?? .linear
+        enterDuration = try c.decodeIfPresent(Double.self, forKey: .enterDuration)
+        exitDuration = try c.decodeIfPresent(Double.self, forKey: .exitDuration)
     }
 }
 
 public struct TextPresentation: Equatable, Sendable {
     public var pose: TextPose
     public var opacity: Double
+    // Normalized Core Image coordinates within the unrotated title bitmap.
+    public var visibleRect = CGRect(x: 0, y: 0, width: 1, height: 1)
 }
 
 /// Independent project-time title. Position is its center, normalized from the top left.
@@ -55,6 +80,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
     public var zoom = 1.0
     public var rotation = 0.0
     public var keyframes: [TextKeyframe] = []
+    public var linkedNextTextID: UUID?
 
     // At a split retain the neighboring interpolation/effect spans, not a second entrance.
     private struct Continuation: Codable, Equatable, Sendable {
@@ -75,30 +101,41 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
 
     public var end: Double { start + duration }
 
-    // Older titles and split segments may have no local key. Offer a stable editing
-    // handle without altering their saved motion or split continuation on selection.
+    // Only materialize missing endpoints on edit: inserting them into an existing
+    // motion path on load would change the timing of old effects and eased splits.
     public var editableFrames: [TextKeyframe] {
-        guard keyframes.isEmpty else { return keyframes }
-        let time = duration / 2
+        var frames = keyframes
         let neighbors = motionKeys
-        let inherited = neighbors.min { abs($0.time - time) < abs($1.time - time) }
         var bytes = id.uuid
-        // A split may retain this title's original center dot outside its local range.
-        while neighbors.contains(where: { $0.id == UUID(uuid: bytes) }) { bytes.15 &+= 1 }
-        return [TextKeyframe(id: UUID(uuid: bytes), time: time, pose: pose(at: time), enter: inherited?.enter ?? animation,
-                             exit: inherited?.exit ?? (animation == .fade ? .fade : .none))]
+        for time in [0, duration] where !frames.contains(where: { $0.time == time }) {
+            let key: TextKeyframe
+            if let exact = neighbors.first(where: { $0.time == time }) { key = exact }
+            else {
+                while neighbors.contains(where: { $0.id == UUID(uuid: bytes) }) || frames.contains(where: { $0.id == UUID(uuid: bytes) }) {
+                    bytes.15 &+= 1
+                    if bytes.15 == 0 { bytes.14 &+= 1 }
+                }
+                key = TextKeyframe(id: UUID(uuid: bytes), time: time, pose: pose(at: time),
+                                   enter: neighbors.isEmpty && time == 0 ? animation : .none,
+                                   exit: neighbors.isEmpty && time == duration && animation == .fade ? .fade : .none)
+            }
+            if time == 0 { frames.insert(key, at: 0) } else { frames.append(key) }
+        }
+        return frames
     }
 
-    public mutating func materializeCenterFrame() {
-        if keyframes.isEmpty { keyframes = editableFrames }
+    public mutating func materializeFrame(id: UUID) throws {
+        guard !keyframes.contains(where: { $0.id == id }) else { return }
+        guard let frame = editableFrames.first(where: { $0.id == id }) else { throw ProjectError.invalid("Text frame no longer exists.") }
+        continuation?.after.removeAll { $0.id == id }
+        keyframes.insert(frame, at: frame.time == 0 ? 0 : keyframes.count)
     }
 
     public mutating func resetAppearance() {
-        let centerID = keyframes.contains { $0.id == id } ? id : editableFrames.min { abs($0.time - duration / 2) < abs($1.time - duration / 2) }?.id ?? id
         continuation = nil
         animation = .none
         x = 0.5; y = 0.5; rotation = 0; zoom = 1; size = 0.08; color = .white
-        keyframes = [TextKeyframe(id: centerID, time: duration / 2, pose: TextPose())]
+        keyframes = [TextKeyframe(time: 0, pose: TextPose()), TextKeyframe(time: duration, pose: TextPose())]
     }
 
     private var motionKeys: [TextKeyframe] {
@@ -120,6 +157,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         zoom = try c.decodeIfPresent(Double.self, forKey: .zoom) ?? 1
         rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
         keyframes = try c.decodeIfPresent([TextKeyframe].self, forKey: .keyframes) ?? []
+        linkedNextTextID = try c.decodeIfPresent(UUID.self, forKey: .linkedNextTextID)
         continuation = try c.decodeIfPresent(Continuation.self, forKey: .continuation)
     }
 
@@ -134,7 +172,8 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         guard time > first.time else { return first.pose }
         guard let i = keys.firstIndex(where: { $0.time >= time }) else { return last.pose }
         let a = keys[i - 1], b = keys[i]
-        let fraction = (time - a.time) / (b.time - a.time)
+        if time == b.time { return b.pose }
+        let fraction = FramingEasing.progress((time - a.time) / (b.time - a.time), outgoing: a.depart, incoming: b.arrive)
         func mix(_ a: Double, _ b: Double) -> Double { a + (b - a) * fraction }
         return TextPose(x: mix(a.pose.x, b.pose.x), y: mix(a.pose.y, b.pose.y),
                         zoom: mix(a.pose.zoom, b.pose.zoom), rotation: mix(a.pose.rotation, b.pose.rotation))
@@ -149,7 +188,12 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         let start = -(continuation?.lead ?? 0), end = duration + (continuation?.tail ?? 0)
         var lo = start, hi = end
         var entrance = animation, exit: TextAnimation = animation == .fade ? .fade : .none
-        if !keys.isEmpty {
+        var enterDuration: Double?, exitDuration: Double?
+        if keys.count == 2, abs(keys[0].time - start) < 1e-10, abs(keys[1].time - end) < 1e-10,
+           keys[0].enterDuration != nil, keys[1].exitDuration != nil, keys[0].exit == .none, keys[1].enter == .none {
+            entrance = keys[0].enter; enterDuration = keys[0].enterDuration
+            exit = keys[1].exit; exitDuration = keys[1].exitDuration
+        } else if !keys.isEmpty {
             var i = 0
             while i + 1 < keys.count {
                 let mid = (keys[i].time + keys[i + 1].time) / 2
@@ -158,22 +202,41 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
                 lo = mid; i += 1
             }
             entrance = keys[i].enter; exit = keys[i].exit
+            enterDuration = keys[i].enterDuration; exitDuration = keys[i].exitDuration
         }
         let span = hi - lo
         guard span > 1.0 / 30 else { return result }
-        let ramp = min(0.35, span / 2)
+        let legacyRamp = min(0.35, span / 2)
+        let inRamp = entrance == .none ? 0 : min(span, enterDuration ?? legacyRamp)
+        let outRamp = exit == .none ? 0 : min(span, exitDuration ?? legacyRamp)
+        let scale = span / max(span, inRamp + outRamp)
         func apply(_ effect: TextAnimation, _ progress: Double, exiting: Bool) {
             guard progress < 1 else { return }
             let remaining = 1 - max(0, progress)
             switch effect {
             case .none: break
             case .fade: result.opacity *= max(0, progress)
-            case .slideUp: result.pose.y += (exiting ? -0.15 : 0.15) * remaining * remaining
+            case .slideUp, .slideDown, .slideLeft, .slideRight:
+                let offset = (exiting ? -0.15 : 0.15) * remaining * remaining
+                switch effect {
+                case .slideUp: result.pose.y += offset
+                case .slideDown: result.pose.y -= offset
+                case .slideLeft: result.pose.x += offset
+                default: result.pose.x -= offset
+                }
+            case .wipeLeft, .wipeRight, .wipeUp, .wipeDown:
+                let p = max(0, progress)
+                switch effect {
+                case .wipeRight, .wipeLeft:
+                    result.visibleRect = CGRect(x: (effect == .wipeLeft) != exiting ? 1 - p : 0, y: 0, width: p, height: 1)
+                default:
+                    result.visibleRect = CGRect(x: 0, y: (effect == .wipeDown) != exiting ? 1 - p : 0, width: 1, height: p)
+                }
             case .pop: result.pose.zoom *= 1 - 0.45 * remaining * remaining + 0.16 * sin(.pi * max(0, progress))
             }
         }
-        apply(entrance, (t - lo) / ramp, exiting: false)
-        apply(exit, (hi - t) / ramp, exiting: true)
+        if inRamp > 0 { apply(entrance, (t - lo) / (inRamp * scale), exiting: false) }
+        if outRamp > 0 { apply(exit, (hi - t) / (outRamp * scale), exiting: true) }
         return result
     }
 
@@ -206,6 +269,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
 
     public mutating func removeKeyframe(id: UUID) throws {
         guard let index = keyframes.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text frame not found.") }
+        guard keyframes[index].time > 0, keyframes[index].time < duration else { throw ProjectError.invalid("Start and End text frames cannot be removed.") }
         let removed = keyframes.remove(at: index)
         if motionKeys.isEmpty {
             x = removed.pose.x; y = removed.pose.y; zoom = removed.pose.zoom; rotation = removed.pose.rotation
@@ -259,7 +323,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         let keys = motionKeys
         guard TextPose(x: x, y: y, zoom: zoom, rotation: rotation).valid,
               keys.count <= 256, Set(keys.map(\.id)).count == keys.count,
-              keys.allSatisfy({ $0.time.isFinite && $0.pose.valid }),
+              keys.allSatisfy({ $0.time.isFinite && $0.pose.valid && [$0.enterDuration, $0.exitDuration].compactMap { $0 }.allSatisfy { (0...Self.maximumEnd).contains($0) } }),
               zip(keys, keys.dropFirst()).allSatisfy({ $0.time < $1.time }),
               keyframes.allSatisfy({ $0.time >= 0 && $0.time <= duration }) else {
             throw ProjectError.invalid("Text frames must have valid transforms, unique identifiers and increasing local times.")
@@ -290,6 +354,11 @@ extension Project {
                 throw ProjectError.invalid("A text clip has invalid timing, placement, size or more than 512 UTF-16 text units.")
             }
             try clip.validateMotion()
+        }
+        if textClips.contains(where: { $0.linkedNextTextID != nil }) {
+            var checked = self
+            checked.normalizeTextBoundaryLinks()
+            guard checked.textClips == textClips else { throw ProjectError.invalid("Text boundary links must join matching endpoints of neighboring titles on the same row.") }
         }
     }
 }

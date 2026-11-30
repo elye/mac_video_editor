@@ -216,7 +216,7 @@ final class ProjectTests: XCTestCase {
         audio[0].removeValue(forKey: "volumePoints")
         json["audio"] = audio
         let migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(migrated.version, 10)
+        XCTAssertEqual(migrated.version, Project.currentVersion)
         XCTAssertEqual(migrated.audio[0].envelopeGain(at: 2), 1)
         project.audio[0].volumePoints?.append(VolumePoint(time: 4, gain: 1))
         XCTAssertThrowsError(try project.validate())
@@ -252,7 +252,7 @@ final class ProjectTests: XCTestCase {
         for index in clips.indices { clips[index].removeValue(forKey: "volumePoints") }
         json["clips"] = clips
         let migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(migrated.version, 10)
+        XCTAssertEqual(migrated.version, Project.currentVersion)
         XCTAssertNil(migrated.clips[0].volumePoints)
         XCTAssertEqual(migrated.audio, project.audio)
     }
@@ -277,7 +277,7 @@ final class ProjectTests: XCTestCase {
         json.removeValue(forKey: "overlays")
         let migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
         XCTAssertTrue(migrated.overlays.isEmpty)
-        XCTAssertEqual(migrated.version, 10)
+        XCTAssertEqual(migrated.version, Project.currentVersion)
     }
 
     func testInvalidValuesAreRejected() {
@@ -352,7 +352,7 @@ final class ProjectTests: XCTestCase {
         json["version"] = 1
         json.removeValue(forKey: "transitions")
         var migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(migrated.version, 10)
+        XCTAssertEqual(migrated.version, Project.currentVersion)
         XCTAssertTrue(migrated.transitions.isEmpty)
         XCTAssertEqual(migrated.clips, original.clips)
         try migrated.split(at: 5)

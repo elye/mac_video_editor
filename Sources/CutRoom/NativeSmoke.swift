@@ -647,8 +647,8 @@ enum NativeSmoke {
         editor.seek(0.5)
         editor.addText()
         guard let title = editor.selectedText else { throw ProjectError.invalid("Adding text did not select a title") }
-        try require(title.keyframes.count == 1 && title.keyframes[0].time == title.duration / 2 && editor.selectedTextKeyID == title.keyframes[0].id,
-                    "New title starts with a selected midpoint dot")
+        try require(title.keyframes.map(\.time) == [0, title.duration] && editor.selectedTextKeyID == title.keyframes[0].id,
+                    "New title starts with a selected Start and a pinned End")
         try require(abs(title.start - 0.5) < 0.001 && editor.selectedClip == nil, "Text is independent of the selected video")
         try await ready(editor)
         try require(abs(editor.playhead - title.start) < 0.001, "Adding text leaves its leading edge at the playhead")
@@ -716,6 +716,14 @@ enum NativeSmoke {
         try await Task.sleep(for: .milliseconds(100))
         try perform("Split Text Here", at: first.start + 1)
         try require(editor.project.textClips.first(where: { $0.id == first.id })?.duration == 1, "Split targets the right-clicked title and time")
+        guard let leftTitle = editor.project.textClips.first(where: { $0.id == first.id }), let rightTitle = editor.selectedText,
+              leftTitle.linkedNextTextID == rightTitle.id, let start = rightTitle.editableFrames.first else { throw ProjectError.invalid("Split text boundary not linked") }
+        editor.selectTextFrame(rightTitle, key: start)
+        var moved = start.pose
+        moved.x = 0.25
+        editor.editTextPose(moved)
+        try require(editor.project.textClips.first(where: { $0.id == leftTitle.id })?.pose(at: leftTitle.duration) == moved, "Right start edits move the linked left end")
+        editor.undo()
         try await Task.sleep(for: .milliseconds(100))
         try perform("Delete Text", at: first.start + 0.5)
         try require(!editor.project.textClips.contains(where: { $0.id == first.id }), "Delete targets clicked title, not the selected half")
@@ -792,6 +800,23 @@ enum NativeSmoke {
         try await mouse(previewWindow, type: .leftMouseUp, at: right)
         try require((editor.selectedText?.keyframes.first { $0.id == selected }?.pose.x ?? 0) > 0.8 && editor.textPoseDraft == nil,
                     "Appearance slider commits to the selected dot")
+        for enter in [true, false] {
+            let label = enter ? "Enter duration (s)" : "Exit duration (s)"
+            guard let control = framingSliderViews[label], control.window === previewWindow else {
+                throw ProjectError.invalid("Missing \(label) slider")
+            }
+            control.scrollToVisible(control.bounds)
+            try await Task.sleep(for: .milliseconds(150))
+            let before = editor.project
+            let midpoint = control.convert(CGPoint(x: control.bounds.midX, y: control.bounds.midY), to: nil)
+            try await mouse(previewWindow, type: .leftMouseDown, at: midpoint)
+            try await mouse(previewWindow, type: .leftMouseUp, at: midpoint)
+            guard let key = editor.selectedText?.keyframes.first(where: { $0.id == selected }) else { throw ProjectError.invalid("Lost selected text frame") }
+            try require(abs(((enter ? key.enterDuration : key.exitDuration) ?? 0) - first.duration / 2) < 0.05 &&
+                        (enter ? key.exitDuration : key.enterDuration) == 0.35, "\(label) only changes its own effect")
+            editor.undo()
+            try require(editor.project == before, "\(label) undoes in one step")
+        }
         editor.togglePlayback()
         try await Task.sleep(for: .milliseconds(100))
         let playingFrom = editor.player.currentTime().seconds
@@ -802,9 +827,9 @@ enum NativeSmoke {
         editor.togglePlayback()
         editor.resetTextAppearance(first.id)
         guard let reset = editor.selectedText, let center = reset.keyframes.first else { throw ProjectError.invalid("Reset lost the title") }
-        try require(reset.keyframes.count == 1 && center.time == reset.duration / 2 && center.pose == TextPose() &&
+        try require(reset.keyframes.map(\.time) == [0, reset.duration] && reset.keyframes.allSatisfy { $0.pose == TextPose() } &&
                     editor.selectedTextKeyID == center.id && center.enter == .none && center.exit == .none && reset.text == "Live text",
-                    "Reset preserves wording and selects one default midpoint dot")
+                    "Reset preserves wording and selects Start with two identical endpoints")
     }
 
     static func run(_ editor: EditorStore) async {

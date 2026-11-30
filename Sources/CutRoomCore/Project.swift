@@ -129,7 +129,8 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public var version = 10
+    public static let currentVersion = 12
+    public var version = Self.currentVersion
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape
     public var media: [MediaItem] = []
@@ -194,7 +195,7 @@ public struct Project: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let storedVersion = try values.decode(Int.self, forKey: .version)
-        guard (1...10).contains(storedVersion) else {
+        guard (1...Self.currentVersion).contains(storedVersion) else {
             throw ProjectError.invalid("This project version is not supported.")
         }
         name = try values.decode(String.self, forKey: .name)
@@ -277,7 +278,7 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public func validate() throws {
-        guard version == 10 else { throw ProjectError.invalid("This project version is not supported.") }
+        guard version == Self.currentVersion else { throw ProjectError.invalid("This project version is not supported.") }
         try validateTextClips()
         try validateLyrics()
         try validateFraming()
