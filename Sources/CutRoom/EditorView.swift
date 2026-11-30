@@ -228,7 +228,7 @@ struct EditorView: View {
             }.padding(.horizontal, 18).frame(height: 42)
             ZStack {
                 Color.black
-                PlayerSurface(player: editor.player)
+                MoviePreviewSurface(editor: editor)
                 if editor.project.duration <= 0 && editor.sourceName == nil {
                     VStack(spacing: 12) {
                         Image(systemName: "play.rectangle").font(.system(size: 42, weight: .ultraLight))
@@ -273,19 +273,6 @@ struct EditorView: View {
             }.padding(28).frame(minWidth: 330).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
         }
     }
-}
-
-struct PlayerSurface: NSViewRepresentable {
-    let player: AVPlayer
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.controlsStyle = .none
-        view.videoGravity = .resizeAspect
-        view.allowsVideoFrameAnalysis = false
-        view.player = player
-        return view
-    }
-    func updateNSView(_ view: AVPlayerView, context: Context) { view.player = player }
 }
 
 struct WindowGuard: NSViewRepresentable {

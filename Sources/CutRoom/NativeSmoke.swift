@@ -11,7 +11,8 @@ enum NativeSmoke {
     static var inspectorEnvelopeViews: [UUID: NSView] = [:]
     static weak var cameraFrameView: NSView?
     static weak var framingRailView: NSView?
-    static weak var selectedTextStrip: NSView?
+    static var textStrips: [UUID: NSView] = [:]
+    static weak var textMenuView: NSView?
     static var framingSliderViews: [String: NSView] = [:]
     static var framingPreviewImage: CGImage?
     static var framingPreviewPose: FramingTransform?
@@ -646,14 +647,16 @@ enum NativeSmoke {
         editor.addText()
         guard let title = editor.selectedText else { throw ProjectError.invalid("Adding text did not select a title") }
         try require(abs(title.start - 0.5) < 0.001 && editor.selectedClip == nil, "Text is independent of the selected video")
+        try await ready(editor)
+        try require(abs(editor.playhead - title.start) < 0.001, "Adding text leaves its leading edge at the playhead")
         editor.updateText(title.id, \.text, "CUTROOM TEXT", label: "Edit text")
         editor.updateText(title.id, \.animation, .slideUp, label: "Text animation")
         editor.duplicate()
         guard let copy = editor.selectedText, copy.id != title.id else { throw ProjectError.invalid("Duplicate text is not independently selected") }
         try require(TextTimelineTrack.rows(for: editor.project.textClips).count == 2, "Overlapping titles remain separately selectable")
         try await ready(editor)
-        for _ in 0..<50 where selectedTextStrip?.window == nil { try await Task.sleep(for: .milliseconds(50)) }
-        guard let strip = selectedTextStrip, let window = strip.window else { throw ProjectError.invalid("Text track is missing") }
+        for _ in 0..<50 where textStrips[copy.id]?.window == nil { try await Task.sleep(for: .milliseconds(50)) }
+        guard let strip = textStrips[copy.id], let window = strip.window else { throw ProjectError.invalid("Text track is missing") }
         strip.scrollToVisible(strip.bounds)
         window.makeKeyAndOrderFront(nil)
         try await Task.sleep(for: .milliseconds(300))
@@ -671,10 +674,99 @@ enum NativeSmoke {
         try require(editor.project.textClips.count == 1 && editor.project.clips == before.clips, "Deleting text leaves video intact")
         editor.undo()
         try require(editor.project.textClips.count == 2, "Deleted text can be restored")
+        editor.selectText(copy.id)
+        editor.deleteSelection()
+        editor.seek(title.start + title.duration)
+        let nextStart = editor.playhead
+        editor.addText()
+        try await ready(editor)
+        try require(editor.selectedText?.start == nextStart && abs(editor.playhead - nextStart) < 0.001 &&
+                    TextTimelineTrack.rows(for: editor.project.textClips).count == 1, "Back-to-back titles start at the playhead on the same row")
+        try await Task.sleep(for: .milliseconds(150))
+        try await textMenuChecks(editor)
         editor.edit("Restore text fixture") { $0 = before }
         editor.selectClip(before.clips[0].id)
         try await ready(editor)
         print("TEXT TRACK PASS: add, edit, overlap, duplicate, native drag, undo/redo and independent deletion")
+    }
+
+    private static func textMenuChecks(_ editor: EditorStore) async throws {
+        guard let surface = textMenuView, let window = surface.window, let first = editor.project.textClips.first,
+              let baseItem = editor.player.currentItem else { throw ProjectError.invalid("Text menu fixture is missing") }
+        func menu(at time: Double) throws -> NSMenu {
+            let location = surface.convert(CGPoint(x: time * 65, y: 16), to: nil)
+            guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: location, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 1, clickCount: 1, pressure: 1),
+                  let menu = surface.menu(for: event) else { throw ProjectError.invalid("Missing right-click menu") }
+            return menu
+        }
+        func perform(_ name: String, at time: Double) throws {
+            let menu = try menu(at: time)
+            guard let item = menu.item(withTitle: name), item.isEnabled, let action = item.action,
+                  NSApp.sendAction(action, to: item.target, from: item) else { throw ProjectError.invalid("Cannot perform \(name) at \(time)") }
+        }
+        editor.seek(1.25)
+        try perform("Add Text Here", at: 0.125)
+        try require(editor.selectedText?.start == 0.125, "Empty-track menu uses the click, not the old playhead")
+        editor.undo()
+        try await Task.sleep(for: .milliseconds(100))
+        try perform("Split Text Here", at: first.start + 1)
+        try require(editor.project.textClips.first(where: { $0.id == first.id })?.duration == 1, "Split targets the right-clicked title and time")
+        try await Task.sleep(for: .milliseconds(100))
+        try perform("Delete Text", at: first.start + 0.5)
+        try require(!editor.project.textClips.contains(where: { $0.id == first.id }), "Delete targets clicked title, not the selected half")
+        editor.undo()
+        editor.undo()
+        try require(editor.player.currentItem === baseItem && !editor.isBuilding, "Text menu edits and history preserve the ready video item")
+        editor.addTextFrame(first.id, at: 1)
+        var pose = first.pose(at: 1)
+        pose.x = 0.72
+        pose.zoom = 1.4
+        pose.rotation = 18
+        editor.editTextPose(first.id, at: 1, pose: pose)
+        editor.changeTextAnimation(first.id, at: 1, enter: true, preset: .fade)
+        editor.changeTextAnimation(first.id, at: 1, enter: false, preset: .pop)
+        let frame = editor.selectedText?.keyframes.first(where: { abs($0.time - 1) < 0.00001 })
+        try require(frame?.pose == pose && frame?.enter == .fade && frame?.exit == .pop, "Transform and independent effects stay on the selected frame")
+        try await Task.sleep(for: .milliseconds(150))
+        guard let overlay = textPreviewOverlay, let move = overlay.movePoint, let previewWindow = overlay.window else {
+            throw ProjectError.invalid("Selected title has no preview editing frame")
+        }
+        let dragStart = overlay.convert(move, to: nil)
+        let dragEnd = CGPoint(x: dragStart.x - 20, y: dragStart.y + 8)
+        let beforeDrag = editor.project
+        try await mouse(previewWindow, type: .leftMouseDown, at: dragStart)
+        try await mouse(previewWindow, type: .leftMouseDragged, at: dragEnd)
+        try require(editor.project == beforeDrag, "Viewer previews without mutating history during drag")
+        try await mouse(previewWindow, type: .leftMouseUp, at: dragEnd)
+        try require((editor.selectedText?.pose(at: 1).x ?? 1) < pose.x, "Dragging the title in the viewer moves its key")
+        editor.undo()
+        try require(editor.project == beforeDrag, "One undo restores the entire viewer gesture")
+        for rotate in [false, true] {
+            try await Task.sleep(for: .milliseconds(100))
+            guard let center = overlay.movePoint, let handle = rotate ? overlay.rotationPoint : overlay.zoomPoint else {
+                throw ProjectError.invalid("Missing viewer transform handle")
+            }
+            let dx = handle.x - center.x, dy = handle.y - center.y
+            let end = rotate ? CGPoint(x: center.x + 0.9 * dx - 0.4 * dy, y: center.y + 0.4 * dx + 0.9 * dy)
+                             : CGPoint(x: center.x + dx * 0.8, y: center.y + dy * 0.8)
+            try await mouse(previewWindow, type: .leftMouseDown, at: overlay.convert(handle, to: nil))
+            try await mouse(previewWindow, type: .leftMouseDragged, at: overlay.convert(end, to: nil))
+            try await mouse(previewWindow, type: .leftMouseUp, at: overlay.convert(end, to: nil))
+            guard let edited = editor.selectedText?.pose(at: 1) else { throw ProjectError.invalid("Missing edited title") }
+            try require(rotate ? abs(edited.rotation - pose.rotation) > 5 : edited.zoom < pose.zoom, "Viewer handle edits the frame transform")
+            editor.undo()
+            try require(editor.project == beforeDrag, "Viewer handle edit is one undo step")
+        }
+        editor.togglePlayback()
+        try await Task.sleep(for: .milliseconds(100))
+        let playingFrom = editor.player.currentTime().seconds
+        editor.updateText(first.id, \.text, "Live text", label: "Edit during playback")
+        try await Task.sleep(for: .milliseconds(200))
+        try require(editor.player.currentItem === baseItem && editor.player.rate > 0 && editor.player.currentTime().seconds > playingFrom,
+                    "Editing a title does not interrupt the playing movie")
+        editor.togglePlayback()
     }
 
     static func run(_ editor: EditorStore) async {
@@ -1061,7 +1153,10 @@ enum NativeSmoke {
         try require(editor.player.rate > 0, "Music-only playback advances")
         guard let buffer = output.copyPixelBuffer(forItemTime: editor.player.currentTime(), itemTimeForDisplay: nil) else { throw ProjectError.invalid("Music-only playback produced no frame") }
         let image = CIImage(cvPixelBuffer: buffer)
-        guard let frame = CIContext().createCGImage(image, from: image.extent) else { throw ProjectError.invalid("Cannot inspect lyric preview") }
+        guard let overlay = textPreviewOverlay?.displayedImage else { throw ProjectError.invalid("No timed lyric overlay in the playing viewer") }
+        let overlayImage = CIImage(cgImage: overlay)
+        let scaled = overlayImage.transformed(by: CGAffineTransform(scaleX: image.extent.width / overlayImage.extent.width, y: image.extent.height / overlayImage.extent.height))
+        guard let frame = CIContext().createCGImage(scaled.composited(over: image), from: image.extent) else { throw ProjectError.invalid("Cannot inspect lyric preview") }
         try require(Set(frame.dataProvider!.data! as Data).count > 25, "Music-only preview has visible lyric pixels")
         try NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("lyrics-preview.png"))
         editor.togglePlayback()

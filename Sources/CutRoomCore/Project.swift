@@ -129,7 +129,7 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public var version = 9
+    public var version = 10
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape
     public var media: [MediaItem] = []
@@ -142,11 +142,24 @@ public struct Project: Codable, Equatable, Sendable {
 
     public init() {}
 
+    /// Compare the actual player-item inputs, excluding the editor's live text/lyric overlay.
+    /// Identical primary clips already guarantee identical duration; standalone titles may extend it.
+    public func hasSamePlaybackBase(as other: Project) -> Bool {
+        version == other.version && format == other.format && media == other.media && clips == other.clips &&
+        audio == other.audio && transitions == other.transitions && overlays == other.overlays &&
+        (!clips.isEmpty || duration == other.duration)
+    }
+
     /// Only these fields may change without rebuilding composition tracks or video instructions.
-    public func canReusePreview(for other: Project) -> Bool {
+    public func canReusePreview(for other: Project, includeTextLayers: Bool = true) -> Bool {
+        guard includeTextLayers || duration == other.duration else { return false }
         func withoutMixSettings(_ project: Project) -> Project {
             var result = project
             result.name = ""
+            if !includeTextLayers {
+                result.textClips = []
+                result.lyrics = []
+            }
             for index in result.clips.indices {
                 result.clips[index].volume = 1
                 result.clips[index].volumePoints = nil
@@ -181,7 +194,7 @@ public struct Project: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let storedVersion = try values.decode(Int.self, forKey: .version)
-        guard (1...9).contains(storedVersion) else {
+        guard (1...10).contains(storedVersion) else {
             throw ProjectError.invalid("This project version is not supported.")
         }
         name = try values.decode(String.self, forKey: .name)
@@ -264,7 +277,7 @@ public struct Project: Codable, Equatable, Sendable {
     }
 
     public func validate() throws {
-        guard version == 9 else { throw ProjectError.invalid("This project version is not supported.") }
+        guard version == 10 else { throw ProjectError.invalid("This project version is not supported.") }
         try validateTextClips()
         try validateLyrics()
         try validateFraming()

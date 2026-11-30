@@ -6,11 +6,12 @@ public struct RenderBundle {
     public let videoComposition: AVMutableVideoComposition
     public let audioMix: AVMutableAudioMix
     fileprivate let project: Project
+    fileprivate let includeTextLayers: Bool
     fileprivate let audioTracks: [AudioTrackBinding]
 
     @MainActor
     public func updatedAudioMix(for project: Project) throws -> AVMutableAudioMix? {
-        guard self.project.canReusePreview(for: project) else { return nil }
+        guard self.project.canReusePreview(for: project, includeTextLayers: includeTextLayers) else { return nil }
         try project.validate()
         return CompositionBuilder.audioMix(for: project, tracks: audioTracks)
     }
@@ -48,7 +49,8 @@ fileprivate struct AudioTrackBinding {
 public enum CompositionBuilder {
     private static var canvasURL: URL?
 
-    public static func build(_ project: Project, renderScale: Double = 1, exportSettings: ExportSettings? = nil) async throws -> RenderBundle {
+    public static func build(_ project: Project, renderScale: Double = 1, exportSettings: ExportSettings? = nil,
+                             includeTextLayers: Bool = true) async throws -> RenderBundle {
         try project.validate()
         try exportSettings?.validate()
         guard project.duration >= (project.textClips.isEmpty ? 1.0 / 30 : 1.0 / 600) else {
@@ -190,9 +192,10 @@ public enum CompositionBuilder {
             }
         }
         let video = AVMutableVideoComposition()
-        let lyrics = project.timedLyrics
+        let lyrics = includeTextLayers ? project.timedLyrics : []
         for instruction in instructions {
             instruction.fillCanvas = exportSettings?.fillFrame ?? false
+            guard includeTextLayers else { continue }
             instruction.textClips = project.textClips.filter { $0.start < CMTimeRangeGetEnd(instruction.timeRange).seconds && $0.end > instruction.timeRange.start.seconds }
             instruction.lyrics = lyrics.filter { $0.start < CMTimeRangeGetEnd(instruction.timeRange).seconds && $0.end > instruction.timeRange.start.seconds }
         }
@@ -205,7 +208,7 @@ public enum CompositionBuilder {
         }
         try Task.checkCancellation()
         return RenderBundle(composition: composition, videoComposition: video, audioMix: audioMix(for: project, tracks: audioTracks),
-                            project: project, audioTracks: audioTracks)
+                            project: project, includeTextLayers: includeTextLayers, audioTracks: audioTracks)
     }
 
     private static func insertCanvas(into track: AVMutableCompositionTrack, at start: CMTime, duration: CMTime) async throws {

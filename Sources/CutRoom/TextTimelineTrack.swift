@@ -36,6 +36,15 @@ struct TextTimelineTrack: View {
                             .font(.caption).lineLimit(1).padding(.horizontal, 4)
                             .frame(width: max(1, clip.duration * pixelsPerSecond), height: 24, alignment: .leading)
                             .background(Color.purple.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(alignment: .bottomLeading) {
+                                ZStack(alignment: .leading) {
+                                    ForEach(clip.keyframes) { key in
+                                        Image(systemName: "diamond.fill").font(.system(size: 6))
+                                            .foregroundStyle(editor.selectedTextKeyID == key.id ? .yellow : .white)
+                                            .offset(x: min(max(0, clip.duration * pixelsPerSecond - 7), max(0, key.time * pixelsPerSecond - 3.5)))
+                                    }
+                                }.allowsHitTesting(false)
+                            }
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                             .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedTextID == clip.id ? Color.yellow : Color.purple))
                             .contentShape(Rectangle())
@@ -51,8 +60,8 @@ struct TextTimelineTrack: View {
                             .accessibilityAction { editor.selectText(clip.id) }
                             .help("Click to edit text; drag to move it. \(timecode(clip.start)) – \(timecode(clip.start + clip.duration))")
                             .background {
-                                if editor.selectedTextID == clip.id && ProcessInfo.processInfo.arguments.contains("--smoke-test") {
-                                    FramingControlProbe { NativeSmoke.selectedTextStrip = $0 }
+                                if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
+                                    FramingControlProbe { NativeSmoke.textStrips[clip.id] = $0 }
                                 }
                             }
                             .offset(x: start * pixelsPerSecond)
@@ -60,5 +69,67 @@ struct TextTimelineTrack: View {
                 }.frame(width: width, height: Self.rowHeight, alignment: .leading)
             }
         }.frame(width: width, alignment: .leading).background(Color.purple.opacity(0.05)).clipped()
+            .overlay {
+                TextTrackMenu { point in
+                    let time = max(0, point.x / pixelsPerSecond)
+                    let row = Int(floor(point.y / Self.rowHeight))
+                    let stripY = point.y - Double(row) * Self.rowHeight
+                    let clip = rows.indices.contains(row) && (4..<28).contains(stripY)
+                        ? rows[row].first { $0.start <= time && time < $0.end } : nil
+                    let menu = NSMenu()
+                    menu.autoenablesItems = false
+                    if let clip {
+                        menu.addTextAction("Edit Text") { editor.selectText(clip.id, at: time) }
+                        menu.addTextAction("Add Frame Here") { editor.addTextFrame(clip.id, at: time - clip.start) }
+                        menu.addTextAction("Split Text Here", enabled: editor.canSplitText(clip, at: time)) { editor.splitText(clip.id, at: time) }
+                        menu.addTextAction("Duplicate Text") { editor.duplicateText(clip.id) }
+                        menu.addItem(.separator())
+                        menu.addTextAction("Delete Text") { editor.deleteText(clip.id) }
+                    } else {
+                        menu.addTextAction("Add Text Here", enabled: editor.sourceName == nil && (editor.project.clips.isEmpty || time < editor.project.duration)) {
+                            editor.addText(at: time)
+                        }
+                    }
+                    return menu
+                }
+            }
+    }
+}
+
+private final class TextMenuItem: NSMenuItem {
+    var performAction: (() -> Void)?
+    @objc func performTextAction() { performAction?() }
+}
+
+private extension NSMenu {
+    func addTextAction(_ title: String, enabled: Bool = true, action: @escaping () -> Void) {
+        let item = TextMenuItem(title: title, action: #selector(TextMenuItem.performTextAction), keyEquivalent: "")
+        item.target = item
+        item.performAction = action
+        item.isEnabled = enabled
+        addItem(item)
+    }
+}
+
+private struct TextTrackMenu: NSViewRepresentable {
+    let makeMenu: (CGPoint) -> NSMenu
+
+    final class Surface: NSView {
+        var makeMenu: ((CGPoint) -> NSMenu)?
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent,
+                  event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) else { return nil }
+            return super.hitTest(point)
+        }
+        override func menu(for event: NSEvent) -> NSMenu? {
+            makeMenu?(convert(event.locationInWindow, from: nil))
+        }
+    }
+
+    func makeNSView(context: Context) -> Surface { Surface() }
+    func updateNSView(_ view: Surface, context: Context) {
+        view.makeMenu = makeMenu
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test") { NativeSmoke.textMenuView = view }
     }
 }

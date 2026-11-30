@@ -14,7 +14,10 @@ final class EditorStore: ObservableObject {
     @Published var selectedClipID: UUID?
     @Published var selectedAudioID: UUID?
     @Published var selectedOverlayID: UUID?
-    @Published var selectedTextID: UUID?
+    @Published var selectedTextID: UUID? {
+        didSet { if selectedTextID != oldValue { selectedTextKeyID = nil } }
+    }
+    @Published var selectedTextKeyID: UUID?
     @Published var lyricEditorID: UUID?
     @Published var lyricProgress: Double?
     @Published var selectedBoundaryFrom: UUID?
@@ -252,12 +255,13 @@ final class EditorStore: ObservableObject {
         lastEditTime = Date()
         redoStack.removeAll()
         let timingChanged = !project.transitions.isEmpty || !candidate.transitions.isEmpty
-        let oldDuration = project.duration
+        let previous = project
+        let oldDuration = previous.duration
         project = candidate
         if timingChanged && abs(project.duration - oldDuration) > 0.001 {
             notice = "Timeline duration changed; music remains at its existing start time."
         }
-        changed()
+        changed(from: previous)
     }
 
     @discardableResult
@@ -336,21 +340,23 @@ final class EditorStore: ObservableObject {
 
     func undo() {
         guard !locked, let previous = undoStack.popLast() else { return }
-        redoStack.append(project)
+        let replaced = project
+        redoStack.append(replaced)
         project = previous
         lastEdit = ""
-        changed()
+        changed(from: replaced)
     }
 
     func redo() {
         guard !locked, let next = redoStack.popLast() else { return }
-        undoStack.append(project)
+        let replaced = project
+        undoStack.append(replaced)
         project = next
         lastEdit = ""
-        changed()
+        changed(from: replaced)
     }
 
-    private func changed() {
+    private func changed(from previous: Project) {
         dirty = true
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
@@ -358,11 +364,13 @@ final class EditorStore: ObservableObject {
         if !project.audio.contains(where: { $0.id == selectedAudioID }) { selectedAudioID = nil }
         if !project.overlays.contains(where: { $0.id == selectedOverlayID }) { selectedOverlayID = nil }
         if selectedTextID != nil && selectedText == nil { selectedTextID = nil }
+        if let key = selectedTextKeyID, selectedText?.keyframes.contains(where: { $0.id == key }) != true { selectedTextKeyID = nil }
         if framingClip == nil { showFramingEditor = false; selectedFramingID = nil }
         if let from = selectedBoundaryFrom, nextClip(after: from) == nil { selectedBoundaryFrom = nil }
         do {
             try JSONEncoder().encode(Recovery(project: project, savedURL: projectURL)).write(to: recoveryURL, options: .atomic)
         } catch { self.error = "Recovery save failed: \(error.localizedDescription)" }
+        if sourceName == nil, previewError == nil, previous.hasSamePlaybackBase(as: project) { return }
         rebuild()
     }
 
@@ -526,7 +534,8 @@ final class EditorStore: ObservableObject {
     }
 
     func split() {
-        guard sourceName == nil, selectedTextID == nil else { return }
+        guard sourceName == nil else { return }
+        if let id = selectedTextID { splitText(id, at: playhead); return }
         var candidate = project
         do {
             if let overlay = selectedOverlay {
@@ -543,7 +552,7 @@ final class EditorStore: ObservableObject {
 
     func deleteSelection() {
         if let id = selectedTextID {
-            atomicEdit("Delete text") { $0.textClips.removeAll { $0.id == id } }
+            deleteText(id)
             return
         }
         if selectedBoundaryFrom != nil { setTransition(nil); return }
@@ -555,9 +564,8 @@ final class EditorStore: ObservableObject {
     }
 
     func duplicate() {
-        if var text = selectedText {
-            text.id = UUID()
-            if atomicEdit("Duplicate text", { $0.textClips.append(text) }) { selectText(text.id) }
+        if let id = selectedTextID {
+            duplicateText(id)
         } else if let overlay = selectedOverlay {
             var copy = overlay
             copy.clip = overlay.clip.independentFramingCopy()
@@ -596,7 +604,7 @@ final class EditorStore: ObservableObject {
     }
 
     func rebuild(reload: Bool = false) {
-        if !reload, isBuilding, sourceName == nil, pendingPreview?.canReusePreview(for: project) == true { return }
+        if !reload, isBuilding, sourceName == nil, pendingPreview?.canReusePreview(for: project, includeTextLayers: false) == true { return }
         if !reload, previewError == nil, !isBuilding, sourceName == nil, let item = player.currentItem,
            item === readyItem, item.status == .readyToPlay, let previewBundle {
             do {
@@ -621,7 +629,7 @@ final class EditorStore: ObservableObject {
         previewTask = Task {
             do {
                 try await Task.sleep(for: .milliseconds(150))
-                let bundle = try await CompositionBuilder.build(snapshot)
+                let bundle = try await CompositionBuilder.build(snapshot, includeTextLayers: false)
                 try checkPreview(generation)
                 let item = bundle.playerItem()
                 try await installPreview(item, generation: generation, duration: snapshot.duration)
@@ -754,6 +762,7 @@ final class EditorStore: ObservableObject {
 
     func seek(_ seconds: Double) {
         guard seconds.isFinite else { return }
+        if selectedTextKeyID != nil { selectedTextKeyID = nil }
         let position = max(0, min(seconds, previewDuration))
         playhead = position
         seekRevision += 1
@@ -765,6 +774,7 @@ final class EditorStore: ObservableObject {
         guard !isBuilding, player.currentItem?.status == .readyToPlay else { return }
         if player.rate != 0 { player.pause(); isPlaying = false }
         else {
+            selectedTextKeyID = nil
             if playhead >= previewDuration - 0.04 { seek(0) }
             player.play()
             isPlaying = true

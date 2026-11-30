@@ -35,9 +35,11 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 
 ### Animated Text Track
 
-1. Place the playhead where the text should begin, then click **Add Text at Playhead** in the Text lane or choose **Clip → Add Text at Playhead**. A new title lasts three seconds, or the remaining video duration if shorter. With no video, you can start a text-only movie on a black canvas.
-2. Select the purple text clip. In the Inspector, enter its text, start and duration (seconds), position, size and color. Choose **None**, **Fade**, **Slide Up** or **Pop**. Scrub or play the timeline to see the animation; it is also rendered into the exported movie.
-3. Drag the strip to move it. **Duplicate** creates an independent copy at the same time. Overlapping titles occupy separate rows so you can select either; later-added titles appear on top in the movie. **Delete** removes only the selected title. Edits support undo and redo.
+1. In Timeline mode, place the playhead where the text should begin, then click **Add Text at Playhead** in the Text lane or choose **Clip → Add Text at Playhead**. The new title's left edge stays at the playhead. To place two titles in sequence on the same row, click the timeline ruler at or after the first title's right edge before adding the next. A new title lasts three seconds, or the remaining video duration if shorter. With no video, you can start a text-only movie on a black canvas.
+2. Right-click a blank spot in the Text lane and choose **Add Text Here** to insert at the pointer instead. Right-click a purple title to edit, add a frame, split at the pointer, duplicate, or delete that title. On overlapping rows, the menu applies to the row you clicked.
+3. Select a title to change its wording, size, color, start or duration in the Inspector. Drag its frame in the movie preview to move the text; use the zoom and rotation handles to change its transform.
+4. To animate between positions, place the playhead within the title and choose **Add Frame Here**. Select a frame in the Inspector to revisit it. Each frame has independent **Enter** and **Exit** presets: None, Fade, Slide Up or Pop. Scrub or play to see the motion; export uses the same effects.
+5. Drag the strip to move it. **Duplicate** creates an independent copy at the same time. Overlapping titles occupy separate rows so you can select either; later-added titles appear on top in the movie. **Delete** removes only the selected title. Edits support undo and redo.
 
 Text uses movie time, so it can span cuts and transitions. Adding text does not change existing per-clip titles or lyrics. Text beyond the main video's end stays editable but is not exported.
 
@@ -109,7 +111,7 @@ Transitions overlap the selected clip ranges and shorten the movie: two five-sec
 
 Source audio supports equal-power crossfade, linear crossfade, or a switch at the overlap midpoint. Equal-power mixing can increase peaks for correlated loud signals; it is not a limiter. Clip titles and existing fades participate in the rendered transition. Preview is single-pass; looping, batch application, favorites, and additional transition families remain planned.
 
-Existing version-1 through version-8 projects open automatically with an empty Text track. Saved projects use **version 9** and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
+Existing version-1 through version-8 projects open automatically with an empty Text track. Version-9 titles retain their original appearance and animation until edited. Saved projects use **version 10** and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
 
 ## Offline Automatic Lyrics
 

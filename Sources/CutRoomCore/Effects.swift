@@ -124,8 +124,7 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
     private let lock = NSLock()
     private var generation = 0
     private let effects: [any VideoEffect] = [ColorEffect()]
-    private let lyricRenderer = LyricRenderer()
-    private let textRenderer = TextClipRenderer()
+    private let textRenderer = TextLayerRenderer()
 
     public func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
 
@@ -203,21 +202,13 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                     image = image.cropped(to: bounds)
                 }
                 do {
-                    for clip in instruction.textClips {
-                        if let text = try textRenderer.image(for: clip, at: request.compositionTime.seconds, canvas: bounds.size) {
-                            image = text.composited(over: image)
-                        }
+                    if let text = try textRenderer.image(textClips: instruction.textClips, lyrics: instruction.lyrics,
+                                                         at: request.compositionTime.seconds, canvas: bounds.size) {
+                        image = text.composited(over: image)
                     }
                 } catch {
                     request.finish(with: error)
                     return
-                }
-                if let lyric = instruction.lyrics.last(where: { request.compositionTime.seconds >= $0.start && request.compositionTime.seconds < $0.end }) {
-                    guard let text = lyricRenderer.image(for: lyric, size: bounds.size) else {
-                        request.finish(with: ProjectError.invalid("Cannot render lyric text."))
-                        return
-                    }
-                    image = text.composited(over: image)
                 }
                 context.render(image, to: output, bounds: bounds, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
                 request.finish(withComposedVideoFrame: output)

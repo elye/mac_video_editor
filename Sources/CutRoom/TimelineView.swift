@@ -30,7 +30,7 @@ struct TimelineView: View {
                 ToolButton(title: "Undo", symbol: "arrow.uturn.backward", action: editor.undo).disabled(!editor.canUndo)
                 ToolButton(title: "Redo", symbol: "arrow.uturn.forward", action: editor.redo).disabled(!editor.canRedo)
                 Divider().frame(height: 18)
-                ToolButton(title: "Split at playhead", symbol: "scissors", action: editor.split).disabled(editor.selectedText != nil || editor.sourceName != nil || editor.project.duration <= 0)
+                ToolButton(title: "Split at playhead", symbol: "scissors", action: editor.split).disabled(!editor.canSplitTextSelection || editor.sourceName != nil || editor.project.duration <= 0)
                 ToolButton(title: "Duplicate selection", symbol: "plus.square.on.square", action: editor.duplicate).disabled(editor.selectedClip == nil && editor.selectedAudio == nil && editor.selectedOverlay == nil && editor.selectedText == nil)
                 ToolButton(title: "Add text at playhead", symbol: "text.badge.plus", action: editor.addText)
                 ToolButton(title: "Transition after selected clip", symbol: "rectangle.on.rectangle") {

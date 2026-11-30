@@ -66,6 +66,77 @@ final class StillImageTests: XCTestCase {
         try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
     }
 
+    func testTextPoseRotatesAndScalesCenteredGlyphs() throws {
+        let renderer = TextLayerRenderer(), canvas = CGSize(width: 400, height: 300)
+        var title = TextClip(start: 4, duration: 2)
+        title.text = "WWWW"; title.size = 0.06
+        try title.setKeyframe(at: 0, pose: TextPose(x: 0.2, y: 0.3))
+        try title.setKeyframe(at: 1, pose: TextPose(x: 0.65, y: 0.6, zoom: 2, rotation: 90))
+        let context = CIContext()
+        func ink(at time: Double) throws -> CGRect {
+            let image = try XCTUnwrap(renderer.image(textClips: [title], lyrics: [], at: time, canvas: canvas))
+            let bytes = rgba(try XCTUnwrap(context.createCGImage(image, from: image.extent)))
+            var result = CGRect.null
+            for i in stride(from: 0, to: bytes.count, by: 4) where bytes[i + 3] > 128 {
+                let p = i / 4
+                result = result.union(CGRect(x: p % Int(canvas.width), y: p / Int(canvas.width), width: 1, height: 1))
+            }
+            return result
+        }
+        let first = try ink(at: 4), second = try ink(at: 5)
+        XCTAssertGreaterThan(first.width, 3 * first.height)
+        XCTAssertEqual(second.width, 2 * first.height, accuracy: 3)
+        XCTAssertEqual(second.height, 2 * first.width, accuracy: 3)
+        XCTAssertEqual(second.midX, canvas.width * 0.65, accuracy: 5)
+        XCTAssertEqual(second.midY, canvas.height * 0.6, accuracy: 5)
+    }
+
+    @MainActor
+    func testLiveTextOverlayMatchesCompositedAndExportedMotion() async throws {
+        let directory = try fixtureDirectory()
+        let url = directory.appendingPathComponent("black.mov")
+        try await DemoMedia.create(at: url, seconds: 1, width: 160, height: 90, solidBlack: true)
+        let media = MediaItem(name: "Black", path: url.path, duration: 1, kind: .video)
+        let video = Clip(mediaID: media.id, sourceOut: 1)
+        var title = TextClip(start: 0, duration: 1)
+        title.text = "MOTION"; title.color = .yellow
+        let a = try title.setKeyframe(at: 0, pose: TextPose(x: 0.25, y: 0.3))
+        let b = try title.setKeyframe(at: 1, pose: TextPose(x: 0.75, y: 0.7, zoom: 2, rotation: 90))
+        try title.setAnimations(id: a, enter: .fade, exit: .pop)
+        try title.setAnimations(id: b, enter: .slideUp, exit: .fade)
+        var project = Project()
+        project.media = [media]; project.clips = [video]; project.textClips = [title]
+        var track = LyricTrack(clipID: video.id, cues: [LyricCue(start: 0.4, end: 0.9, text: "On top")])
+        track.position = .center; project.lyrics = [track]
+        let settings = ExportPreset.small.settings
+        let editorBundle = try await CompositionBuilder.build(project, exportSettings: settings, includeTextLayers: false)
+        let base = generator(editorBundle)
+        let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+        var edited = project
+        edited.textClips[0].text = "Changed title"; edited.clips[0].volume = 0.25
+        XCTAssertNotNil(try editorBundle.updatedAudioMix(for: edited))
+        XCTAssertNil(try bundle.updatedAudioMix(for: edited))
+        let full = generator(bundle)
+        let movie = directory.appendingPathComponent("motion.mp4")
+        try await MovieExporter().write(bundle, to: movie, settings: settings) { _ in }
+        let encoded = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        encoded.requestedTimeToleranceBefore = .zero
+        encoded.requestedTimeToleranceAfter = .zero
+        let renderer = TextLayerRenderer(), context = CIContext()
+        for t in [0.2, 0.6, 0.8] {
+            let background = CIImage(cgImage: try await frame(base, at: t))
+            let layer = try XCTUnwrap(renderer.image(for: project, at: t, canvas: background.extent.size))
+            XCTAssertEqual(layer.extent, background.extent)
+            let live = try XCTUnwrap(context.createCGImage(layer.composited(over: background), from: background.extent))
+            let baked = try await frame(full, at: t)
+            let exported = try await frame(encoded, at: t)
+            XCTAssertLessThan(difference(live, baked), 1)
+            XCTAssertLessThan(difference(live, exported), 3)
+            let baseImage = try XCTUnwrap(context.createCGImage(background, from: background.extent))
+            XCTAssertGreaterThan(difference(live, baseImage), 0.3)
+        }
+    }
+
     @MainActor
     func testTextOnlyPreviewExportOverlapAndPlacement() async throws {
         let directory = try fixtureDirectory()

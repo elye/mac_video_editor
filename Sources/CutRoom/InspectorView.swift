@@ -124,20 +124,14 @@ struct InspectorView: View {
         Text("Timeline text").font(.headline)
         TextField("Text", text: textBinding(clip, \.text, "Edit text"), axis: .vertical)
             .lineLimit(2...5).textFieldStyle(.roundedBorder)
-        section("Animation") {
-            Picker("Preset", selection: textBinding(clip, \.animation, "Text animation")) {
-                ForEach(TextAnimation.allCases, id: \.self) { preset in
-                    Text(preset == .slideUp ? "Slide Up" : preset.rawValue.capitalized).tag(preset)
-                }
-            }
-        }
+        TextFrameControls(editor: editor, clip: clip)
         section("Movie timing") {
             LabeledContent("Start (s)") {
                 TextField("Start seconds", value: textBinding(clip, \.start, "Text start"), format: .number)
                     .frame(width: 84)
             }
             LabeledContent("Duration (s)") {
-                TextField("Duration seconds", value: textBinding(clip, \.duration, "Text duration"), format: .number)
+                TextField("Duration seconds", value: Binding(get: { clip.duration }, set: { editor.resizeText(clip.id, duration: $0) }), format: .number)
                     .frame(width: 84)
             }
             if !editor.project.clips.isEmpty && clip.start + clip.duration > editor.project.duration {
@@ -146,8 +140,6 @@ struct InspectorView: View {
             }
         }
         section("Appearance") {
-            numeric("Horizontal center", value: textBinding(clip, \.x, "Text horizontal position"), range: 0...1, suffix: "")
-            numeric("Vertical center", value: textBinding(clip, \.y, "Text vertical position"), range: 0...1, suffix: "")
             numeric("Size", value: textBinding(clip, \.size, "Text size"), range: 0.02...0.25, suffix: "× H")
             Picker("Color", selection: textBinding(clip, \.color, "Text color")) {
                 ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }
