@@ -738,12 +738,13 @@ enum NativeSmoke {
         editor.editTextPose(pose)
         let frameCount = editor.selectedText!.keyframes.count
         editor.seek(first.start + 0.3)
-        editor.changeTextAnimation(enter: true, preset: .fade)
-        editor.changeTextAnimation(enter: false, preset: .pop)
+        editor.editTextEffects(enter: true, label: "Add entrance") { $0.append(TextEffect(.fade)) }
+        editor.editTextEffects(enter: false, label: "Add exit") { $0.append(TextEffect(.pop)) }
         try require(editor.selectedText!.keyframes.count == frameCount, "Scrubbing and changing effects never add a dot")
         editor.seek(first.start + 1)
         let frame = editor.selectedText?.keyframes.first(where: { abs($0.time - 1) < 0.00001 })
-        try require(frame?.pose == pose && frame?.enter == .fade && frame?.exit == .pop, "Transform and independent effects stay on the selected frame")
+        try require(frame?.pose == pose && frame?.effects(entering: true).first?.animation == .fade &&
+                    frame?.effects(entering: false).first?.animation == .pop, "Transform and independent effects stay on the selected frame")
         try await Task.sleep(for: .milliseconds(150))
         guard let overlay = textPreviewOverlay, let move = overlay.movePoint, let previewWindow = overlay.window else {
             throw ProjectError.invalid("Selected title has no preview editing frame")
@@ -801,7 +802,7 @@ enum NativeSmoke {
         try require((editor.selectedText?.keyframes.first { $0.id == selected }?.pose.x ?? 0) > 0.8 && editor.textPoseDraft == nil,
                     "Appearance slider commits to the selected dot")
         for enter in [true, false] {
-            let label = enter ? "Enter duration (s)" : "Exit duration (s)"
+            let label = enter ? "Enter Fade duration (s)" : "Exit Pop duration (s)"
             guard let control = framingSliderViews[label], control.window === previewWindow else {
                 throw ProjectError.invalid("Missing \(label) slider")
             }
@@ -812,16 +813,25 @@ enum NativeSmoke {
             try await mouse(previewWindow, type: .leftMouseDown, at: midpoint)
             try await mouse(previewWindow, type: .leftMouseUp, at: midpoint)
             guard let key = editor.selectedText?.keyframes.first(where: { $0.id == selected }) else { throw ProjectError.invalid("Lost selected text frame") }
-            try require(abs(((enter ? key.enterDuration : key.exitDuration) ?? 0) - first.duration / 2) < 0.05 &&
-                        (enter ? key.exitDuration : key.enterDuration) == 0.35, "\(label) only changes its own effect")
+            try require(abs((key.effects(entering: enter).first?.duration ?? 0) - first.duration / 2) < 0.05 &&
+                        key.effects(entering: !enter).first?.duration == 0.35, "\(label) only changes its own effect")
             editor.undo()
             try require(editor.project == before, "\(label) undoes in one step")
         }
         guard let title = editor.selectedText, let startKey = title.keyframes.first, let endKey = title.keyframes.last else {
             throw ProjectError.invalid("Missing text endpoints")
         }
+        let slide = TextEffect(.slideDown, duration: 1.25, curve: .exponential)
+        editor.editTextEffects(enter: true, label: "Stack slide") { $0.append(slide) }
+        let beforeShare = editor.project
+        editor.shareTextEffectTiming(enter: true, from: slide)
+        let shared = editor.selectedText?.keyframes.first(where: { $0.id == selected })
+        try require(shared?.effects(entering: true) == [TextEffect(.fade, duration: 1.25, curve: .exponential), slide] &&
+                    shared?.effects(entering: false) == [TextEffect(.pop)], "Sharing timing preserves sibling styles and leaves Exit unchanged")
+        editor.undo()
+        try require(editor.project == beforeShare, "Sharing timing undoes in one step")
         editor.selectTextFrame(title, key: startKey)
-        editor.changeTextAnimation(enter: true, preset: .wipeRight)
+        editor.editTextEffects(enter: true, label: "Add wipe") { $0.append(TextEffect(.wipeRight)) }
         for (frame, inset) in [(endKey, rail.bounds.width - 8), (startKey, 8.0)] {
             rail.scrollToVisible(rail.bounds)
             try await Task.sleep(for: .milliseconds(150))

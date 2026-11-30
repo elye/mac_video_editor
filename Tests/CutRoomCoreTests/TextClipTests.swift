@@ -3,6 +3,32 @@ import CoreImage
 @testable import CutRoomCore
 
 final class TextClipTests: XCTestCase {
+    func testStackedEffectsKeepIndependentTimingAfterReopenAndSplit() throws {
+        var title = TextClip(start: 0, duration: 4)
+        title.resetAppearance()
+        let layers = [TextEffect(.slideRight, duration: 2, curve: .ease),
+                      TextEffect(.wipeDown, duration: 1, gradient: .word),
+                      TextEffect(.fade, duration: 0.5)]
+        title.keyframes[0].setEffects(layers, entering: true)
+        title.keyframes[1].setEffects(layers, entering: false)
+        let reopened = try JSONDecoder().decode(TextClip.self, from: JSONEncoder().encode(title))
+        for t in [0.25, 3.75] {
+            let p = reopened.presentation(at: t)
+            XCTAssertEqual(p.opacity, 0.5, accuracy: 1e-10)
+            XCTAssertEqual(p.wipeFade?.progress, 0.25)
+            XCTAssertEqual(p.wipeFade?.grouping, .word)
+            XCTAssertEqual(p.pose.x, 0.5 + (t < 1 ? -1 : 1) * 0.15 * 0.875 * 0.875, accuracy: 1e-10)
+        }
+        XCTAssertEqual(reopened.presentation(at: 0.75).opacity, 1)
+        let right = try title.split(at: 0.25)
+        XCTAssertEqual(right.presentation(at: 0.5), reopened.presentation(at: 0.75))
+        var project = Project()
+        project.textClips = [reopened]
+        try project.validate()
+        project.textClips[0].keyframes[0].setEffects([TextEffect(.slideUp), TextEffect(.slideDown)], entering: true)
+        XCTAssertThrowsError(try project.validate())
+    }
+
     func testSlideAndWipeProgressAndOptionalFadeShareTheSelectedEffectCurve() throws {
         var title = TextClip(start: 0, duration: 4)
         title.resetAppearance()

@@ -34,44 +34,78 @@ struct TextFrameControls: View {
                     }
                 }
                 ForEach([true, false], id: \.self) { enter in
-                    if (enter ? key.time < clip.duration : key.time > 0) || (enter ? key.enter : key.exit) != .none {
-                        let effect = enter ? key.enter : key.exit
-                        Picker(enter ? "Enter" : "Exit", selection: Binding(get: { effect.style },
-                            set: { editor.changeTextAnimation(enter: enter, preset: TextAnimation(style: $0, edge: effect.edge(enter: enter), enter: enter)) })) {
-                            ForEach(TextAnimation.Style.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                        }
-                        if effect.style == .slide || effect.style == .wipe {
-                            Picker(enter ? "From" : "Toward", selection: Binding(get: { effect.edge(enter: enter) },
-                                set: { editor.changeTextAnimation(enter: enter, preset: TextAnimation(style: effect.style, edge: $0, enter: enter)) })) {
-                                ForEach(TextAnimation.Edge.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                            }
-                            Toggle(enter ? "Also fade in" : "Also fade out", isOn: Binding(get: { enter ? key.fadeOnEnter : key.fadeOnExit },
-                                set: { editor.changeTextEffectFade(enter: enter, enabled: $0) }))
-                            if effect.style == .wipe && (enter ? key.fadeOnEnter : key.fadeOnExit) {
-                                Picker("Gradient", selection: Binding(get: { enter ? key.enterWipeGrouping : key.exitWipeGrouping },
-                                    set: { editor.changeTextWipeGrouping(enter: enter, grouping: $0) })) {
-                                    ForEach(TextWipeGrouping.allCases, id: \.self) { Text($0.label).tag($0) }
-                                }
-                            }
-                        }
-                        if effect != .none {
-                            Picker(enter ? "Enter curve" : "Exit curve", selection: Binding(get: {
-                                (enter ? key.enterCurve : key.exitCurve) ?? effect.defaultEffectCurve
-                            }, set: { editor.changeTextEffectCurve(enter: enter, curve: $0) })) {
-                                ForEach(FramingEasing.allCases, id: \.self) { Text($0.title).tag($0) }
-                            }
-                            let seconds = (enter ? key.enterDuration : key.exitDuration) ?? 0.35
-                            FramingNumberControl(title: enter ? "Enter duration (s)" : "Exit duration (s)",
-                                                 value: seconds, range: 0...max(clip.duration, seconds)) {
-                                editor.changeTextEffectDuration(enter: enter, seconds: $0)
-                            }
-                        }
+                    let stack = key.effects(entering: enter)
+                    if (enter ? key.time < clip.duration : key.time > 0) || !stack.isEmpty {
+                        effectStack(stack, enter: enter)
                     }
                 }
             }
             Button("Reset Appearance") { editor.resetTextAppearance(clip.id) }
                 .help("Restore default appearance with identical Start and End frames. Keeps the text and timing.")
         }.font(.caption)
+    }
+
+    @ViewBuilder private func effectStack(_ stack: [TextEffect], enter: Bool) -> some View {
+        let phase = enter ? "Enter" : "Exit"
+        let available = TextAnimation.Style.allCases.filter { style in style != .none && !stack.contains { $0.animation.style == style } }
+        HStack {
+            Text(phase).bold()
+            Menu("Add effect") {
+                ForEach(available, id: \.self) { style in
+                    Button(style.rawValue.capitalized) {
+                        editor.editTextEffects(enter: enter, label: "Add \(phase) effect") {
+                            $0.append(TextEffect(TextAnimation(style: style, edge: .left, enter: enter)))
+                        }
+                    }
+                }
+            }.disabled(available.isEmpty)
+        }
+        ForEach(stack, id: \.animation.style) { layer in
+            layerControls(layer, enter: enter, phase: phase, canShare: stack.count > 1)
+        }
+    }
+
+    private func layerControls(_ layer: TextEffect, enter: Bool, phase: String, canShare: Bool) -> some View {
+        let style = layer.animation.style, name = style.rawValue.capitalized
+        func update(_ change: (inout TextEffect) -> Void) {
+            editor.editTextEffects(enter: enter, label: "Edit \(phase) \(name)") { stack in
+                if let i = stack.firstIndex(where: { $0.animation.style == style }) { change(&stack[i]) }
+            }
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(name); Spacer()
+                Button("Remove") {
+                    editor.editTextEffects(enter: enter, label: "Remove \(phase) \(name)") {
+                        $0.removeAll { $0.animation.style == style }
+                    }
+                }.accessibilityLabel("Remove \(phase) \(name)")
+            }
+            if style == .slide || style == .wipe {
+                Picker(enter ? "From" : "Toward", selection: Binding(get: { layer.animation.edge(enter: enter) },
+                    set: { edge in update { $0.animation = TextAnimation(style: style, edge: edge, enter: enter) } })) {
+                    ForEach(TextAnimation.Edge.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }
+            }
+            if style == .wipe {
+                Picker("Wipe edge", selection: Binding(get: { layer.gradient }, set: { group in update { $0.gradient = group } })) {
+                    Text("Sharp").tag(nil as TextWipeGrouping?)
+                    ForEach(TextWipeGrouping.allCases, id: \.self) { Text("Gradient: \($0.label)").tag(Optional($0)) }
+                }
+            }
+            Picker("Curve", selection: Binding(get: { layer.curve }, set: { curve in update { $0.curve = curve } })) {
+                ForEach(FramingEasing.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            let seconds = layer.duration ?? 0.35
+            FramingNumberControl(title: "\(phase) \(name) duration (s)", value: seconds, range: 0...max(clip.duration, seconds)) { value in
+                update { $0.duration = value }
+            }
+            if canShare {
+                Button("Use timing for all \(phase) effects") {
+                    editor.shareTextEffectTiming(enter: enter, from: layer)
+                }
+            }
+        }
     }
 
     private func slider(_ label: String, _ path: WritableKeyPath<TextPose, Double>, _ range: ClosedRange<Double>,

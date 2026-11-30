@@ -135,25 +135,17 @@ extension EditorStore {
         }
     }
 
-    func changeTextAnimation(enter: Bool, preset: TextAnimation) {
-        editSelectedTextFrame("Text frame animation") { if enter { $0.enter = preset } else { $0.exit = preset } }
+    func editTextEffects(enter: Bool, label: String, _ change: (inout [TextEffect]) -> Void) {
+        editSelectedTextFrame(label) { key in
+            var stack = key.effects(entering: enter)
+            change(&stack)
+            key.setEffects(stack, entering: enter)
+        }
     }
 
-    func changeTextEffectDuration(enter: Bool, seconds: Double) {
-        editSelectedTextFrame("Text effect duration") { if enter { $0.enterDuration = seconds } else { $0.exitDuration = seconds } }
-    }
-
-    func changeTextEffectCurve(enter: Bool, curve: FramingEasing) {
-        editSelectedTextFrame("Text effect curve") { if enter { $0.enterCurve = curve } else { $0.exitCurve = curve } }
-    }
-
-    func changeTextEffectFade(enter: Bool, enabled: Bool) {
-        editSelectedTextFrame("Text effect fade") { if enter { $0.fadeOnEnter = enabled } else { $0.fadeOnExit = enabled } }
-    }
-
-    func changeTextWipeGrouping(enter: Bool, grouping: TextWipeGrouping) {
-        editSelectedTextFrame("Text wipe grouping") {
-            if enter { $0.enterWipeGrouping = grouping } else { $0.exitWipeGrouping = grouping }
+    func shareTextEffectTiming(enter: Bool, from layer: TextEffect) {
+        editTextEffects(enter: enter, label: "Share text effect timing") { stack in
+            for i in stack.indices { stack[i].duration = layer.duration; stack[i].curve = layer.curve }
         }
     }
 

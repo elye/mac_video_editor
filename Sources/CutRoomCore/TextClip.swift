@@ -64,6 +64,19 @@ public enum TextWipeGrouping: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public struct TextEffect: Codable, Equatable, Sendable {
+    public var animation: TextAnimation
+    public var duration: Double?
+    public var curve: FramingEasing
+    // nil selects a sharp wipe edge.
+    public var gradient: TextWipeGrouping?
+
+    public init(_ animation: TextAnimation, duration: Double? = 0.35, curve: FramingEasing? = nil, gradient: TextWipeGrouping? = nil) {
+        self.animation = animation; self.duration = duration
+        self.curve = curve ?? animation.defaultEffectCurve; self.gradient = gradient
+    }
+}
+
 public struct TextPose: Codable, Equatable, Sendable {
     public var x: Double
     public var y: Double
@@ -96,6 +109,28 @@ public struct TextKeyframe: Identifiable, Codable, Equatable, Sendable {
     public var fadeOnExit = false
     public var enterWipeGrouping: TextWipeGrouping = .title
     public var exitWipeGrouping: TextWipeGrouping = .title
+    fileprivate var enterStack: [TextEffect]?
+    fileprivate var exitStack: [TextEffect]?
+
+    public func effects(entering: Bool) -> [TextEffect] {
+        if let stack = entering ? enterStack : exitStack { return stack }
+        let preset = entering ? enter : exit
+        guard preset != .none else { return [] }
+        let fades = entering ? fadeOnEnter : fadeOnExit
+        let primary = TextEffect(preset, duration: entering ? enterDuration : exitDuration,
+                                 curve: entering ? enterCurve : exitCurve,
+                                 gradient: preset.style == .wipe && fades ? (entering ? enterWipeGrouping : exitWipeGrouping) : nil)
+        if preset.style == .slide && fades { return [primary, TextEffect(.fade, duration: primary.duration, curve: primary.curve)] }
+        return [primary]
+    }
+
+    public mutating func setEffects(_ effects: [TextEffect], entering: Bool) {
+        if entering { enterStack = effects } else { exitStack = effects }
+    }
+
+    fileprivate func hasExplicitWindow(entering: Bool) -> Bool {
+        (entering ? enterStack != nil || enterDuration != nil : exitStack != nil || exitDuration != nil)
+    }
 
     public init(id: UUID = UUID(), time: Double, pose: TextPose, enter: TextAnimation = .none, exit: TextAnimation = .none) {
         self.id = id; self.time = time; self.pose = pose; self.enter = enter; self.exit = exit
@@ -120,6 +155,8 @@ public struct TextKeyframe: Identifiable, Codable, Equatable, Sendable {
         fadeOnExit = try c.decodeIfPresent(Bool.self, forKey: .fadeOnExit) ?? false
         enterWipeGrouping = try c.decodeIfPresent(TextWipeGrouping.self, forKey: .enterWipeGrouping) ?? .title
         exitWipeGrouping = try c.decodeIfPresent(TextWipeGrouping.self, forKey: .exitWipeGrouping) ?? .title
+        enterStack = try c.decodeIfPresent([TextEffect].self, forKey: .enterStack)
+        exitStack = try c.decodeIfPresent([TextEffect].self, forKey: .exitStack)
     }
 }
 
@@ -259,14 +296,11 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         var result = TextPresentation(pose: interpolatedPose(at: t, keys: keys), opacity: 1)
         let start = -(continuation?.lead ?? 0), end = duration + (continuation?.tail ?? 0)
         var lo = start, hi = end
-        var entrance = animation, exit: TextAnimation = animation == .fade ? .fade : .none
-        var enterDuration: Double?, exitDuration: Double?
-        var enterKey: TextKeyframe?, exitKey: TextKeyframe?
+        var entrance: [TextEffect], exit: [TextEffect]
         if keys.count == 2, abs(keys[0].time - start) < 1e-10, abs(keys[1].time - end) < 1e-10,
-           keys[0].enterDuration != nil, keys[1].exitDuration != nil, keys[0].exit == .none, keys[1].enter == .none {
-            entrance = keys[0].enter; enterDuration = keys[0].enterDuration
-            exit = keys[1].exit; exitDuration = keys[1].exitDuration
-            enterKey = keys[0]; exitKey = keys[1]
+           keys[0].hasExplicitWindow(entering: true), keys[1].hasExplicitWindow(entering: false),
+           keys[0].effects(entering: false).isEmpty, keys[1].effects(entering: true).isEmpty {
+            entrance = keys[0].effects(entering: true); exit = keys[1].effects(entering: false)
         } else if !keys.isEmpty {
             var i = 0
             while i + 1 < keys.count {
@@ -275,27 +309,29 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
                 if t < mid - 1e-10 { hi = mid; break }
                 lo = mid; i += 1
             }
-            entrance = keys[i].enter; exit = keys[i].exit
-            enterDuration = keys[i].enterDuration; exitDuration = keys[i].exitDuration
-            enterKey = keys[i]; exitKey = keys[i]
+            entrance = keys[i].effects(entering: true); exit = keys[i].effects(entering: false)
+        } else {
+            entrance = animation == .none ? [] : [TextEffect(animation, duration: nil)]
+            exit = animation == .fade ? entrance : []
         }
         let span = hi - lo
         guard span > 1.0 / 30 else { return result }
         let legacyRamp = min(0.35, span / 2)
-        let inRamp = entrance == .none ? 0 : min(span, enterDuration ?? legacyRamp)
-        let outRamp = exit == .none ? 0 : min(span, exitDuration ?? legacyRamp)
+        func ramp(_ effect: TextEffect) -> Double { min(span, effect.duration ?? legacyRamp) }
+        let inRamp = entrance.map(ramp).max() ?? 0, outRamp = exit.map(ramp).max() ?? 0
         let scale = span / max(span, inRamp + outRamp)
-        func apply(_ effect: TextAnimation, _ rawProgress: Double, exiting: Bool) {
+        func apply(_ layer: TextEffect, elapsed: Double, exiting: Bool) {
+            let duration = ramp(layer) * scale
+            guard duration > 0 else { return }
+            let rawProgress = elapsed / duration
             guard rawProgress < 1 else { return }
-            let curve = (exiting ? exitKey?.exitCurve : enterKey?.enterCurve) ?? effect.defaultEffectCurve
-            let remaining = curve.accelerating(1 - max(0, rawProgress))
+            let effect = layer.animation
+            let remaining = layer.curve.accelerating(1 - max(0, rawProgress))
             let progress = 1 - remaining
-            let fades = (exiting ? exitKey?.fadeOnExit : enterKey?.fadeOnEnter) == true
             switch effect {
             case .none: break
             case .fade: result.opacity *= max(0, progress)
             case .slideUp, .slideDown, .slideLeft, .slideRight:
-                if fades { result.opacity *= progress }
                 let offset = (exiting ? -0.15 : 0.15) * remaining
                 switch effect {
                 case .slideUp: result.pose.y += offset
@@ -305,9 +341,8 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
                 }
             case .wipeLeft, .wipeRight, .wipeUp, .wipeDown:
                 let p = max(0, progress)
-                if fades && p > 0 {
-                    result.wipeFade = .init(edge: effect.edge(enter: !exiting), progress: p,
-                                            grouping: (exiting ? exitKey?.exitWipeGrouping : enterKey?.enterWipeGrouping) ?? .title)
+                if let gradient = layer.gradient, p > 0 {
+                    result.wipeFade = .init(edge: effect.edge(enter: !exiting), progress: p, grouping: gradient)
                     return
                 }
                 switch effect {
@@ -319,8 +354,8 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
             case .pop: result.pose.zoom *= 1 - 0.45 * remaining * remaining + 0.16 * sin(.pi * max(0, progress))
             }
         }
-        if inRamp > 0 { apply(entrance, (t - lo) / (inRamp * scale), exiting: false) }
-        if outRamp > 0 { apply(exit, (hi - t) / (outRamp * scale), exiting: true) }
+        for layer in entrance { apply(layer, elapsed: t - lo, exiting: false) }
+        for layer in exit { apply(layer, elapsed: hi - t, exiting: true) }
         return result
     }
 
@@ -349,6 +384,8 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         guard let index = keyframes.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text frame not found.") }
         keyframes[index].enter = enter
         keyframes[index].exit = exit
+        keyframes[index].enterStack = nil
+        keyframes[index].exitStack = nil
     }
 
     public mutating func removeKeyframe(id: UUID) throws {
@@ -405,6 +442,15 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
 
     fileprivate func validateMotion() throws {
         let keys = motionKeys
+        for key in keys {
+            for stack in [key.enterStack, key.exitStack].compactMap({ $0 }) {
+                guard stack.count <= 4, Set(stack.map(\.animation.style)).count == stack.count,
+                      stack.allSatisfy({ $0.animation != .none && ($0.gradient == nil || $0.animation.style == .wipe) &&
+                          ($0.duration.map { (0...Self.maximumEnd).contains($0) } ?? true) }) else {
+                    throw ProjectError.invalid("Text effect stacks require distinct effects, valid durations and gradients only on wipes.")
+                }
+            }
+        }
         guard TextPose(x: x, y: y, zoom: zoom, rotation: rotation).valid,
               keys.count <= 256, Set(keys.map(\.id)).count == keys.count,
               keys.allSatisfy({ $0.time.isFinite && $0.pose.valid && [$0.enterDuration, $0.exitDuration].compactMap { $0 }.allSatisfy { (0...Self.maximumEnd).contains($0) } }),
