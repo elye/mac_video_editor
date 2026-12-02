@@ -1,5 +1,34 @@
+import AppKit
 import SwiftUI
 import CutRoomCore
+
+private struct TextFontChoice {
+    let family: String
+    let postScriptName: String
+
+    static let all: [TextFontChoice] = {
+        let choices = [
+            TextFontChoice(family: "Helvetica Neue", postScriptName: TextClip.defaultFontName),
+            TextFontChoice(family: "Avenir Next", postScriptName: "AvenirNext-Bold"),
+            TextFontChoice(family: "Arial", postScriptName: "Arial-BoldMT"),
+            TextFontChoice(family: "Baskerville", postScriptName: "Baskerville-Bold"),
+            TextFontChoice(family: "Courier New", postScriptName: "CourierNewPS-BoldMT"),
+            TextFontChoice(family: "Futura", postScriptName: "Futura-Bold"),
+            TextFontChoice(family: "Georgia", postScriptName: "Georgia-Bold"),
+            TextFontChoice(family: "Kaiti SC (简体中文)", postScriptName: "STKaitiSC-Bold"),
+            TextFontChoice(family: "Kaiti TC (繁體中文)", postScriptName: "STKaitiTC-Bold"),
+            TextFontChoice(family: "Menlo", postScriptName: "Menlo-Bold"),
+            TextFontChoice(family: "Palatino", postScriptName: "Palatino-Bold"),
+            TextFontChoice(family: "Times New Roman", postScriptName: "TimesNewRomanPS-BoldMT")
+        ].filter { NSFont(name: $0.postScriptName, size: 12) != nil }
+        return choices.isEmpty ? [TextFontChoice(family: "Helvetica Neue", postScriptName: TextClip.defaultFontName)] : choices
+    }()
+
+    static func options(current: String) -> [TextFontChoice] {
+        guard !all.contains(where: { $0.postScriptName == current }) else { return all }
+        return [TextFontChoice(family: current, postScriptName: current)] + all
+    }
+}
 
 struct InspectorView: View {
     @ObservedObject var editor: EditorStore
@@ -125,6 +154,11 @@ struct InspectorView: View {
         TextField("Text", text: textBinding(clip, \.text, "Edit text"), axis: .vertical)
             .lineLimit(2...5).textFieldStyle(.roundedBorder)
         section("Appearance") {
+            Picker("Font", selection: textBinding(clip, \.fontName, "Text font")) {
+                ForEach(TextFontChoice.options(current: clip.fontName), id: \.postScriptName) { choice in
+                    Text(choice.family).tag(choice.postScriptName)
+                }
+            }
             TextFrameControls(editor: editor, clip: clip).id(clip.id)
             Picker("Color", selection: textBinding(clip, \.color, "Text color")) {
                 ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }

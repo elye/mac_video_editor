@@ -3,6 +3,30 @@ import CoreImage
 @testable import CutRoomCore
 
 final class TextClipTests: XCTestCase {
+    func testTextFontRoundTripsAndDefaultsForOlderProjects() throws {
+        var title = TextClip(start: 0, duration: 2)
+        title.fontName = "Georgia-Bold"
+        let encoded = try JSONEncoder().encode(title)
+        XCTAssertEqual(try JSONDecoder().decode(TextClip.self, from: encoded).fontName, "Georgia-Bold")
+
+        var olderTitle = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        olderTitle.removeValue(forKey: "fontName")
+        let olderData = try JSONSerialization.data(withJSONObject: olderTitle)
+        XCTAssertEqual(try JSONDecoder().decode(TextClip.self, from: olderData).fontName, TextClip.defaultFontName)
+        title.resetAppearance()
+        XCTAssertEqual(title.fontName, TextClip.defaultFontName)
+    }
+
+    func testTextFontChangesRenderedGlyphLayout() throws {
+        var title = TextClip(start: 0, duration: 2)
+        title.text = "iiiiiiii"
+        let renderer = TextClipRenderer(), canvas = CGSize(width: 1920, height: 1080)
+        let defaultWidth = try renderer.glyphs(for: title, canvas: canvas).extent.width
+        title.fontName = "Menlo-Bold"
+        let monospacedWidth = try renderer.glyphs(for: title, canvas: canvas).extent.width
+        XCTAssertNotEqual(defaultWidth, monospacedWidth)
+    }
+
     func testSpringOvershootsMotionButBoundsFadeAndWipe() throws {
         var title = TextClip(start: 0, duration: 4)
         try title.applyTitlePreset(.slide, seconds: 1, curve: .spring)
@@ -438,7 +462,7 @@ final class TextClipTests: XCTestCase {
         let edits: [(inout TextClip) -> Void] = [
             { $0.start = -.infinity }, { $0.duration = .nan }, { $0.start = -1 },
             { $0.start = .greatestFiniteMagnitude }, { $0.duration = 0 },
-            { $0.x = -0.01 }, { $0.y = .infinity }, { $0.size = 0.26 },
+            { $0.x = -0.01 }, { $0.y = .infinity }, { $0.size = 0.26 }, { $0.fontName = "" },
             { $0.text = String(repeating: "A", count: 513) }
         ]
         for edit in edits {

@@ -205,8 +205,11 @@ public struct TextPresentation: Equatable, Sendable {
 
 /// Independent project-time title. Position is its center, normalized from the top left.
 public struct TextClip: Identifiable, Codable, Equatable, Sendable {
+    public static let defaultFontName = "HelveticaNeue-Bold"
+
     public var id = UUID()
     public var text = "Text"
+    public var fontName = TextClip.defaultFontName
     public var start: Double
     public var duration: Double
     public var x = 0.5
@@ -273,7 +276,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         continuation = nil
         pairEndpoints = nil
         animation = .none
-        x = 0.5; y = 0.5; rotation = 0; zoom = 1; size = 0.08; color = .white
+        x = 0.5; y = 0.5; rotation = 0; zoom = 1; size = 0.08; color = .white; fontName = Self.defaultFontName
         keyframes = [TextKeyframe(time: 0, pose: TextPose()), TextKeyframe(time: duration, pose: TextPose())]
     }
 
@@ -387,6 +390,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         text = try c.decode(String.self, forKey: .text)
+        fontName = try c.decodeIfPresent(String.self, forKey: .fontName) ?? Self.defaultFontName
         start = try c.decode(Double.self, forKey: .start)
         duration = try c.decode(Double.self, forKey: .duration)
         x = try c.decode(Double.self, forKey: .x)
@@ -618,8 +622,8 @@ extension Project {
             }
             guard clip.start >= 0, clip.duration >= 1.0 / 600, clip.end > clip.start,
                   (0...1).contains(clip.x), (0...1).contains(clip.y), (0.02...0.25).contains(clip.size),
-                  clip.text.utf16.count <= 512 else {
-                throw ProjectError.invalid("A text clip has invalid timing, placement, size or more than 512 UTF-16 text units.")
+                  !clip.fontName.isEmpty, clip.fontName.utf8.count <= 256, clip.text.utf16.count <= 512 else {
+                throw ProjectError.invalid("A text clip has invalid timing, placement, size, font or more than 512 UTF-16 text units.")
             }
             try clip.validateMotion()
         }

@@ -33,7 +33,7 @@ final class TextClipRenderer {
     }
 
     private func layout(for clip: TextClip, canvas: CGSize) throws -> Layout {
-        let key = "\(canvas.width):\(canvas.height):\(clip.size):\(clip.color.rawValue):\(clip.text)" as NSString
+        let key = "\(canvas.width):\(canvas.height):\(clip.size):\(clip.color.rawValue):\(clip.fontName):\(clip.text)" as NSString
         if let cached = cache.object(forKey: key) { return cached }
         let layout = try rasterize(clip, canvas: canvas)
         cache.setObject(layout, forKey: key, cost: Int(layout.image.extent.width * layout.image.extent.height) * 4)
@@ -181,7 +181,7 @@ extension TextClipRenderer {
             return CTParagraphStyleCreate(&setting, 1)
         }
         let string = NSAttributedString(string: clip.text, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("HelveticaNeue-Bold" as CFString, canvas.height * clip.size, nil),
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName(clip.fontName as CFString, canvas.height * clip.size, nil),
             NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
         ])
