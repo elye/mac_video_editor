@@ -26,4 +26,4 @@ Reconstruct observable contracts from evidence, not assumptions. Produce an inde
 - Runnable independent implementation with focused regression tests.
 - Evidence-backed feature inventory and explicit parity gaps.
 - Documented local development and extension workflow.
-- Validation results separating automated tests, manual observations, and unverified claims.
+- Validation results separating automated tests, manual observations, and unverified claims.T

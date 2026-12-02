@@ -416,8 +416,9 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         if time == b.time { return b.pose }
         let fraction = FramingEasing.progress((time - a.time) / (b.time - a.time), outgoing: a.depart, incoming: b.arrive)
         func mix(_ a: Double, _ b: Double) -> Double { a + (b - a) * fraction }
-        return TextPose(x: mix(a.pose.x, b.pose.x), y: mix(a.pose.y, b.pose.y),
-                        zoom: mix(a.pose.zoom, b.pose.zoom), rotation: mix(a.pose.rotation, b.pose.rotation))
+        return TextPose(x: min(1, max(0, mix(a.pose.x, b.pose.x))), y: min(1, max(0, mix(a.pose.y, b.pose.y))),
+                        zoom: min(10, max(0.1, mix(a.pose.zoom, b.pose.zoom))),
+                        rotation: min(360, max(-360, mix(a.pose.rotation, b.pose.rotation))))
     }
 
     /// Each key owns the time between its neighboring midpoints, including the clip edges for
@@ -463,7 +464,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
             let progress = 1 - remaining
             switch effect {
             case .none: break
-            case .fade: result.opacity *= max(0, progress)
+            case .fade: result.opacity *= min(1, max(0, progress))
             case .slideUp, .slideDown, .slideLeft, .slideRight:
                 let offset = (exiting ? -0.15 : 0.15) * remaining
                 switch effect {
@@ -473,7 +474,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
                 default: result.pose.x -= offset
                 }
             case .wipeLeft, .wipeRight, .wipeUp, .wipeDown:
-                let p = max(0, progress)
+                let p = min(1, max(0, progress))
                 if let gradient = layer.gradient, p > 0 {
                     result.wipeFade = .init(edge: effect.edge(enter: !exiting), progress: p, grouping: gradient)
                     return
@@ -485,7 +486,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
                     result.visibleRect = CGRect(x: 0, y: (effect == .wipeDown) != exiting ? 1 - p : 0, width: 1, height: p)
                 }
             case .pop:
-                result.pose.zoom *= layer.smoothPop == true ? 1 - 0.45 * remaining :
+                result.pose.zoom *= layer.smoothPop == true || layer.curve == .spring ? 1 - 0.45 * remaining :
                     1 - 0.45 * remaining * remaining + 0.16 * sin(.pi * max(0, progress))
             }
         }

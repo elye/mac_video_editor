@@ -14,11 +14,11 @@ public struct FramingTransform: Codable, Equatable, Sendable {
     }
 
     public func interpolated(to other: Self, progress: Double) -> Self {
-        let p = max(0, min(1, progress))
-        return Self(centerX: centerX + (other.centerX - centerX) * p,
-                    centerY: centerY + (other.centerY - centerY) * p,
-                    zoom: zoom + (other.zoom - zoom) * p,
-                    rotation: rotation + (other.rotation - rotation) * p)
+        func mix(_ a: Double, _ b: Double, _ range: ClosedRange<Double>) -> Double {
+            min(range.upperBound, max(range.lowerBound, a + (b - a) * progress))
+        }
+        return Self(centerX: mix(centerX, other.centerX, 0...1), centerY: mix(centerY, other.centerY, 0...1),
+                    zoom: mix(zoom, other.zoom, 1...8), rotation: mix(rotation, other.rotation, -180...180))
     }
 
     var isValid: Bool {
@@ -35,18 +35,24 @@ public enum FramingLinkDirection: Sendable {
 private let framingBoundaryTolerance = 1e-6
 
 public enum FramingEasing: String, CaseIterable, Codable, Sendable {
-    case ease, linear, exponential
+    case ease, linear, exponential, spring
 
     func accelerating(_ fraction: Double) -> Double {
         switch self {
         case .ease: return fraction * fraction
         case .linear: return fraction
         case .exponential: return (pow(2, 10 * fraction) - 1) / 1023
+        case .spring:
+            // Reverse-time residual of a damped oscillator, normalized to land exactly on both keys.
+            let t = 1 - fraction, frequency = 3 * Double.pi
+            let residual = exp(-6 * t) * (cos(frequency * t) + 6 / frequency * sin(frequency * t))
+            return (residual + exp(-6)) / (1 + exp(-6))
         }
     }
 
     static func progress(_ fraction: Double, outgoing: Self, incoming: Self) -> Double {
-        fraction <= 0.5 ? 0.5 * outgoing.accelerating(2 * fraction)
+        if outgoing == .spring && incoming == .spring { return 1 - incoming.accelerating(1 - fraction) }
+        return fraction <= 0.5 ? 0.5 * outgoing.accelerating(2 * fraction)
             : 1 - 0.5 * incoming.accelerating(2 * (1 - fraction))
     }
 }
@@ -69,11 +75,27 @@ struct FramingTimingSlice: Codable, Equatable, Sendable {
     var upper: Double
     var outgoing: FramingEasing
     var incoming: FramingEasing
+    struct SpringSegment: Codable, Equatable, Sendable {
+        var start: FramingTransform
+        var end: FramingTransform
+    }
+    var springSegment: SpringSegment?
+
+    func springPose(at time: Double) -> FramingTransform? {
+        guard let springSegment else { return nil }
+        if time == 0 { return springSegment.start }
+        if time == 1 { return springSegment.end }
+        return springSegment.start.interpolated(to: springSegment.end, progress: FramingEasing.progress(time, outgoing: outgoing, incoming: incoming))
+    }
+
+    func matches(_ left: FramingTransform, _ right: FramingTransform) -> Bool {
+        springSegment == nil || (springPose(at: lower) == left && springPose(at: upper) == right)
+    }
 
     func progress(_ fraction: Double) -> Double {
         let start = FramingEasing.progress(lower, outgoing: outgoing, incoming: incoming)
         let end = FramingEasing.progress(upper, outgoing: outgoing, incoming: incoming)
-        guard end > start else { return fraction }
+        guard end != start else { return fraction }
         return (FramingEasing.progress(lower + (upper - lower) * fraction, outgoing: outgoing, incoming: incoming) - start) / (end - start)
     }
 }
@@ -153,7 +175,7 @@ extension Clip {
             }
             return previousProgress + (1 - previousProgress) * (t - previousTime) / (1 - previousTime)
         }
-        if let slice = left.outgoingTimingSlice { return max(0, min(1, slice.progress(t))) }
+        if let slice = left.outgoingTimingSlice, slice.matches(left.transform, right.transform) { return slice.progress(t) }
         return FramingEasing.progress(t, outgoing: left.outgoingEasing, incoming: right.incomingEasing)
     }
 
@@ -163,7 +185,11 @@ extension Clip {
         if sourceTime <= first.time { return first.transform }
         if sourceTime >= last.time { return last.transform }
         for (left, right) in zip(points, points.dropFirst()) where sourceTime < right.time {
-            return left.transform.interpolated(to: right.transform, progress: framingProgress(from: left, to: right, fraction: (sourceTime - left.time) / (right.time - left.time)))
+            let fraction = (sourceTime - left.time) / (right.time - left.time)
+            if fraction == 0 { return left.transform }
+            if let slice = left.outgoingTimingSlice, slice.matches(left.transform, right.transform),
+               let pose = slice.springPose(at: slice.lower + (slice.upper - slice.lower) * fraction) { return pose }
+            return left.transform.interpolated(to: right.transform, progress: framingProgress(from: left, to: right, fraction: fraction))
         }
         return last.transform
     }
@@ -195,10 +221,18 @@ extension Clip {
                     FramingCurvePoint(time: ($0.time - fraction) / (1 - fraction), progress: progress < 1 ? ($0.progress - progress) / (1 - progress) : 0)
                 }
             } else {
-                let slice = left.outgoingTimingSlice ?? FramingTimingSlice(lower: 0, upper: 1, outgoing: left.outgoingEasing, incoming: right.incomingEasing)
+                // A spring may reverse or hit a zoom/position limit at the cut. Endpoint
+                // normalization alone cannot reconstruct the original oscillation in that case.
+                let original = left.outgoingTimingSlice.flatMap { $0.matches(left.transform, right.transform) ? $0 : nil }
+                let spring = left.outgoingEasing == .spring || right.incomingEasing == .spring
+                let slice = original ?? FramingTimingSlice(lower: 0, upper: 1, outgoing: left.outgoingEasing, incoming: right.incomingEasing,
+                                                          springSegment: spring ? .init(start: left.transform, end: right.transform) : nil)
                 let cut = slice.lower + (slice.upper - slice.lower) * fraction
-                points[index].outgoingTimingSlice = FramingTimingSlice(lower: slice.lower, upper: cut, outgoing: slice.outgoing, incoming: slice.incoming)
-                anchor.outgoingTimingSlice = FramingTimingSlice(lower: cut, upper: slice.upper, outgoing: slice.outgoing, incoming: slice.incoming)
+                points[index].outgoingTimingSlice = slice
+                points[index].outgoingTimingSlice?.upper = cut
+                anchor.outgoingTimingSlice = slice
+                anchor.outgoingTimingSlice?.lower = cut
+                if let cutPose = slice.springPose(at: cut) { anchor.transform = cutPose }
             }
         }
         points.append(anchor)
@@ -590,6 +624,9 @@ extension Project {
                     }
                 }
                 if let slice = point.outgoingTimingSlice {
+                    if let segment = slice.springSegment, !segment.start.isValid || !segment.end.isValid {
+                        throw ProjectError.invalid("Invalid spring framing segment.")
+                    }
                     guard slice.lower.isFinite, slice.upper.isFinite, slice.lower >= 0,
                           slice.upper <= 1, slice.lower < slice.upper else {
                         throw ProjectError.invalid("Framing timing slices need an increasing finite interval within 0 to 1.")

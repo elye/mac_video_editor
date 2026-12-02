@@ -3,6 +3,28 @@ import CoreImage
 @testable import CutRoomCore
 
 final class TextClipTests: XCTestCase {
+    func testSpringOvershootsMotionButBoundsFadeAndWipe() throws {
+        var title = TextClip(start: 0, duration: 4)
+        try title.applyTitlePreset(.slide, seconds: 1, curve: .spring)
+        let stack = title.endpointEffects(entering: true) + [TextEffect(.wipeLeft, duration: 1, curve: .spring, gradient: .letter),
+                                                             TextEffect(.pop, duration: 1, curve: .spring)]
+        try title.editFrameEffects(id: title.editableFrames[0].id, entering: true) { $0 = stack }
+        title = try JSONDecoder().decode(TextClip.self, from: JSONEncoder().encode(title))
+        for t in [1.0 / 3, 4 - 1.0 / 3] {
+            let p = title.presentation(at: t)
+            XCTAssertGreaterThan(p.pose.zoom, 1)
+            XCTAssertGreaterThan((p.pose.x - 0.5) * (t < 1 ? 1 : -1), 0)
+            XCTAssertEqual(p.opacity, 1)
+            XCTAssertEqual(p.wipeFade?.progress, 1)
+        }
+        XCTAssertLessThan(title.presentation(at: 2.0 / 3).opacity, 1)
+        XCTAssertEqual(title.presentation(at: 1).pose, TextPose())
+        title.keyframes[0].pose.x = 0.2; title.keyframes[1].pose.x = 0.8
+        title.keyframes[0].depart = .spring; title.keyframes[1].arrive = .spring
+        XCTAssertGreaterThan(title.pose(at: 4.0 / 3).x, 0.8)
+        XCTAssertEqual(title.pose(at: 4).x, 0.8)
+    }
+
     func testUnpairPreservesPlaybackAndRePairUsesChosenEndpoint() throws {
         var title = TextClip(start: 0, duration: 4)
         try title.applyTitlePreset(.wipe, seconds: 1, curve: .linear)

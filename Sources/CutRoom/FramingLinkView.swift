@@ -7,6 +7,7 @@ extension FramingEasing {
         case .ease: return "Ease"
         case .linear: return "Linear"
         case .exponential: return "Exponential"
+        case .spring: return "Spring"
         }
     }
 }
