@@ -813,32 +813,118 @@ final class EditorStore: ObservableObject {
         Task { await importURLs(panel.urls) }
     }
 
+    func importAndInsertMedia() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .audio, .image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await importAndInsertURL(url) }
+    }
+
+    func importAndInsertURLs(_ urls: [URL], at position: Double) async {
+        var nextPosition = position
+        for url in urls {
+            let previous = project
+            await importAndInsertURL(url, at: nextPosition)
+            if project != previous, let clip = selectedClip {
+                nextPosition = project.start(of: clip.id) + clip.duration
+            }
+        }
+    }
+
+    func importAndInsertURL(_ url: URL, at requestedTime: Double? = nil) async {
+        guard !locked else { return }
+        guard requestedTime?.isFinite != false else { error = "Choose a valid timeline position."; return }
+        busy = "Importing and inserting media"
+        do {
+            let normalizedPath = url.standardizedFileURL.path
+            let item: MediaItem
+            if let existing = project.media.first(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == normalizedPath }) {
+                item = existing
+            } else {
+                item = try await loadMediaItem(from: url)
+            }
+            if item.kind == .audio {
+                let asset = AVURLAsset(url: URL(fileURLWithPath: item.path))
+                guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+                    throw ProjectError.invalid("No audio track in \(item.name). Choose media that contains audio.")
+                }
+                let available = CMTimeRangeGetIntersection(
+                    CMTimeRange(start: .zero, duration: CMTime(seconds: item.duration, preferredTimescale: 600)),
+                    otherRange: try await track.load(.timeRange))
+                guard available.duration.seconds.isFinite, available.duration.seconds > 0 else {
+                    throw ProjectError.invalid("No usable audio track in \(item.name).")
+                }
+            }
+
+            var candidate = project
+            if !candidate.media.contains(where: { $0.id == item.id }) { candidate.media.append(item) }
+            let audioID: UUID?
+            let clipID: UUID?
+            if item.kind == .audio {
+                var clip = AudioClip(mediaID: item.id, sourceOut: item.duration)
+                let position = requestedTime ?? (sourceName == nil ? playhead : 0)
+                clip.start = min(max(0, position), project.duration)
+                candidate.audio.append(clip)
+                audioID = clip.id
+                clipID = nil
+            } else {
+                let visualEnd = project.schedule.last?.end ?? 0
+                let requestedPosition = requestedTime ?? (sourceName == nil ? playhead : 0)
+                let position = min(max(0, requestedPosition), visualEnd)
+                clipID = try candidate.insertVideoRange(mediaID: item.id, sourceIn: 0, sourceOut: item.duration, at: position)
+                audioID = nil
+            }
+
+            busy = nil
+            lastEdit = ""
+            edit("Import and insert media") { $0 = candidate }
+            if let audioID, project.audio.contains(where: { $0.id == audioID }) {
+                selectAudio(audioID)
+            } else if let clipID, project.clips.contains(where: { $0.id == clipID }) {
+                selectedTextID = nil
+                selectedOverlayID = nil
+                selectedBoundaryFrom = nil
+                selectedClipID = clipID
+                selectedAudioID = nil
+                playhead = project.start(of: clipID)
+            }
+            await refreshThumbnails()
+        } catch {
+            busy = nil
+            self.error = error.localizedDescription
+        }
+    }
+
     func importURLs(_ urls: [URL]) async {
         guard !locked else { return }
         busy = "Importing media"
         var imported: [MediaItem] = []
         var failures: [String] = []
         for url in urls {
-            do {
-                if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
-                    _ = try await Task.detached(priority: .userInitiated) { try StillImage.load(from: url, maximumDimension: 512) }.value
-                    imported.append(MediaItem(name: url.deletingPathExtension().lastPathComponent, path: url.path, duration: 5, kind: .image))
-                    continue
-                }
-                let asset = AVURLAsset(url: url)
-                let duration = try await asset.load(.duration).seconds
-                let videos = try await asset.loadTracks(withMediaType: .video)
-                let audio = try await asset.loadTracks(withMediaType: .audio)
-                guard duration.isFinite, duration > 0, !videos.isEmpty || !audio.isEmpty,
-                      try await asset.load(.isPlayable) else { throw ProjectError.invalid("Unsupported or empty media") }
-                imported.append(MediaItem(name: url.deletingPathExtension().lastPathComponent, path: url.path,
-                                          duration: duration, kind: videos.isEmpty ? .audio : .video))
-            } catch { failures.append("\(url.lastPathComponent): \(error.localizedDescription)") }
+            do { imported.append(try await loadMediaItem(from: url)) }
+            catch { failures.append("\(url.lastPathComponent): \(error.localizedDescription)") }
         }
         busy = nil
         if !imported.isEmpty { edit("Import") { $0.media.append(contentsOf: imported) } }
         if !failures.isEmpty { error = failures.joined(separator: "\n") }
         await refreshThumbnails()
+    }
+
+    private func loadMediaItem(from url: URL) async throws -> MediaItem {
+        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
+            _ = try await Task.detached(priority: .userInitiated) { try StillImage.load(from: url, maximumDimension: 512) }.value
+            return MediaItem(name: url.deletingPathExtension().lastPathComponent, path: url.path, duration: 5, kind: .image)
+        }
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration).seconds
+        let videos = try await asset.loadTracks(withMediaType: .video)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        guard duration.isFinite, duration > 0, !videos.isEmpty || !audio.isEmpty,
+              try await asset.load(.isPlayable) else { throw ProjectError.invalid("Unsupported or empty media") }
+        return MediaItem(name: url.deletingPathExtension().lastPathComponent, path: url.path,
+                         duration: duration, kind: videos.isEmpty ? .audio : .video)
     }
 
     func refreshThumbnails() async {

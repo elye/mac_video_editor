@@ -104,6 +104,8 @@ struct EditorView: View {
             ToolButton(title: "Save project", symbol: "square.and.arrow.down") { Task { await editor.save() } }
             Divider().frame(height: 20)
             Button(action: editor.importMedia) { Label("Import", systemImage: "plus") }
+            Button(action: editor.importAndInsertMedia) { Label("Insert Media…", systemImage: "plus.square.on.square") }
+                .help("Choose a video, picture or music file and insert it at the playhead.")
             Button(action: editor.exportMovie) { Label("Export", systemImage: "square.and.arrow.up") }
                 .buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 6)
                 .background(studioAccent, in: RoundedRectangle(cornerRadius: 5)).foregroundStyle(.black)

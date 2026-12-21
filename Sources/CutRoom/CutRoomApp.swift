@@ -59,6 +59,7 @@ struct CutRoomApp: App {
                 Button("Open Project...", action: editor.openProject).keyboardShortcut("o")
                 Divider()
                 Button("Import Media...", action: editor.importMedia).keyboardShortcut("i")
+                Button("Import and Insert Media...", action: editor.importAndInsertMedia).keyboardShortcut("i", modifiers: [.command, .option])
                 Button("Save Project") { Task { await editor.save() } }.keyboardShortcut("s")
                 Button("Save Project As...") { Task { await editor.save(asNew: true) } }.keyboardShortcut("s", modifiers: [.command, .shift])
                 Button("Export Movie...", action: editor.exportMovie).keyboardShortcut("e")

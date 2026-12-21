@@ -4,6 +4,7 @@ import CutRoomCore
 struct TimelineView: View {
     @ObservedObject var editor: EditorStore
     @State private var pixelsPerSecond = 65.0
+    @State private var isFileDropTarget = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -76,7 +77,12 @@ struct TimelineView: View {
                 ForEach(Array(editor.project.overlays.reversed())) { overlay in overlayStrip(overlay, width: width) }
                 TextTimelineTrack(editor: editor, rows: textRows, pixelsPerSecond: pixelsPerSecond, width: width)
                 ForEach(editor.project.audio) { clip in audioStrip(clip, width: width) }
-                if editor.project.audio.isEmpty { Color.white.opacity(0.015).frame(height: 40) }
+                if editor.project.audio.isEmpty {
+                    Color.white.opacity(0.015).frame(height: 40).contentShape(Rectangle())
+                        .dropDestination(for: TimelineDropItem.self) { items, location in
+                            acceptLaneDrop(items, at: location.x / pixelsPerSecond, audio: true)
+                        }
+                }
                 ForEach(editor.project.lyrics) { track in lyricStrip(track, width: width) }
                 Color.clear.frame(height: 28)
             }
@@ -88,40 +94,43 @@ struct TimelineView: View {
             }
         }.frame(width: width).contentShape(Rectangle()).coordinateSpace(name: "timeline")
             .dropDestination(for: String.self) { values, location in
-                guard !editor.locked else { return false }
-                let audioTop = 140.0 + overlayHeight + textTrackHeight
+                guard !editor.locked, let value = values.first else { return false }
+                let audioTop = 140 + overlayHeight + textTrackHeight
                 if location.y >= audioTop - textTrackHeight && location.y < audioTop { return false }
                 if location.y >= audioTop && location.y < audioTop + audioHeight {
-                    // Route here, not in a nested destination: rejected audio must never fall back to video append.
-                    if let value = values.first, value.hasPrefix("media:"),
-                       let id = UUID(uuidString: String(value.dropFirst(6))), let media = editor.media(id) {
-                        editor.addAsAudio(media, at: location.x / pixelsPerSecond)
-                    }
+                    if value.hasPrefix("media:"), let id = UUID(uuidString: String(value.dropFirst(6))),
+                       let media = editor.media(id) { editor.addAsAudio(media, at: location.x / pixelsPerSecond) }
                     return true
                 }
-                guard let value = values.first else { return false }
-                return acceptDrop(value, before: nil)
+                let position = location.x / pixelsPerSecond
+                let destination = location.y >= 30 && location.y < 140
+                    ? editor.project.schedule.first { position >= $0.start && position < $0.end }?.clip.id : nil
+                return acceptDrop(value, before: destination)
             }
     }
 
     private func mainVideoLane(width: Double) -> some View {
                                 ZStack(alignment: .leading) {
-                                    if editor.project.clips.isEmpty && editor.project.duration > 0 {
-                                        Rectangle().fill(.black).frame(width: editor.project.duration * pixelsPerSecond, height: 102)
-                                            .overlay(alignment: .leading) { Label("Background canvas", systemImage: "rectangle").font(.caption).foregroundStyle(.secondary).padding(10) }
+                                    if editor.project.clips.isEmpty {
+                                        Rectangle().fill(.black.opacity(0.7))
+                                            .frame(width: editor.project.duration > 0 ? editor.project.duration * pixelsPerSecond : width, height: 102)
+                                            .overlay(alignment: .leading) {
+                                                Label(editor.project.duration > 0 ? "Background canvas · Drop video or picture here" : "Drop video or picture here, or use Insert Media…", systemImage: "plus.rectangle")
+                                                    .font(.caption).foregroundStyle(.secondary).padding(10)
+                                            }
                                     }
                                     ForEach(editor.project.clips) { clip in
                                         ClipStrip(editor: editor, clip: clip, pixelsPerSecond: pixelsPerSecond)
                                             .frame(width: max(1, clip.duration * pixelsPerSecond), height: 102)
-                                            .dropDestination(for: String.self) { values, _ in
-                                                guard let value = values.first else { return false }
-                                                return acceptDrop(value, before: clip.id)
-                                            }
                                             .offset(x: editor.project.start(of: clip.id) * pixelsPerSecond)
                                     }
                                     ForEach(Array(editor.project.clips.dropLast())) { clip in boundaryControl(after: clip) }
                                 }.frame(width: width, height: 110, alignment: .leading)
-                                    .background(Color.white.opacity(0.025))
+                                    .background(isFileDropTarget ? studioAccent.opacity(0.15) : Color.white.opacity(0.025))
+                                    .contentShape(Rectangle())
+                                    .dropDestination(for: TimelineDropItem.self) { items, location in
+                                        acceptLaneDrop(items, at: location.x / pixelsPerSecond, audio: false)
+                                    } isTargeted: { isFileDropTarget = $0 }
     }
 
     private func overlayStrip(_ overlay: OverlayClip, width: Double) -> some View {
@@ -195,6 +204,30 @@ struct TimelineView: View {
                 .frame(width: max(24, min(clip.duration, max(0, editor.project.duration - clip.start)) * pixelsPerSecond), height: 72)
             Spacer(minLength: 0)
         }.frame(height: 80).frame(width: width, alignment: .leading).clipped()
+            .contentShape(Rectangle())
+            .dropDestination(for: TimelineDropItem.self) { items, location in
+                acceptLaneDrop(items, at: location.x / pixelsPerSecond, audio: true)
+            }
+    }
+
+    func acceptLaneDrop(_ items: [TimelineDropItem], at position: Double, audio: Bool) -> Bool {
+        guard !editor.locked, !items.isEmpty else { return false }
+        let urls = items.compactMap { item -> URL? in
+            if case .file(let url) = item { return url }
+            return nil
+        }
+        if !urls.isEmpty {
+            Task { await editor.importAndInsertURLs(urls, at: position) }
+            return true
+        }
+        guard case .token(let value) = items[0] else { return false }
+        if audio {
+            if value.hasPrefix("media:"), let id = UUID(uuidString: String(value.dropFirst(6))),
+               let media = editor.media(id) { editor.addAsAudio(media, at: position) }
+            return true
+        }
+        let destination = editor.project.schedule.first { position >= $0.start && position < $0.end }?.clip.id
+        return acceptDrop(value, before: destination)
     }
 
     private func acceptDrop(_ value: String, before destination: UUID?) -> Bool {

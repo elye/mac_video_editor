@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CoreImage
+import CoreTransferable
 import SwiftUI
 import CutRoomCore
 
@@ -63,8 +64,76 @@ enum NativeSmoke {
         print("RANGE INSERTION PASS: source trim/speed, atomic undo/redo, separate history entries, overlap rejection, preview rebuild")
     }
 
+    private static func directImportChecks(_ editor: EditorStore, video: MediaItem) async throws {
+        let original = editor.project
+        let provider = NSItemProvider(object: "media:\(video.id.uuidString)" as NSString)
+        let token = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<TimelineDropItem, Error>) in
+            _ = provider.loadTransferable(type: TimelineDropItem.self) { continuation.resume(with: $0) }
+        }
+        let timeline = TimelineView(editor: editor)
+        try require(timeline.acceptLaneDrop([token], at: 0, audio: false), "Media panel token is accepted by the file-enabled video lane")
+        try require(editor.project.media == original.media && editor.project.clips.count == original.clips.count + 1 &&
+                    editor.selectedClip?.mediaID == video.id, "Media panel video adds without reimporting its source")
+        editor.undo()
+        try require(editor.project == original, "Media panel insertion still undoes normally")
+        let first = original.clips[0].id
+        try require(timeline.acceptLaneDrop([.token("clip:\(first.uuidString)")], at: original.duration + 1, audio: false),
+                    "Timeline reorder token remains accepted")
+        try require(editor.project.clips.last?.id == first, "Timeline drag can still move a clip to the end")
+        if editor.project != original { editor.undo() }
+        let directVideoURL = directory.appendingPathComponent("Direct-video-\(UUID().uuidString).mov")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: video.path), to: directVideoURL)
+        editor.seek(1)
+        await editor.importAndInsertURLs([directVideoURL], at: 1)
+        guard let importedVideo = editor.project.media.first(where: { $0.path == directVideoURL.path }),
+              let insertedVideo = editor.selectedClip else {
+            throw ProjectError.invalid("Direct video insertion did not import and select its clip")
+        }
+        let videoResult = editor.project
+        try require(insertedVideo.mediaID == importedVideo.id && videoResult.clips.count == original.clips.count + 2 &&
+                    abs(videoResult.start(of: insertedVideo.id) - 1) < 0.01,
+                    "Direct video import adds it to the project and inserts it at the playhead")
+        editor.undo()
+        try require(editor.project == original, "Undo removes the direct video and its new project media together")
+        editor.redo()
+        try require(editor.project == videoResult, "Redo restores direct video insertion")
+        editor.seek(editor.project.duration)
+        await editor.importAndInsertURL(directVideoURL)
+        try require(editor.project.media.count == videoResult.media.count && editor.project.clips.count == videoResult.clips.count + 1,
+                    "Inserting existing project media does not create a duplicate library item")
+        editor.undo()
+        try require(editor.project == videoResult, "Undo removes a second insertion without removing existing media")
+        editor.undo()
+        try require(editor.project == original, "Direct video insertion history restores the original project")
+
+        try await ready(editor)
+        print("DIRECT VIDEO INSERTION PASS: auto-import, playhead placement, existing-media deduplication, atomic undo/redo")
+    }
+
     private static func videoAsAudioChecks(_ editor: EditorStore, video: MediaItem, music: MediaItem) async throws {
         let original = editor.project
+        let timeline = TimelineView(editor: editor)
+        try require(timeline.acceptLaneDrop([.token("media:\(music.id.uuidString)")], at: 0.5, audio: true),
+                    "Media panel music is accepted by the file-enabled audio lane")
+        for _ in 0..<100 where editor.project.audio.count == original.audio.count {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try require(editor.project.media == original.media && editor.selectedAudio?.mediaID == music.id &&
+                    editor.selectedAudio?.start == 0.5, "Media panel music keeps audio routing and drop position")
+        editor.undo()
+        try require(editor.project == original, "Media panel music insertion still undoes normally")
+        let directMusicURL = directory.appendingPathComponent("Direct-music-\(UUID().uuidString).\(URL(fileURLWithPath: music.path).pathExtension)")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: music.path), to: directMusicURL)
+        editor.seek(1.5)
+        await editor.importAndInsertURL(directMusicURL, at: 0.5)
+        guard let importedMusic = editor.project.media.first(where: { $0.path == directMusicURL.path }),
+              let directAudio = editor.selectedAudio else {
+            throw ProjectError.invalid("Direct music insertion did not import and select its audio")
+        }
+        try require(directAudio.mediaID == importedMusic.id && directAudio.start == 0.5,
+                    "Direct music import adds it to the project and places it at the playhead")
+        editor.undo()
+        try require(editor.project == original, "Undo removes direct music and its new project media together")
         let combined = AVMutableComposition()
         let videoAsset = AVURLAsset(url: URL(fileURLWithPath: video.path))
         let audioAsset = AVURLAsset(url: URL(fileURLWithPath: music.path))
@@ -296,6 +365,16 @@ enum NativeSmoke {
         let cgImage = CIContext().createCGImage(gradient, from: gradient.extent)!
         try NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])!.write(to: imageURL)
         editor.edit("Picture smoke fixture") { $0 = Project() }
+        let emptyProject = editor.project
+        await editor.importAndInsertURLs([imageURL], at: 0)
+        guard let directPicture = editor.project.media.first(where: { $0.path == imageURL.path }),
+              let directClip = editor.selectedClip else {
+            throw ProjectError.invalid("Direct picture insertion did not import and select its clip")
+        }
+        try require(directClip.mediaID == directPicture.id && directClip.duration == 5,
+                    "Direct picture import adds it to the project and inserts a five-second clip")
+        editor.undo()
+        try require(editor.project == emptyProject, "Undo removes direct picture and its new project media together")
         await editor.importURLs([imageURL])
         guard let picture = editor.project.media.last else { throw ProjectError.invalid("Picture import failed") }
         try require(picture.kind == .image && editor.thumbnails[picture.id] != nil, "Pictures import with oriented thumbnails")
@@ -900,6 +979,7 @@ enum NativeSmoke {
                 exit(0)
             }
             try await insertionChecks(editor, media: media)
+            try await directImportChecks(editor, video: media)
             editor.updateClip(\.title, "FIRST LIGHT", label: "Smoke title")
             editor.edit("Smoke name") { $0.name = "First light" }
             try await ready(editor)
