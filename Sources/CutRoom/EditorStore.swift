@@ -200,11 +200,25 @@ final class EditorStore: ObservableObject {
 
     func addLyric(at position: Double, for clipID: UUID) {
         guard let source = project.lyricSources.first(where: { $0.clipID == clipID }) else { return }
-        let start = min(source.sourceOut - 0.05, max(source.sourceIn, source.sourceIn + (position - source.start) * source.speed))
+        let mapping = TimeMapping(sourceIn: source.sourceIn, speed: source.speed, start: source.start,
+                                  sourceOut: source.sourceOut, reversed: source.reversed)
+        let anchor = mapping.sourceTime(atProjectTime: position)
         var cues = project.lyrics.first(where: { $0.clipID == clipID })?.cues ?? []
-        guard !cues.contains(where: { start >= $0.start && start < $0.end }) else { error = "There is already a lyric at this position. Edit that line or move the playhead into a gap."; return }
-        let end = min(source.sourceOut, start + 3 * source.speed, cues.filter { $0.start > start }.map(\.start).min() ?? source.sourceOut)
-        guard end > start else { return }
+        let start: Double
+        let end: Double
+        if source.reversed {
+            end = min(source.sourceOut, max(source.sourceIn + 0.05, anchor))
+            let previousBoundary = cues.filter { $0.end <= end }.map(\.end).max() ?? source.sourceIn
+            start = max(source.sourceIn, max(previousBoundary, end - 3 * source.speed))
+        } else {
+            start = min(source.sourceOut - 0.05, max(source.sourceIn, anchor))
+            end = min(source.sourceOut, start + 3 * source.speed, cues.filter { $0.start > start }.map(\.start).min() ?? source.sourceOut)
+        }
+        guard end > start,
+              !cues.contains(where: { start < $0.end && end > $0.start }) else {
+            error = "There is already a lyric at this position. Edit that line or move the playhead into a gap."
+            return
+        }
         cues.append(LyricCue(start: start, end: end, text: "New lyric"))
         setLyrics(cues, for: clipID)
     }

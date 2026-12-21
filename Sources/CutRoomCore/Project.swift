@@ -43,6 +43,7 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public var sourceIn: Double = 0
     public var sourceOut: Double
     public var speed: Double = 1
+    public var isReversed = false
     public var volume: Double = 1
     public var volumePoints: [VolumePoint]?
     public var look: Look = .original
@@ -58,6 +59,32 @@ public struct Clip: Identifiable, Codable, Equatable, Sendable {
     public init(mediaID: UUID, sourceOut: Double) {
         self.mediaID = mediaID
         self.sourceOut = sourceOut
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, mediaID, sourceIn, sourceOut, speed, isReversed, volume, volumePoints
+        case look, exposure, saturation, zoom, framingKeyframes, title, titleAtBottom, fadeIn, fadeOut
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        mediaID = try values.decode(UUID.self, forKey: .mediaID)
+        sourceIn = try values.decodeIfPresent(Double.self, forKey: .sourceIn) ?? 0
+        sourceOut = try values.decode(Double.self, forKey: .sourceOut)
+        speed = try values.decodeIfPresent(Double.self, forKey: .speed) ?? 1
+        isReversed = try values.decodeIfPresent(Bool.self, forKey: .isReversed) ?? false
+        volume = try values.decodeIfPresent(Double.self, forKey: .volume) ?? 1
+        volumePoints = try values.decodeIfPresent([VolumePoint].self, forKey: .volumePoints)
+        look = try values.decodeIfPresent(Look.self, forKey: .look) ?? .original
+        exposure = try values.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        saturation = try values.decodeIfPresent(Double.self, forKey: .saturation) ?? 1
+        zoom = try values.decodeIfPresent(Double.self, forKey: .zoom) ?? 1
+        framingKeyframes = try values.decodeIfPresent([FramingKeyframe].self, forKey: .framingKeyframes)
+        title = try values.decodeIfPresent(String.self, forKey: .title) ?? ""
+        titleAtBottom = try values.decodeIfPresent(Bool.self, forKey: .titleAtBottom) ?? true
+        fadeIn = try values.decodeIfPresent(Double.self, forKey: .fadeIn) ?? 0
+        fadeOut = try values.decodeIfPresent(Double.self, forKey: .fadeOut) ?? 0
     }
 
     public var duration: Double { (sourceOut - sourceIn) / speed }
@@ -129,7 +156,7 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public static let currentVersion = 17
+    public static let currentVersion = 18
     public var version = Self.currentVersion
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape
@@ -232,16 +259,22 @@ public struct Project: Codable, Equatable, Sendable {
         }) else { throw ProjectError.invalid("Place the playhead inside a clip to split it.") }
         let original = clips[index]
         let previous = self
-        let mapping = TimeMapping(sourceIn: original.sourceIn, speed: original.speed, start: start(of: original.id))
+        let mapping = TimeMapping(sourceIn: original.sourceIn, speed: original.speed, start: start(of: original.id),
+                                  sourceOut: original.sourceOut, reversed: original.isReversed)
         let sourceSplit = mapping.sourceTime(atProjectTime: time)
         let frames = original.splitFraming(at: sourceSplit)
-        clips[index].framingKeyframes = frames.left
+        clips[index].framingKeyframes = original.isReversed ? frames.right : frames.left
         var right = original
-        right.framingKeyframes = frames.right
+        right.framingKeyframes = original.isReversed ? frames.left : frames.right
         right.id = UUID()
-        right.sourceIn = sourceSplit
+        if original.isReversed {
+            clips[index].sourceIn = sourceSplit
+            right.sourceOut = sourceSplit
+        } else {
+            right.sourceIn = sourceSplit
+            clips[index].sourceOut = sourceSplit
+        }
         right.fadeIn = 0
-        clips[index].sourceOut = sourceSplit
         clips[index].fadeOut = 0
         clips.insert(right, at: index + 1)
         copyLyrics(from: original.id, to: right.id)
@@ -306,6 +339,7 @@ public struct Project: Codable, Equatable, Sendable {
                 }
                 for clip in clips + overlays.map(\.clip) {
             guard let item = media.first(where: { $0.id == clip.mediaID }), item.kind != .audio,
+                  (!clip.isReversed || item.kind == .video),
                   [clip.sourceIn, clip.sourceOut, clip.speed, clip.volume, clip.exposure,
                    clip.saturation, clip.zoom, clip.fadeIn, clip.fadeOut].allSatisfy(\.isFinite),
                   clip.sourceIn >= 0, (item.kind == .image || clip.sourceOut <= item.duration + 0.01),

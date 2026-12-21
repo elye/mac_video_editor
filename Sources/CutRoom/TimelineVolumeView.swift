@@ -8,6 +8,11 @@ struct TimelineVolumeView: View {
     @State private var draftVolume: Double?
     @State private var draftPoint: VolumePoint?
 
+    private var isReversed: Bool {
+        editor.project.clips.first { $0.id == clip.id }?.isReversed
+            ?? editor.project.overlays.first { $0.id == clip.id }?.clip.isReversed
+            ?? false
+    }
     private var maximum: Double { max(2, clip.volume * ((clip.volumePoints ?? []).map(\.gain).max() ?? 1)) }
     private var displayed: AudioClip {
         var result = clip
@@ -95,7 +100,8 @@ struct TimelineVolumeView: View {
     }
 
     private func sourceTime(at horizontal: Double, width: Double) -> Double {
-        clip.sourceIn + min(1, max(0, (horizontal - 6) / max(1, width - 12))) * clip.duration
+        let progress = min(1, max(0, (horizontal - 6) / max(1, width - 12)))
+        return isReversed ? clip.sourceOut - progress * clip.duration : clip.sourceIn + progress * clip.duration
     }
 
     private func gain(at vertical: Double, height: Double) -> Double {
@@ -103,7 +109,8 @@ struct TimelineVolumeView: View {
     }
 
     private func location(time: Double, gain: Double, size: CGSize) -> CGPoint {
-        CGPoint(x: 6 + (time - clip.sourceIn) / max(0.0001, clip.duration) * max(1, size.width - 12),
+        let progress = isReversed ? (clip.sourceOut - time) / max(0.0001, clip.duration) : (time - clip.sourceIn) / max(0.0001, clip.duration)
+        return CGPoint(x: 6 + progress * max(1, size.width - 12),
                 y: 6 + (1 - displayed.volume * gain / maximum) * max(1, size.height - 12))
     }
 }
@@ -155,9 +162,14 @@ struct TimelineClipMenu: View {
                 select()
                 guard let envelope = editor.selectedEnvelope else { return }
                 let start = video ? editor.project.start(of: id) : (editor.selectedAudio?.start ?? 0)
-                let speed = video ? (editor.selectedClip?.speed ?? 1) : 1
-                let time = min(envelope.sourceOut, max(envelope.sourceIn, envelope.sourceIn + (editor.playhead - start) * speed))
-                editor.setVolumePoint(time: time, gain: envelope.envelopeGain(at: time))
+                let time: Double
+                if video, let clip = editor.selectedClip {
+                    time = clip.sourceTime(atClipTime: editor.playhead - start)
+                } else {
+                    time = envelope.sourceIn + (editor.playhead - start)
+                }
+                let boundedTime = min(envelope.sourceOut, max(envelope.sourceIn, time))
+                editor.setVolumePoint(time: boundedTime, gain: envelope.envelopeGain(at: boundedTime))
             }
             Button("Reset Volume Points", systemImage: "arrow.counterclockwise") { select(); editor.clearVolumePoints() }
         }

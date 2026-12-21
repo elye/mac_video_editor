@@ -94,22 +94,37 @@ public enum CompositionBuilder {
                                            timeRange: CMTimeRange(start: cursor, duration: duration), titleImage: makeTitle(clip, size: size), stillImage: pixels))
                 continue
             }
-            let asset = AVURLAsset(url: URL(fileURLWithPath: media.path))
+            let originalAsset = AVURLAsset(url: URL(fileURLWithPath: media.path))
+            let sourceRange = CMTimeRange(start: time(clip.sourceIn), end: time(clip.sourceOut))
+            let reversedFiles = clip.isReversed ? try await ReversedMediaCache.media(at: originalAsset.url, range: sourceRange) : nil
+            let asset = reversedFiles.map { AVURLAsset(url: $0.videoURL) } ?? originalAsset
             guard let source = try await asset.loadTracks(withMediaType: .video).first else {
                 throw ProjectError.invalid("No video track in \(media.name). Relink or reimport the media.")
             }
-            let range = CMTimeRange(start: time(clip.sourceIn), end: time(clip.sourceOut))
+            let range = reversedFiles == nil ? sourceRange : CMTimeRange(start: .zero, duration: sourceRange.duration)
             let duration = time(timing.duration)
             try videoTrack.insertTimeRange(range, of: source, at: cursor)
             videoTrack.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: duration)
             let transform = try await source.load(.preferredTransform)
             sources.append(FrameSource(trackID: videoTrack.trackID, transform: transform, clip: clip,
                                        timeRange: CMTimeRange(start: cursor, duration: duration), titleImage: makeTitle(clip, size: size)))
-            if let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first {
-                if let binding = try await insertAudio(sourceAudio, into: composition, range: range,
-                                                       at: cursor, duration: duration, owner: .main(clip.id)) {
-                    audioTracks.append(binding)
-                }
+            let audioAsset: AVURLAsset? = if let audioURL = reversedFiles?.audioURL {
+                AVURLAsset(url: audioURL)
+            } else if reversedFiles == nil {
+                originalAsset
+            } else {
+                nil
+            }
+            let audioSource: AVAssetTrack?
+            if let audioAsset {
+                audioSource = try await audioAsset.loadTracks(withMediaType: .audio).first
+            } else {
+                audioSource = nil
+            }
+            if let audioSource,
+               let binding = try await insertAudio(audioSource, into: composition, range: range,
+                                                   at: cursor, duration: duration, owner: .main(clip.id)) {
+                audioTracks.append(binding)
             }
         }
         for (index, timing) in schedule.enumerated() {
@@ -142,25 +157,43 @@ public enum CompositionBuilder {
                 overlayFrames.append(OverlayFrame(source: frame, overlay: overlay))
                 continue
             }
-            let asset = AVURLAsset(url: URL(fileURLWithPath: media.path))
+            let originalAsset = AVURLAsset(url: URL(fileURLWithPath: media.path))
+            let sourceRange = CMTimeRange(start: time(clip.sourceIn), end: time(clip.sourceOut))
+            let reversedFiles = clip.isReversed ? try await ReversedMediaCache.media(at: originalAsset.url, range: sourceRange) : nil
+            let asset = reversedFiles.map { AVURLAsset(url: $0.videoURL) } ?? originalAsset
             guard let source = try await asset.loadTracks(withMediaType: .video).first,
                   let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
                 throw ProjectError.invalid("Cannot load overlay video: \(media.name)")
             }
             let duration = time(min(overlay.duration, project.duration - overlay.start))
             let start = time(overlay.start)
-            let range = CMTimeRange(start: time(clip.sourceIn), duration: time(duration.seconds * clip.speed))
+            let visibleSourceDuration = time(duration.seconds * clip.speed)
+            let range = reversedFiles == nil
+                ? CMTimeRange(start: time(clip.sourceIn), duration: visibleSourceDuration)
+                : CMTimeRange(start: .zero, duration: visibleSourceDuration)
             try track.insertTimeRange(range, of: source, at: start)
             track.scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: duration)
             let targetSize = CGSize(width: size.width * overlay.width, height: size.height * overlay.height)
             let frame = FrameSource(trackID: track.trackID, transform: try await source.load(.preferredTransform), clip: clip,
                                     timeRange: CMTimeRange(start: start, duration: duration), titleImage: makeTitle(clip, size: targetSize))
             overlayFrames.append(OverlayFrame(source: frame, overlay: overlay))
-            if let audio = try await asset.loadTracks(withMediaType: .audio).first {
-                if let binding = try await insertAudio(audio, into: composition, range: range, at: start,
-                                                       duration: duration, owner: .overlay(overlay.id)) {
-                    audioTracks.append(binding)
-                }
+            let audioAsset: AVURLAsset? = if let audioURL = reversedFiles?.audioURL {
+                AVURLAsset(url: audioURL)
+            } else if reversedFiles == nil {
+                originalAsset
+            } else {
+                nil
+            }
+            let audioSource: AVAssetTrack?
+            if let audioAsset {
+                audioSource = try await audioAsset.loadTracks(withMediaType: .audio).first
+            } else {
+                audioSource = nil
+            }
+            if let audioSource,
+               let binding = try await insertAudio(audioSource, into: composition, range: range, at: start,
+                                                   duration: duration, owner: .overlay(overlay.id)) {
+                audioTracks.append(binding)
             }
         }
         if !overlayFrames.isEmpty {

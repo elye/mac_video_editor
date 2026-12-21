@@ -586,17 +586,26 @@ extension Project {
             throw ProjectError.invalid("Place the playhead inside the selected overlay to split it.")
         }
         let original = candidate.overlays[index]
-        let sourceTime = TimeMapping(sourceIn: original.clip.sourceIn, speed: original.clip.speed, start: original.start).sourceTime(atProjectTime: time)
+        let mapping = TimeMapping(sourceIn: original.clip.sourceIn, speed: original.clip.speed, start: original.start,
+                                  sourceOut: original.clip.sourceOut, reversed: original.clip.isReversed)
+        let sourceTime = mapping.sourceTime(atProjectTime: time)
         let frames = original.clip.splitFraming(at: sourceTime)
         var right = original
         right.clip.id = UUID()
         right.start = time
-        right.clip.sourceIn = sourceTime
+        if original.clip.isReversed {
+            right.clip.sourceOut = sourceTime
+            right.clip.framingKeyframes = frames.left
+            candidate.overlays[index].clip.sourceIn = sourceTime
+            candidate.overlays[index].clip.framingKeyframes = frames.right
+        } else {
+            right.clip.sourceIn = sourceTime
+            right.clip.framingKeyframes = frames.right
+            candidate.overlays[index].clip.sourceOut = sourceTime
+            candidate.overlays[index].clip.framingKeyframes = frames.left
+        }
         right.clip.fadeIn = 0
-        right.clip.framingKeyframes = frames.right
-        candidate.overlays[index].clip.sourceOut = sourceTime
         candidate.overlays[index].clip.fadeOut = 0
-        candidate.overlays[index].clip.framingKeyframes = frames.left
         candidate.overlays.insert(right, at: index + 1)
         candidate.copyLyrics(from: id, to: right.id)
         try candidate.validate()

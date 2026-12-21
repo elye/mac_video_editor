@@ -108,6 +108,77 @@ final class MediaTests: XCTestCase {
     }
 
     @MainActor
+    func testReverseVideoAndAudioRespectTheSelectedTrim() async throws {
+        let directory = try temporaryDirectory()
+        let videoURL = directory.appendingPathComponent("moving.mov")
+        try await DemoMedia.create(at: videoURL, seconds: 2, width: 320, height: 180)
+        let audioURL = directory.appendingPathComponent("rising-tone.wav")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let tone = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 96_000)!
+        tone.frameLength = 96_000
+        for index in 0..<Int(tone.frameLength) {
+            let amplitude = Double(index) / Double(tone.frameLength)
+            tone.floatChannelData![0][index] = Float(sin(Double(index) * 440 * 2 * .pi / 48_000) * amplitude * 0.5)
+        }
+        try AVAudioFile(forWriting: audioURL, settings: format.settings).write(from: tone)
+        let source = AVURLAsset(url: videoURL)
+        let audio = AVURLAsset(url: audioURL)
+        let combined = AVMutableComposition()
+        let videoTrack = try XCTUnwrap(combined.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid))
+        let audioTrack = try XCTUnwrap(combined.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid))
+        let sourceVideos = try await source.loadTracks(withMediaType: .video)
+        let sourceAudios = try await audio.loadTracks(withMediaType: .audio)
+        let sourceVideo = try XCTUnwrap(sourceVideos.first)
+        let sourceAudio = try XCTUnwrap(sourceAudios.first)
+        try videoTrack.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(seconds: 2, preferredTimescale: 600)), of: sourceVideo, at: .zero)
+        try audioTrack.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(seconds: 2, preferredTimescale: 600)), of: sourceAudio, at: .zero)
+        let combinedURL = directory.appendingPathComponent("combined.mov")
+        let fixtureExport = try XCTUnwrap(AVAssetExportSession(asset: combined, presetName: AVAssetExportPresetPassthrough))
+        fixtureExport.outputURL = combinedURL
+        fixtureExport.outputFileType = .mov
+        await fixtureExport.export()
+        XCTAssertEqual(fixtureExport.status, .completed, fixtureExport.error?.localizedDescription ?? "Could not create test media")
+
+        let trim = CMTimeRange(start: CMTime(seconds: 0.25, preferredTimescale: 600), end: CMTime(seconds: 1.75, preferredTimescale: 600))
+        let reversed = try await ReversedMediaCache.media(at: combinedURL, range: trim)
+        let reversedAudio = try AVAudioFile(forReading: XCTUnwrap(reversed.audioURL))
+        let samples = AVAudioPCMBuffer(pcmFormat: reversedAudio.processingFormat, frameCapacity: AVAudioFrameCount(reversedAudio.length))!
+        try reversedAudio.read(into: samples)
+        let channel = try XCTUnwrap(samples.floatChannelData).pointee
+        func meanAbsolute(_ range: Range<Int>) -> Double {
+            range.reduce(0) { $0 + abs(Double(channel[$1])) } / Double(range.count)
+        }
+        XCTAssertGreaterThan(meanAbsolute(0..<4000), meanAbsolute((Int(samples.frameLength) - 4000)..<Int(samples.frameLength)) * 4,
+                             "Reversed audio should begin with the source trim's loud end")
+
+        var project = Project()
+        let media = MediaItem(name: "Combined", path: combinedURL.path, duration: 2, kind: .video)
+        project.media = [media]
+        var clip = Clip(mediaID: media.id, sourceOut: 1.75)
+        clip.sourceIn = 0.25
+        clip.speed = 1.5
+        clip.isReversed = true
+        project.clips = [clip]
+        let bundle = try await CompositionBuilder.build(project, renderScale: 1.0 / 6)
+        let rendered = AVAssetImageGenerator(asset: bundle.composition)
+        rendered.videoComposition = bundle.videoComposition
+        let sourceFrames = AVAssetImageGenerator(asset: AVURLAsset(url: combinedURL))
+        let first = try await rendered.image(at: CMTime(seconds: 0.05, preferredTimescale: 600)).image
+        let last = try await rendered.image(at: CMTime(seconds: 0.95, preferredTimescale: 600)).image
+        let sourceAtEnd = try await sourceFrames.image(at: CMTime(seconds: 1.65, preferredTimescale: 600)).image
+        let sourceAtStart = try await sourceFrames.image(at: CMTime(seconds: 0.35, preferredTimescale: 600)).image
+        func imageDifference(_ lhs: CGImage, _ rhs: CGImage) -> Double {
+            let left = rgba(lhs)
+            let right = rgba(rhs)
+            return zip(left, right).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(left.count)
+        }
+        XCTAssertLessThan(imageDifference(first, sourceAtEnd), imageDifference(first, sourceAtStart),
+                          "The reversed clip should start near the selected source range's end")
+        XCTAssertLessThan(imageDifference(last, sourceAtStart), imageDifference(last, sourceAtEnd),
+                          "The reversed clip should finish near the selected source range's start")
+    }
+
+    @MainActor
     func testRangeInsertionSaveReopenAndRenderedBoundaries() async throws {
         let directory = try temporaryDirectory()
         let source = directory.appendingPathComponent("source.mov")

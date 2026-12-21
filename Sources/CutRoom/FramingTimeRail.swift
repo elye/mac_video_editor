@@ -50,13 +50,15 @@ struct FramingTimeRail: View {
                     Circle().fill(editor.selectedFramingID == point.id ? Color.yellow : studioAccent)
                         .overlay(Circle().stroke(linked ? Color.white : Color.clear, lineWidth: 2))
                         .frame(width: min(10, hitWidth), height: 10).frame(width: hitWidth, height: 28).contentShape(Rectangle())
-                        .offset(x: min(1, max(0, (time - clip.sourceIn) / (clip.sourceOut - clip.sourceIn))) * width)
+                        .offset(x: min(1, max(0, clip.clipTime(atSourceTime: time) / max(0.0001, clip.duration))) * width)
                         .zIndex(abs(point.time - clip.sourceOut) < 0.000001 ? 1 : 0)
                         .gesture(DragGesture(minimumDistance: 0)
                             .onChanged { value in
                                 guard abs(value.translation.width) > 3, let range = moveRange(point) else { return }
                                 draggingID = point.id
-                                draggingTime = min(range.upperBound, max(range.lowerBound, point.time + value.translation.width / max(1, width) * (clip.sourceOut - clip.sourceIn)))
+                                let clipTime = clip.clipTime(atSourceTime: point.time) + value.translation.width / max(1, width) * clip.duration
+                                let sourceTime = clip.sourceTime(atClipTime: clipTime)
+                                draggingTime = min(range.upperBound, max(range.lowerBound, sourceTime))
                             }
                             .onEnded { _ in
                                 if draggingID == point.id, let time = draggingTime {
@@ -64,14 +66,15 @@ struct FramingTimeRail: View {
                                 } else { select(point) }
                                 draggingID = nil; draggingTime = nil
                             })
-                        .help("\(linkLabel ?? "Frame") at \(timecode((time - clip.sourceIn) / clip.speed)). Drag to move; endpoints stay fixed.")
-                        .accessibilityElement().accessibilityLabel("\(linkLabel ?? "Framing point") at \(timecode((time - clip.sourceIn) / clip.speed))")
+                        .help("\(linkLabel ?? "Frame") at \(timecode(clip.clipTime(atSourceTime: time))). Drag to move; endpoints stay fixed.")
+                        .accessibilityElement().accessibilityLabel("\(linkLabel ?? "Framing point") at \(timecode(clip.clipTime(atSourceTime: time)))")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { select(point) }
                         .accessibilityAdjustableAction { direction in
                             guard let range = moveRange(point) else { return }
+                            let clipTime = clip.clipTime(atSourceTime: point.time) + (direction == .increment ? 0.1 : -0.1)
                             editor.moveFramingPoint(clip.id, keyframeID: point.id,
-                                                    time: min(range.upperBound, max(range.lowerBound, point.time + (direction == .increment ? 0.1 : -0.1) * clip.speed)))
+                                                    time: min(range.upperBound, max(range.lowerBound, clip.sourceTime(atClipTime: clipTime))))
                         }
                 }
             }.frame(width: max(0, geometry.size.width), height: geometry.size.height, alignment: .leading)

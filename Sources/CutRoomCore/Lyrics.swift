@@ -96,6 +96,7 @@ public struct LyricSource: Sendable {
     public let sourceIn: Double
     public let sourceOut: Double
     public let speed: Double
+    public let reversed: Bool
 }
 
 public struct TimedLyric: Sendable {
@@ -109,18 +110,21 @@ public struct TimedLyric: Sendable {
 
 extension Project {
     public var lyricSources: [LyricSource] {
-        schedule.map { LyricSource(clipID: $0.clip.id, mediaID: $0.clip.mediaID, start: $0.start, sourceIn: $0.clip.sourceIn, sourceOut: $0.clip.sourceOut, speed: $0.clip.speed) }
-        + audio.map { LyricSource(clipID: $0.id, mediaID: $0.mediaID, start: $0.start, sourceIn: $0.sourceIn, sourceOut: $0.sourceOut, speed: 1) }
-        + overlays.map { LyricSource(clipID: $0.id, mediaID: $0.clip.mediaID, start: $0.start, sourceIn: $0.clip.sourceIn, sourceOut: $0.clip.sourceOut, speed: $0.clip.speed) }
+        schedule.map { LyricSource(clipID: $0.clip.id, mediaID: $0.clip.mediaID, start: $0.start, sourceIn: $0.clip.sourceIn, sourceOut: $0.clip.sourceOut, speed: $0.clip.speed, reversed: $0.clip.isReversed) }
+        + audio.map { LyricSource(clipID: $0.id, mediaID: $0.mediaID, start: $0.start, sourceIn: $0.sourceIn, sourceOut: $0.sourceOut, speed: 1, reversed: false) }
+        + overlays.map { LyricSource(clipID: $0.id, mediaID: $0.clip.mediaID, start: $0.start, sourceIn: $0.clip.sourceIn, sourceOut: $0.clip.sourceOut, speed: $0.clip.speed, reversed: $0.clip.isReversed) }
     }
 
     public var timedLyrics: [TimedLyric] {
         lyrics.filter(\.enabled).flatMap { track -> [TimedLyric] in
             guard let source = lyricSources.first(where: { $0.clipID == track.clipID }) else { return [] }
-            let mapping = TimeMapping(sourceIn: source.sourceIn, speed: source.speed, start: source.start)
+            let mapping = TimeMapping(sourceIn: source.sourceIn, speed: source.speed, start: source.start,
+                                       sourceOut: source.sourceOut, reversed: source.reversed)
             return track.cues.compactMap { cue in
-                let start = max(0, mapping.projectTime(atSourceTime: max(cue.start, source.sourceIn)))
-                let end = min(duration, mapping.projectTime(atSourceTime: min(cue.end, source.sourceOut)))
+                let first = mapping.projectTime(atSourceTime: max(cue.start, source.sourceIn))
+                let last = mapping.projectTime(atSourceTime: min(cue.end, source.sourceOut))
+                let start = max(0, min(first, last))
+                let end = min(duration, max(first, last))
                 guard end > start else { return nil }
                 return TimedLyric(trackID: track.id, cue: cue, start: start, end: end, position: track.position, fontScale: track.fontScale)
             }

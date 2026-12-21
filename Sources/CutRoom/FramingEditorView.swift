@@ -18,7 +18,7 @@ struct FramingEditorView: View {
         return clip.visibleFramingKeyframes
     }
     private var selected: FramingKeyframe? { points.first { $0.id == editor.selectedFramingID } }
-    private var sourceTime: Double { selected?.time ?? ((clip?.sourceIn ?? 0) + cursor * (clip?.speed ?? 1)) }
+    private var sourceTime: Double { selected?.time ?? clip?.sourceTime(atClipTime: cursor) ?? 0 }
     private var pose: FramingTransform { draft ?? selected?.transform ?? clip?.framingTransform(at: sourceTime) ?? FramingTransform() }
     private var imageKey: String {
         if let clip, editor.media(clip.mediaID)?.kind == .image { return clip.mediaID.uuidString }
@@ -53,18 +53,18 @@ struct FramingEditorView: View {
                             Text(timecode(cursor)).monospacedDigit().frame(width: 72)
                             FramingTimeRail(editor: editor, clip: clip, cursor: cursor, select: { point in
                                 editor.selectedFramingID = point.id
-                                cursor = (point.time - clip.sourceIn) / clip.speed
+                                cursor = clip.clipTime(atSourceTime: point.time)
                                 editor.seekFraming(clipID, sourceTime: point.time)
                             }, seek: { seconds in
                                 cursor = seconds
                                 editor.selectedFramingID = nil
-                                editor.seekFraming(clipID, sourceTime: clip.sourceIn + seconds * clip.speed)
+                                editor.seekFraming(clipID, sourceTime: clip.sourceTime(atClipTime: seconds))
                             })
                             Text(timecode(clip.duration)).monospacedDigit()
                         }.font(.caption)
                         HStack {
-                            Button("Start") { selectBoundary(at: clip.sourceIn) }
-                            Button("End") { selectBoundary(at: clip.sourceOut) }
+                            Button("Start") { selectBoundary(at: clip.isReversed ? clip.sourceOut : clip.sourceIn) }
+                            Button("End") { selectBoundary(at: clip.isReversed ? clip.sourceIn : clip.sourceOut) }
                             Spacer()
                             Button { addFrame() } label: { Label("Add Frame Here", systemImage: "plus.diamond") }
                         }
@@ -81,13 +81,13 @@ struct FramingEditorView: View {
         .onAppear {
             guard let clip else { return }
             cursor = min(clip.duration, max(0, (editor.playhead - editor.visualStart(clipID))))
-            if let selected { cursor = (selected.time - clip.sourceIn) / clip.speed }
+            if let selected { cursor = clip.clipTime(atSourceTime: selected.time) }
         }
         .onChange(of: selected?.id) { _, _ in draft = nil }
         .onChange(of: selected?.transform) { _, _ in draft = nil }
         .onChange(of: selected?.time) { _, time in
             guard let time, let clip else { return }
-            cursor = (time - clip.sourceIn) / clip.speed
+            cursor = clip.clipTime(atSourceTime: time)
             editor.seekFraming(clipID, sourceTime: time)
         }
         .task(id: imageKey) { await loadImage() }
@@ -127,17 +127,17 @@ struct FramingEditorView: View {
                 ForEach(points) { point in
                     Button {
                         editor.selectedFramingID = point.id
-                        if let clip { cursor = (point.time - clip.sourceIn) / clip.speed }
+                        if let clip { cursor = clip.clipTime(atSourceTime: point.time) }
                         editor.seekFraming(clipID, sourceTime: point.time)
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: editor.project.framingLinkPeerCount(clipID: clipID, keyframeID: point.id) > 0 ? "link" : "diamond.fill")
-                            Text(timecode((point.time - (clip?.sourceIn ?? 0)) / (clip?.speed ?? 1)))
+                            Text(timecode(clip?.clipTime(atSourceTime: point.time) ?? 0))
                             if let clip, let label = editor.framingLinkLabel(clip, point: point) {
                                 Text(label).font(.caption2)
                             }
                         }.padding(8).background(selected?.id == point.id ? studioAccent.opacity(0.25) : Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
-                    }.buttonStyle(.plain).accessibilityLabel("Select framing keyframe at \(timecode((point.time - (clip?.sourceIn ?? 0)) / (clip?.speed ?? 1)))")
+                    }                    .buttonStyle(.plain).accessibilityLabel("Select framing keyframe at \(timecode(clip?.clipTime(atSourceTime: point.time) ?? 0))")
                         .accessibilityValue(clip.flatMap { editor.framingLinkLabel($0, point: point) } ?? "Not linked")
                 }
             }
@@ -149,10 +149,10 @@ struct FramingEditorView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(editor.media(clip.mediaID)?.name ?? "Clip").font(.headline).lineLimit(2)
             if let point = selected {
-                Text(abs(point.time - clip.sourceIn) < 0.000001 ? "Start frame" : (abs(point.time - clip.sourceOut) < 0.000001 ? "End frame" : "Intermediate frame"))
+                Text(abs(point.time - (clip.isReversed ? clip.sourceOut : clip.sourceIn)) < 0.000001 ? "Start frame" : (abs(point.time - (clip.isReversed ? clip.sourceIn : clip.sourceOut)) < 0.000001 ? "End frame" : "Intermediate frame"))
                     .font(.subheadline).foregroundStyle(studioAccent)
-                FramingNumberControl(title: "Time (s)", value: (point.time - clip.sourceIn) / clip.speed, range: 0...clip.duration, slider: false) { seconds in
-                    editor.setFramingKeyframe(clipID, id: point.id, time: clip.sourceIn + seconds * clip.speed, transform: point.transform)
+                FramingNumberControl(title: "Time (s)", value: clip.clipTime(atSourceTime: point.time), range: 0...clip.duration, slider: false) { seconds in
+                    editor.setFramingKeyframe(clipID, id: point.id, time: clip.sourceTime(atClipTime: seconds), transform: point.transform)
                 }.disabled(abs(point.time - clip.sourceIn) < 0.000001 || abs(point.time - clip.sourceOut) < 0.000001)
                 transformControl("Horizontal (%)", keyPath: \.centerX, range: 0...100, scale: 100)
                 transformControl("Vertical (%)", keyPath: \.centerY, range: 0...100, scale: 100)
@@ -203,14 +203,14 @@ struct FramingEditorView: View {
 
     private func addFrame() {
         guard let clip else { return }
-        let time = clip.sourceIn + cursor * clip.speed
+        let time = clip.sourceTime(atClipTime: cursor)
         editor.selectedFramingID = editor.setFramingKeyframe(clipID, time: time, transform: clip.framingTransform(at: time))
     }
 
     private func selectBoundary(at time: Double) {
         guard let clip else { return }
         editor.selectedFramingID = editor.setFramingKeyframe(clipID, time: time, transform: clip.framingTransform(at: time))
-        cursor = (time - clip.sourceIn) / clip.speed
+        cursor = clip.clipTime(atSourceTime: time)
         editor.seekFraming(clipID, sourceTime: time)
     }
 

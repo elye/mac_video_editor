@@ -82,6 +82,36 @@ final class ProjectTests: XCTestCase {
         try project.validate()
     }
 
+    func testReverseTrimRoundTripsAndOldProjectsDefaultToForward() throws {
+        var project = fixture()
+        project.clips[0].isReversed = true
+        let encoded = try JSONEncoder().encode(project)
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: encoded), project)
+
+        var oldDocument = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        oldDocument["version"] = 17
+        var clips = try XCTUnwrap(oldDocument["clips"] as? [[String: Any]])
+        clips[0].removeValue(forKey: "isReversed")
+        oldDocument["clips"] = clips
+        let oldProject = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: oldDocument))
+        XCTAssertFalse(oldProject.clips[0].isReversed)
+    }
+
+    func testReverseSplitKeepsTimelineOrderAndSourceRanges() throws {
+        var project = fixture()
+        project.clips[0].sourceIn = 1
+        project.clips[0].sourceOut = 9
+        project.clips[0].speed = 2
+        project.clips[0].isReversed = true
+        try project.split(at: 1.5)
+        XCTAssertEqual(project.clips.map(\.sourceIn), [6, 1])
+        XCTAssertEqual(project.clips.map(\.sourceOut), [9, 6])
+        XCTAssertEqual(project.clips.map(\.isReversed), [true, true])
+        XCTAssertEqual(project.schedule[0].clip.sourceOut, 9)
+        XCTAssertEqual(project.schedule[1].clip.sourceOut, 6)
+        try project.validate()
+    }
+
     func testRangeInsertionPreservesRetimingTransitionsAndSourceAnchors() throws {
         var project = fixture()
         project.clips[0].sourceIn = 2

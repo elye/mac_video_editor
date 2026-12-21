@@ -279,13 +279,22 @@ struct ClipStrip: View {
             .help(leading ? "Trim start" : "Trim end")
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("timeline"))
                 .onChanged { value in
-                    if trimOrigin == nil { trimOrigin = leading ? clip.sourceIn : clip.sourceOut }
-                    let position = (trimOrigin ?? 0) + value.translation.width / pixelsPerSecond * clip.speed
+                    if trimOrigin == nil {
+                        trimOrigin = leading ? (clip.isReversed ? clip.sourceOut : clip.sourceIn) : (clip.isReversed ? clip.sourceIn : clip.sourceOut)
+                    }
+                    let direction = clip.isReversed ? -1.0 : 1.0
+                    let position = (trimOrigin ?? 0) + value.translation.width / pixelsPerSecond * clip.speed * direction
                     if editor.media(clip.mediaID)?.kind == .image {
                         let duration = leading ? (clip.sourceOut - position) / clip.speed : (position - clip.sourceIn) / clip.speed
                         pictureDurationDraft = max(0.05, duration)
                     } else if leading {
-                        editor.updateClip(\.sourceIn, max(0, min(position, clip.sourceOut - 0.05)), label: "Trim start")
+                        if clip.isReversed {
+                            editor.updateClip(\.sourceOut, max(clip.sourceIn + 0.05, min(position, editor.media(clip.mediaID)?.duration ?? clip.sourceOut)), label: "Trim start")
+                        } else {
+                            editor.updateClip(\.sourceIn, max(0, min(position, clip.sourceOut - 0.05)), label: "Trim start")
+                        }
+                    } else if clip.isReversed {
+                        editor.updateClip(\.sourceIn, max(0, min(position, clip.sourceOut - 0.05)), label: "Trim end")
                     } else {
                         editor.updateClip(\.sourceOut, max(clip.sourceIn + 0.05, min(position, editor.media(clip.mediaID)?.duration ?? clip.sourceOut)), label: "Trim end")
                     }
@@ -306,7 +315,12 @@ private struct OverlayTimelineStrip: View {
 
     private var visibleEnvelope: AudioClip {
         var result = overlay.clip.audioEnvelope
-        result.sourceOut = result.sourceIn + min(overlay.duration, max(0.001, editor.project.duration - overlay.start)) * overlay.clip.speed
+        let visibleSourceDuration = min(overlay.duration, max(0.001, editor.project.duration - overlay.start)) * overlay.clip.speed
+        if overlay.clip.isReversed {
+            result.sourceIn = max(overlay.clip.sourceIn, overlay.clip.sourceOut - visibleSourceDuration)
+        } else {
+            result.sourceOut = result.sourceIn + visibleSourceDuration
+        }
         return result
     }
 
@@ -361,7 +375,7 @@ private struct OverlayTimelineStrip: View {
                         Label(overlay.clip.volume == 0 ? "Unmute" : "Mute", systemImage: overlay.clip.volume == 0 ? "speaker.wave.2" : "speaker.slash")
                     }
                     Button("Add Volume Point at Playhead") {
-                        selected { editor.setVolumePoint(time: overlay.clip.sourceIn + (editor.playhead - overlay.start) * overlay.clip.speed, gain: 1) }
+                        selected { editor.setVolumePoint(time: overlay.clip.sourceTime(atClipTime: editor.playhead - overlay.start), gain: 1) }
                     }
                 }
                 Divider()

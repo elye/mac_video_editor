@@ -28,7 +28,7 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 2. Click a thumbnail to preview the source. Use its plus button or drag it to the timeline to add it. The **Timeline** button returns from source preview to the edited movie.
 3. Select a timeline clip. Drag its yellow edges or edit In/Out in the inspector to trim. Scrub the ruler, then use the scissors or Command-B to split.
 4. Drag clips before another clip to reorder, or use the arrow buttons. Duplicate with Command-D; delete with the trash button or Command-Delete. Undo/redo use Command-Z / Shift-Command-Z.
-5. Adjust speed, exposure, saturation, look, centered zoom, title, source volume, mute, and fades in the inspector. Use the inspector's settings icon to edit the project name and canvas format.
+5. Adjust speed, exposure, saturation, look, centered zoom, title, source volume, mute, and fades in the inspector. Toggle **Reverse video and audio** to play just the selected video clip backward, including its source audio. Use the inspector's settings icon to edit the project name and canvas format.
 6. Add audio from the library. Each audio item has independent start, source trim, volume, and fades. Drag its timeline block to move it. With main video, audio is clipped to that video's duration. Without main video, the longest audio/overlay end determines duration and a local black video canvas is created. Music-only projects export as MP4 videos, not standalone audio files.
 7. Save with Command-S. A `.cutroom` package contains a versioned project document and copies of all imported media, including unused library items. Open packages with Command-O or Finder.
 8. Export with Command-E, choose a preset or custom settings, then choose a destination. MP4 and MOV exports use the same effects and audio mix as preview, with selectable resolution, framing, bitrate, and frame rate. Export progress and cancellation are available.
@@ -118,7 +118,7 @@ Transitions overlap the selected clip ranges and shorten the movie: two five-sec
 
 Source audio supports equal-power crossfade, linear crossfade, or a switch at the overlap midpoint. Equal-power mixing can increase peaks for correlated loud signals; it is not a limiter. Clip titles and existing fades participate in the rendered transition. Preview is single-pass; looping, batch application, favorites, and additional transition families remain planned.
 
-Existing version-1 through version-8 projects open automatically with an empty Text track. Older titles retain their original motion and effect timing. Saved projects use **version 17** and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
+Existing version-1 through version-8 projects open automatically with an empty Text track. Older titles retain their original motion and effect timing. Saved projects use **version 18** and cannot be opened by older builds. Use **Save Project As** to retain an old-format original when needed.
 
 ## Offline Automatic Lyrics
 

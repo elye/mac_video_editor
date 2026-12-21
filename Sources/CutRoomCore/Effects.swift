@@ -224,7 +224,8 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
             image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             image = image.transformed(by: CGAffineTransform(translationX: (bounds.width - image.extent.width) / 2, y: (bounds.height - image.extent.height) / 2))
         } else {
-            let mapping = TimeMapping(sourceIn: source.clip.sourceIn, speed: source.clip.speed, start: source.timeRange.start.seconds)
+            let mapping = TimeMapping(sourceIn: source.clip.sourceIn, speed: source.clip.speed, start: source.timeRange.start.seconds,
+                                      sourceOut: source.clip.sourceOut, reversed: source.clip.isReversed)
             let pose = source.clip.framingTransform(at: mapping.sourceTime(atProjectTime: time.seconds))
             image = FramingRenderer.apply(pose, to: image, bounds: bounds, fill: fill)
         }

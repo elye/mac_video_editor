@@ -7,6 +7,13 @@ struct VolumeEnvelopeView: View {
     @State private var selectedID: UUID?
     @State private var draft: VolumePoint?
 
+    private var visualClip: Clip? {
+        if let clip = editor.selectedClip, clip.id == self.clip.id { return clip }
+        if let clip = editor.selectedOverlay?.clip, clip.id == self.clip.id { return clip }
+        return nil
+    }
+    private var isReversed: Bool { visualClip?.isReversed ?? false }
+
     private var displayedClip: AudioClip {
         var result = clip
         if let draft, let index = result.volumePoints?.firstIndex(where: { $0.id == draft.id }) {
@@ -92,7 +99,7 @@ struct VolumeEnvelopeView: View {
                                         if let draft { editor.setVolumePoint(draft.id, time: draft.time, gain: draft.gain) }
                                         draft = nil
                                     })
-                                .accessibilityLabel(Text("Volume point at \(point.time - clip.sourceIn, specifier: "%.2f") seconds, \(point.gain * 100, specifier: "%.0f") percent"))
+                                .accessibilityLabel(Text("Volume point at \(isReversed ? clip.sourceOut - point.time : point.time - clip.sourceIn, specifier: "%.2f") seconds, \(point.gain * 100, specifier: "%.0f") percent"))
                                 .accessibilityAddTraits(.isButton)
                                 .accessibilityAction { selectedID = point.id }
     }
@@ -107,9 +114,10 @@ struct VolumeEnvelopeView: View {
             HStack {
                 Button {
                     let start = editor.selectedClip.map { editor.project.start(of: $0.id) } ?? editor.selectedOverlay?.start ?? clip.start
-                    let speed = editor.selectedClip?.speed ?? editor.selectedOverlay?.clip.speed ?? 1
-                    let sourceTime = clip.sourceIn + min(clip.duration, max(0, (editor.playhead - start) * speed))
-                    selectedID = editor.setVolumePoint(time: sourceTime, gain: clip.envelopeGain(at: sourceTime))
+                    let localTime = max(0, editor.playhead - start)
+                    let sourceTime = visualClip?.sourceTime(atClipTime: localTime)
+                        ?? clip.sourceIn + min(clip.duration, localTime)
+                    selectedID = editor.setVolumePoint(time: min(clip.sourceOut, max(clip.sourceIn, sourceTime)), gain: clip.envelopeGain(at: sourceTime))
                 } label: { Label("Add Point", systemImage: "plus") }
                     .help("Add a volume point at the playhead")
                 Spacer()
@@ -121,9 +129,10 @@ struct VolumeEnvelopeView: View {
             }
             if let selected {
                 LabeledContent("Point time (s)") {
-                    TextField("Point time", value: Binding(get: { selected.time - clip.sourceIn }, set: {
+                    TextField("Point time", value: Binding(get: { isReversed ? clip.sourceOut - selected.time : selected.time - clip.sourceIn }, set: {
                         guard $0.isFinite else { return }
-                        editor.setVolumePoint(selected.id, time: clip.sourceIn + min(clip.duration, max(0, $0)), gain: selected.gain)
+                        let offset = min(clip.duration, max(0, $0))
+                        editor.setVolumePoint(selected.id, time: isReversed ? clip.sourceOut - offset : clip.sourceIn + offset, gain: selected.gain)
                     }), format: .number.precision(.fractionLength(3))).frame(width: 72)
                 }
                 LabeledContent("Point level (%)") {
@@ -140,12 +149,13 @@ struct VolumeEnvelopeView: View {
     private func point(at location: CGPoint, size: CGSize) -> VolumePoint {
         let progress = min(1, max(0, (location.x - 7) / max(1, size.width - 14)))
         let gain = 2 * (1 - min(1, max(0, (location.y - 7) / max(1, size.height - 14))))
-        return VolumePoint(time: clip.sourceIn + progress * clip.duration, gain: gain)
+        let time = isReversed ? clip.sourceOut - progress * clip.duration : clip.sourceIn + progress * clip.duration
+        return VolumePoint(time: time, gain: gain)
     }
 
     private func location(time: Double, gain: Double, size: CGSize) -> CGPoint {
-        CGPoint(x: 7 + (time - clip.sourceIn) / max(0.0001, clip.duration) * (size.width - 14),
-                y: 7 + (1 - gain / 2) * (size.height - 14))
+        let progress = isReversed ? (clip.sourceOut - time) / max(0.0001, clip.duration) : (time - clip.sourceIn) / max(0.0001, clip.duration)
+        return CGPoint(x: 7 + progress * (size.width - 14), y: 7 + (1 - gain / 2) * (size.height - 14))
     }
 }
 

@@ -120,7 +120,11 @@ private struct LyricLineRow: View {
             TextField("Lyric text", text: $draft.text, axis: .vertical).lineLimit(1...4)
             ToolButton(title: "Apply line changes", symbol: "checkmark") { editor.updateLyricCue(draft, for: clipID) }.disabled(draft == cue)
             ToolButton(title: "Seek to line", symbol: "play.fill") {
-                if let source = editor.project.lyricSources.first(where: { $0.clipID == clipID }) { editor.seek(source.start + (cue.start - source.sourceIn) / source.speed) }
+                if let source = editor.project.lyricSources.first(where: { $0.clipID == clipID }) {
+                    let mapping = TimeMapping(sourceIn: source.sourceIn, speed: source.speed, start: source.start,
+                                              sourceOut: source.sourceOut, reversed: source.reversed)
+                    editor.seek(mapping.projectTime(atSourceTime: source.reversed ? cue.end : cue.start))
+                }
             }
             ToolButton(title: "Delete lyric line", symbol: "trash") {
                 editor.edit("Delete lyric line") { project in
