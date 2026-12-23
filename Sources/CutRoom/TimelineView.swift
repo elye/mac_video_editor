@@ -1,28 +1,141 @@
+import AppKit
 import SwiftUI
 import CutRoomCore
 
 struct TimelineView: View {
     @ObservedObject var editor: EditorStore
+    @Environment(\.displayScale) private var displayScale
     @State private var pixelsPerSecond = 65.0
     @State private var isFileDropTarget = false
+    @State private var clipEdgeFrames: [ClipScrollTarget: CGRect] = [:]
+
+    enum ClipScrollTarget: Hashable {
+        case clip(UUID)
+        case leadingEdge(UUID)
+        case trailingEdge(UUID)
+    }
+
+    private struct ClipEdgeFrameKey: PreferenceKey {
+        static var defaultValue: [ClipScrollTarget: CGRect] = [:]
+
+        static func reduce(value: inout [ClipScrollTarget: CGRect], nextValue: () -> [ClipScrollTarget: CGRect]) {
+            value.merge(nextValue()) { _, new in new }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             toolbar
             Divider()
             GeometryReader { geometry in
-                ScrollView([.horizontal, .vertical]) {
-                    let textEnd = editor.project.textClips.map { $0.start + $0.duration }.max() ?? 0
-                    let width = max(geometry.size.width - 90, max(textEnd, editor.project.duration) * pixelsPerSecond + 120)
-                    let rows = TextTimelineTrack.rows(for: editor.project.textClips)
-                    let textHeight = Double(max(1, rows.count)) * TextTimelineTrack.rowHeight
-                    HStack(alignment: .top, spacing: 0) {
-                        laneLabels(textTrackHeight: textHeight)
-                        timelineLanes(width: width, textRows: rows, textTrackHeight: textHeight)
+                ScrollViewReader { proxy in
+                    ScrollView([.horizontal, .vertical]) {
+                        let textEnd = editor.project.textClips.map { $0.start + $0.duration }.max() ?? 0
+                        let width = max(geometry.size.width - 90, max(textEnd, editor.project.duration) * pixelsPerSecond + 120)
+                        let rows = TextTimelineTrack.rows(for: editor.project.textClips)
+                        let textHeight = Double(max(1, rows.count)) * TextTimelineTrack.rowHeight
+                        HStack(alignment: .top, spacing: 0) {
+                            laneLabels(textTrackHeight: textHeight)
+                            timelineLanes(width: width, textRows: rows, textTrackHeight: textHeight)
+                        }
                     }
+                    .coordinateSpace(name: "timelineViewport")
+                    .onPreferenceChange(ClipEdgeFrameKey.self) { clipEdgeFrames = $0 }
+                    .background(TimelineKeyboardShortcuts(editor: editor) { target in
+                        // Scroll positions are rounded to the nearest display pixel.
+                        let pixelRounding = 0.5 / max(displayScale, 1) + 1e-6
+                        if let frame = clipEdgeFrames[target],
+                           frame.minX >= -pixelRounding, frame.maxX <= geometry.size.width + pixelRounding,
+                           frame.maxY > 0, frame.minY < geometry.size.height {
+                            return false
+                        }
+                        proxy.scrollTo(target)
+                        return true
+                    })
                 }
             }
         }.disabled(editor.locked)
+    }
+
+    struct TimelineKeyboardShortcuts: NSViewRepresentable {
+        let editor: EditorStore
+        let revealClip: (ClipScrollTarget) -> Bool
+
+        func makeNSView(context: Context) -> Surface {
+            let view = Surface()
+            view.editor = editor
+            view.revealClip = revealClip
+            return view
+        }
+
+        func updateNSView(_ view: Surface, context: Context) {
+            view.editor = editor
+            view.revealClip = revealClip
+        }
+
+        final class Surface: NSView {
+            weak var editor: EditorStore?
+            var revealClip: ((ClipScrollTarget) -> Bool)?
+            var boundaryAlert = { NSSound.beep() }
+            private var monitor: Any?
+            private var timelineActive = false
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                if let monitor {
+                    NSEvent.removeMonitor(monitor)
+                    self.monitor = nil
+                }
+                guard window != nil else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+                    guard let self else { return event }
+                    return self.handle(event)
+                }
+            }
+
+            deinit {
+                if let monitor { NSEvent.removeMonitor(monitor) }
+            }
+
+            func handle(_ event: NSEvent) -> NSEvent? {
+                guard let window, event.window === window, window.attachedSheet == nil,
+                      NSApp.modalWindow == nil, let editor, !editor.locked else { return event }
+
+                if event.type == .leftMouseDown {
+                    timelineActive = bounds.contains(convert(event.locationInWindow, from: nil))
+                    if timelineActive,
+                       window.firstResponder is NSTextView || window.firstResponder is NSTextField {
+                        window.makeFirstResponder(nil)
+                    }
+                    return event
+                }
+
+                guard !(window.firstResponder is NSTextView), !(window.firstResponder is NSTextField),
+                      event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return event }
+                switch event.keyCode {
+                case 49:
+                    guard !editor.isBuilding, editor.player.currentItem != nil else { return event }
+                    if !event.isARepeat { editor.togglePlayback() }
+                    return nil
+                case 51, 117:
+                    guard editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedOverlay != nil ||
+                            editor.selectedText != nil || editor.selectedTransition != nil else { return event }
+                    if !event.isARepeat { editor.deleteSelection() }
+                    return nil
+                case 123, 124:
+                    guard timelineActive, let clip = editor.selectedClip else { return event }
+                    if editor.selectAdjacentClip(event.keyCode == 123 ? .previous : .next) {
+                        if let id = editor.selectedClipID { _ = revealClip?(.clip(id)) }
+                    } else {
+                        let target: ClipScrollTarget = event.keyCode == 123 ? .leadingEdge(clip.id) : .trailingEdge(clip.id)
+                        if revealClip?(target) == false { boundaryAlert() }
+                    }
+                    return nil
+                default:
+                    return event
+                }
+            }
+        }
     }
 
     private var toolbar: some View {
@@ -120,9 +233,20 @@ struct TimelineView: View {
                                             }
                                     }
                                     ForEach(editor.project.clips) { clip in
-                                        ClipStrip(editor: editor, clip: clip, pixelsPerSecond: pixelsPerSecond)
-                                            .frame(width: max(1, clip.duration * pixelsPerSecond), height: 102)
-                                            .offset(x: editor.project.start(of: clip.id) * pixelsPerSecond)
+                                        HStack(spacing: 0) {
+                                            Color.clear.frame(width: editor.project.start(of: clip.id) * pixelsPerSecond)
+                                                .allowsHitTesting(false)
+                                            ClipStrip(editor: editor, clip: clip, pixelsPerSecond: pixelsPerSecond)
+                                                .frame(width: max(1, clip.duration * pixelsPerSecond), height: 102)
+                                                .overlay(alignment: .leading) {
+                                                    clipEdge(.leadingEdge(clip.id), selected: editor.selectedClipID == clip.id)
+                                                }
+                                                .overlay(alignment: .trailing) {
+                                                    clipEdge(.trailingEdge(clip.id), selected: editor.selectedClipID == clip.id)
+                                                }
+                                                .id(ClipScrollTarget.clip(clip.id))
+                                            Spacer(minLength: 0).allowsHitTesting(false)
+                                        }.frame(width: width, height: 102, alignment: .leading)
                                     }
                                     ForEach(Array(editor.project.clips.dropLast())) { clip in boundaryControl(after: clip) }
                                 }.frame(width: width, height: 110, alignment: .leading)
@@ -131,6 +255,21 @@ struct TimelineView: View {
                                     .dropDestination(for: TimelineDropItem.self) { items, location in
                                         acceptLaneDrop(items, at: location.x / pixelsPerSecond, audio: false)
                                     } isTargeted: { isFileDropTarget = $0 }
+    }
+
+    private func clipEdge(_ target: ClipScrollTarget, selected: Bool) -> some View {
+        Color.clear.frame(width: 1)
+            .background {
+                if selected {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: ClipEdgeFrameKey.self,
+                                               value: [target: geometry.frame(in: .named("timelineViewport"))])
+                    }
+                }
+            }
+            .id(target)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private func overlayStrip(_ overlay: OverlayClip, width: Double) -> some View {

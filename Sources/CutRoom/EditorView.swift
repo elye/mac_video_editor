@@ -245,7 +245,6 @@ struct EditorView: View {
             HStack(spacing: 12) {
                 ToolButton(title: "Go to beginning", symbol: "backward.end.fill") { editor.seek(0) }
                 ToolButton(title: editor.isPlaying ? "Pause" : "Play", symbol: editor.isPlaying ? "pause.fill" : "play.fill", action: editor.togglePlayback)
-                    .keyboardShortcut(.space, modifiers: [])
                 Slider(value: Binding(get: { min(editor.playhead, max(0.001, editor.previewDuration)) }, set: editor.seek), in: 0...max(0.001, editor.previewDuration))
                     .accessibilityLabel("Playhead")
                 Text(timecode(editor.playhead)).font(.system(size: 11, design: .monospaced)).frame(width: 68)

@@ -1020,6 +1020,19 @@ enum NativeSmoke {
             try require(editor.project.clips.count == 1, "Undo restores original clip")
             editor.redo()
             try require(editor.project.clips.count == 2, "Redo restores split")
+            let firstClip = editor.project.clips[0]
+            let secondClip = editor.project.clips[1]
+            editor.selectClip(firstClip.id)
+            let beforeFirst = editor.selectAdjacentClip(.previous)
+            try require(!beforeFirst && editor.selectedClipID == firstClip.id, "Previous clip stops at the beginning")
+            let movedNext = editor.selectAdjacentClip(.next)
+            try require(movedNext && editor.selectedClipID == secondClip.id &&
+                        abs(editor.playhead - editor.project.start(of: secondClip.id)) < 0.001,
+                        "Next clip selects its neighbor and moves the playhead")
+            let afterLast = editor.selectAdjacentClip(.next)
+            try require(!afterLast && editor.selectedClipID == secondClip.id, "Next clip stops at the end")
+            let movedPrevious = editor.selectAdjacentClip(.previous)
+            try require(movedPrevious && editor.selectedClipID == firstClip.id, "Previous clip selects its neighbor")
             editor.selectClip(editor.project.clips[1].id)
             editor.updateClip(\.look, .cool, label: "Smoke look")
             editor.updateClip(\.title, "THE LONG WAY HOME", label: "Smoke second title")

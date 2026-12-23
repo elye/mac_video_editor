@@ -127,14 +127,14 @@ final class EditorStore: ObservableObject {
         sourceName == nil ? project.duration : (player.currentItem?.duration.seconds.isFinite == true ? player.currentItem!.duration.seconds : 0)
     }
 
-    init() {
-        let support = ProcessInfo.processInfo.arguments.contains("--smoke-test")
+    init(recoveryDirectory: URL? = nil) {
+        let support = recoveryDirectory ?? (ProcessInfo.processInfo.arguments.contains("--smoke-test")
             ? NativeSmoke.directory
-            : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CutRoom")
+            : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("CutRoom"))
         recoveryURL = support.appendingPathComponent("recovery.json")
         do {
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-            if !ProcessInfo.processInfo.arguments.contains("--smoke-test"), FileManager.default.fileExists(atPath: recoveryURL.path) {
+            if recoveryDirectory == nil, !ProcessInfo.processInfo.arguments.contains("--smoke-test"), FileManager.default.fileExists(atPath: recoveryURL.path) {
                 let recovery = try JSONDecoder().decode(Recovery.self, from: Data(contentsOf: recoveryURL))
                 var recovered = recovery.project
                 recovered.simplifyFraming()
@@ -143,7 +143,7 @@ final class EditorStore: ObservableObject {
                 projectURL = recovery.savedURL
                 dirty = true
                 notice = "Recovered unsaved project"
-            } else if !ProcessInfo.processInfo.arguments.contains("--smoke-test"), let last = UserDefaults.standard.url(forKey: "lastProject") {
+            } else if recoveryDirectory == nil, !ProcessInfo.processInfo.arguments.contains("--smoke-test"), let last = UserDefaults.standard.url(forKey: "lastProject") {
                 project = try ProjectStorage.load(from: last)
                 projectURL = last
             }
@@ -411,6 +411,13 @@ final class EditorStore: ObservableObject {
             playhead = project.start(of: id)
             rebuild()
         } else { seek(project.start(of: id)) }
+    }
+
+    func selectAdjacentClip(_ direction: FramingLinkDirection) -> Bool {
+        guard let id = selectedClipID,
+              let neighbor = project.framingNeighbor(clipID: id, direction: direction) else { return false }
+        selectClip(neighbor.id)
+        return true
     }
 
     func selectAudio(_ id: UUID) {

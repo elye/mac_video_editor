@@ -24,11 +24,33 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 
 ## Editing
 
+### Timeline Shortcuts
+
+| Action | Shortcut |
+| --- | --- |
+| Play / pause | Space |
+| Import media | Command-I |
+| Insert media at the playhead | Option-Command-I |
+| Split at the playhead | Command-B |
+| Duplicate selection | Command-D |
+| Delete selected timeline item | Delete (Backspace) or Command-Delete |
+| Select previous / next video or picture clip | Left / Right Arrow |
+| Move selected clip earlier | Option-Command-Left Arrow |
+| Move selected clip later | Option-Command-Right Arrow |
+| Undo | Command-Z |
+| Redo | Shift-Command-Z |
+| Save | Command-S |
+| Save as | Shift-Command-S |
+| Open project | Command-O |
+| Export movie | Command-E |
+
+Click a video or picture clip in the main timeline before using Left or Right to select its neighbor; the playhead moves to the selected clip and the timeline scrolls to show it. At either end, another arrow press reveals that clip's outer edge; the system alert sounds only when the edge is already visible. Click the timeline before using Space or Delete if a text field was active. While editing text, these keys type or delete text instead.
+
 1. Import pictures, video or audio with **Import** or Command-I. To choose one file and add it to the timeline in one step, use **Insert Media…** or Option-Command-I; video and pictures are inserted at the playhead, while music starts there on an audio track. You can also drag a Finder file directly onto the main video or audio lane to insert it at that point. Newly inserted files are added to the project library automatically. Finder files can also be dropped onto the media library. **Create Sample Film** generates an original animated landscape without downloading assets.
 2. Click a library thumbnail to preview the source. Use its plus button or drag it to the timeline to add it. Media-panel drags retain their existing behavior alongside Finder drops: visual media adds to the main track, music drops use their audio start position, and timeline clips can still be reordered. Drop Finder files onto the Video/Canvas row using the same file-drop workflow as the media library; the row highlights while targeted. Multiple visual files are inserted in order. Inserting inside a clip splits it; transition overlaps cannot be split. The import and insertion undo together. The **Timeline** button returns from source preview to the edited movie.
    To remove an item, right-click its thumbnail and choose **Remove from Media**. Media used by a video, audio, or overlay clip cannot be removed until every such clip is deleted from the timeline. Removal does not delete the original file. It can be undone; however, saving over a project package after removing media stored in that package clears undo/redo history because the package's removed copy no longer exists.
 3. Select a timeline clip. Drag its yellow edges or edit In/Out in the inspector to trim. Scrub the ruler, then use the scissors or Command-B to split.
-4. Drag clips before another clip to reorder, or use the arrow buttons. Duplicate with Command-D; delete with the trash button or Command-Delete. Undo/redo use Command-Z / Shift-Command-Z.
+4. Drag clips before another clip to reorder, or use the arrow buttons. Duplicate with Command-D; delete with Delete, Command-Delete, or the trash button. Undo/redo use Command-Z / Shift-Command-Z.
 5. Adjust speed, exposure, saturation, look, centered zoom, title, source volume, mute, and fades in the inspector. Toggle **Reverse video and audio** to play just the selected video clip backward, including its source audio. Use the inspector's settings icon to edit the project name and canvas format.
 6. Add audio from the library. Each audio item has independent start, source trim, volume, and fades. Drag its timeline block to move it. With main video, audio is clipped to that video's duration. Without main video, the longest audio/overlay end determines duration and a local black video canvas is created. Music-only projects export as MP4 videos, not standalone audio files.
 7. Save with Command-S. A `.cutroom` package contains a versioned project document and copies of all imported media, including unused library items. Open packages with Command-O or Finder.

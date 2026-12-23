@@ -1,0 +1,152 @@
+import AppKit
+import CutRoomCore
+import SwiftUI
+import XCTest
+@testable import CutRoom
+
+final class TimelineKeyboardTests: XCTestCase {
+    func testBoundaryAlertsOnlyWhenClipEdgeIsVisible() async throws {
+        try await MainActor.run {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            _ = NSApplication.shared
+            let editor = EditorStore(recoveryDirectory: directory)
+            let media = MediaItem(name: "Video", path: directory.appendingPathComponent("source.mov").path, duration: 30, kind: .video)
+            let first = Clip(mediaID: media.id, sourceOut: 2)
+            let last = Clip(mediaID: media.id, sourceOut: 2)
+            editor.edit("Test clips") { $0.media = [media]; $0.clips = [first, last] }
+            editor.selectClip(first.id)
+
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 270),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            let host = NSHostingView(rootView: CutRoom.TimelineView(editor: editor))
+            window.contentView = host
+            window.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+
+            @MainActor func findSurface(_ view: NSView) -> CutRoom.TimelineView.TimelineKeyboardShortcuts.Surface? {
+                if let surface = view as? CutRoom.TimelineView.TimelineKeyboardShortcuts.Surface { return surface }
+                for child in view.subviews {
+                    if let surface = findSurface(child) { return surface }
+                }
+                return nil
+            }
+            let surface = try XCTUnwrap(findSurface(host))
+            @MainActor func findScrollView(_ view: NSView) -> NSScrollView? {
+                if let scrollView = view as? NSScrollView { return scrollView }
+                for child in view.subviews {
+                    if let scrollView = findScrollView(child) { return scrollView }
+                }
+                return nil
+            }
+            let scrollView = try XCTUnwrap(findScrollView(host))
+            let location = surface.convert(NSPoint(x: surface.bounds.midX, y: surface.bounds.midY), to: nil)
+            let mouse = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [],
+                                                         timestamp: 0, windowNumber: window.windowNumber,
+                                                         context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            _ = surface.handle(mouse)
+            var alerts = 0
+            surface.boundaryAlert = { alerts += 1 }
+            let right = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                       timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                       characters: "\u{f703}", charactersIgnoringModifiers: "\u{f703}",
+                                                       isARepeat: false, keyCode: 124))
+            let left = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                      timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                      characters: "\u{f702}", charactersIgnoringModifiers: "\u{f702}",
+                                                      isARepeat: false, keyCode: 123))
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(alerts, 1, "The already-visible beginning should alert")
+            alerts = 0
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.selectedClipID, last.id)
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(alerts, 1, "The already-visible end should alert even before a layout update")
+
+            let longClip = Clip(mediaID: media.id, sourceOut: 29.237)
+            editor.edit("Long clip") { $0.clips = [longClip] }
+            editor.selectClip(longClip.id)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            alerts = 0
+            let startingX = scrollView.contentView.bounds.minX
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(alerts, 0, "Revealing the hidden end should not alert")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let endingX = scrollView.contentView.bounds.minX
+            XCTAssertGreaterThan(endingX, startingX, "Revealing the hidden end should scroll")
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(alerts, 1, "The revealed end should alert on the next press")
+            alerts = 0
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(alerts, 0, "Revealing the hidden beginning should not alert")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertLessThan(scrollView.contentView.bounds.minX, endingX, "Revealing the hidden beginning should scroll")
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(alerts, 1, "The revealed beginning should alert on the next press")
+
+            for step in [1, 3, 4, 8, 11, 16, 19, 20] {
+                let duration = 20 + Double(step) / 1000
+                let clip = Clip(mediaID: media.id, sourceOut: duration)
+                editor.edit("Fractional clip") { $0.clips = [first, clip] }
+                editor.selectClip(clip.id)
+                scrollView.contentView.scroll(to: .zero)
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                alerts = 0
+                XCTAssertNil(surface.handle(right))
+                XCTAssertEqual(alerts, 0, "Hidden end should not alert, duration \(duration)")
+                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                let endPosition = scrollView.contentView.bounds.minX
+                XCTAssertGreaterThan(endPosition, 0, "The long last clip should scroll, duration \(duration)")
+                XCTAssertNil(surface.handle(right))
+                XCTAssertEqual(alerts, 1, "Visible end should alert, duration \(duration), scroll \(endPosition)")
+
+                if step == 1 {
+                    let onePixel = 1 / window.backingScaleFactor
+                    scrollView.contentView.scroll(to: NSPoint(x: endPosition - onePixel, y: scrollView.contentView.bounds.minY))
+                    scrollView.reflectScrolledClipView(scrollView.contentView)
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                    let nearEnd = scrollView.contentView.bounds.minX
+                    XCTAssertLessThan(nearEnd, endPosition, "The fixture must have one scrollable pixel left")
+                    alerts = 0
+                    XCTAssertNil(surface.handle(right))
+                    XCTAssertEqual(alerts, 0, "A still-scrollable end should not alert")
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                    XCTAssertGreaterThan(scrollView.contentView.bounds.minX, nearEnd)
+                    XCTAssertNil(surface.handle(right))
+                    XCTAssertEqual(alerts, 1, "The end should alert after the remaining scroll")
+                }
+            }
+
+            editor.edit("More tracks") {
+                $0.clips = [first, last]
+                $0.audio = (0..<5).map { _ in AudioClip(mediaID: media.id, sourceOut: 2) }
+            }
+            editor.selectClip(last.id)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: 80))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertEqual(scrollView.contentView.bounds.minY, 80, accuracy: 1)
+            alerts = 0
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(alerts, 1, "A horizontally visible edge should alert when the clip is partly vertically visible")
+            editor.selectClip(first.id)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            alerts = 0
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(alerts, 1, "A partly vertically visible first clip should also alert")
+
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: 200))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            alerts = 0
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(alerts, 0, "Revealing a vertically hidden clip should not alert")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertLessThan(scrollView.contentView.bounds.minY, 200, "Revealing a vertically hidden clip should scroll")
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(alerts, 1, "The revealed beginning should alert")
+        }
+    }
+}
