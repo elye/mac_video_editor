@@ -165,6 +165,10 @@ final class EditorStore: ObservableObject {
 
     func media(_ id: UUID) -> MediaItem? { project.media.first { $0.id == id } }
 
+    func removeMedia(_ id: UUID) {
+        atomicEdit("Remove media") { try $0.removeMedia(id) }
+    }
+
     func openLyrics(for clipID: UUID) {
         guard !locked, project.lyricSources.contains(where: { $0.clipID == clipID }) else { return }
         lyricEditorID = clipID
@@ -983,6 +987,21 @@ final class EditorStore: ObservableObject {
                 try ProjectStorage.save(snapshot, to: destination)
                 return try ProjectStorage.load(from: destination)
             }.value
+            // Replacing a package deletes removed media copies, so older history entries
+            // referring to those copies cannot be safely restored after saving.
+            let savedIDs = Set(snapshot.media.map(\.id))
+            let packageRoot = destination.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+            func referencesRemovedPackageMedia(_ state: Project) -> Bool {
+                state.media.contains { item in
+                    !savedIDs.contains(item.id) && URL(fileURLWithPath: item.path).resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(packageRoot)
+                }
+            }
+            if undoStack.contains(where: referencesRemovedPackageMedia) || redoStack.contains(where: referencesRemovedPackageMedia) {
+                undoStack.removeAll()
+                redoStack.removeAll()
+                canUndo = false
+                canRedo = false
+            }
             project = loaded
             projectURL = destination
             if !ProcessInfo.processInfo.arguments.contains("--smoke-test") { UserDefaults.standard.set(destination, forKey: "lastProject") }

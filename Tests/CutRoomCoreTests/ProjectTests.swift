@@ -10,6 +10,46 @@ final class ProjectTests: XCTestCase {
         return project
     }
 
+    func testRemoveUnusedMediaOfEachKind() throws {
+        var project = Project()
+        let items = [
+            MediaItem(name: "Video", path: "/tmp/video.mov", duration: 5, kind: .video),
+            MediaItem(name: "Photo", path: "/tmp/photo.png", duration: 5, kind: .image),
+            MediaItem(name: "Music", path: "/tmp/music.mp3", duration: 5, kind: .audio)
+        ]
+        project.media = items
+        for item in items {
+            try project.removeMedia(item.id)
+            XCTAssertFalse(project.media.contains { $0.id == item.id })
+        }
+        try project.removeMedia(UUID())
+        try project.validate()
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project)), project)
+    }
+
+    func testCannotRemoveMediaReferencedByAnyTimelineLane() throws {
+        var project = fixture()
+        let item = try XCTUnwrap(project.media.first)
+        let original = project
+        XCTAssertThrowsError(try project.removeMedia(item.id))
+        XCTAssertEqual(project, original)
+
+        project.clips = []
+        project.audio = [AudioClip(mediaID: item.id, sourceOut: 5)]
+        XCTAssertThrowsError(try project.removeMedia(item.id))
+        XCTAssertEqual(project.audio.count, 1)
+
+        project.audio = []
+        project.overlays = [OverlayClip(mediaID: item.id, sourceOut: 5)]
+        XCTAssertThrowsError(try project.removeMedia(item.id))
+        XCTAssertEqual(project.overlays.count, 1)
+        XCTAssertEqual(project.media, [item])
+
+        project.overlays = []
+        try project.removeMedia(item.id)
+        XCTAssertTrue(project.media.isEmpty)
+    }
+
     func testMusicTimelineEnvelopeClipsDisplayWithoutTrimmingSourcePoints() {
         var music = AudioClip(mediaID: UUID(), sourceOut: 290)
         music.sourceIn = 5

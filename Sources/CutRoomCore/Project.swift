@@ -170,6 +170,16 @@ public struct Project: Codable, Equatable, Sendable {
 
     public init() {}
 
+    public mutating func removeMedia(_ id: UUID) throws {
+        guard let item = media.first(where: { $0.id == id }) else { return }
+        guard !clips.contains(where: { $0.mediaID == id }),
+              !audio.contains(where: { $0.mediaID == id }),
+              !overlays.contains(where: { $0.clip.mediaID == id }) else {
+            throw ProjectError.invalid("\(item.name) is used on the timeline. Remove all of its clips and overlays before removing it from Media.")
+        }
+        media.removeAll { $0.id == id }
+    }
+
     /// Compare the actual player-item inputs, excluding the editor's live text/lyric overlay.
     /// Identical primary clips already guarantee identical duration; standalone titles may extend it.
     public func hasSamePlaybackBase(as other: Project) -> Bool {

@@ -25,6 +25,29 @@ enum NativeSmoke {
         return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(".build/NativeSmoke")
     }
 
+    private static func mediaRemovalChecks(_ editor: EditorStore, media: MediaItem) async throws {
+        let original = editor.project
+        editor.removeMedia(media.id)
+        try require(editor.project == original && editor.error != nil, "Timeline usage blocks media removal")
+        editor.error = nil
+        editor.deleteSelection()
+        let package = directory.appendingPathComponent("Removal-\(UUID().uuidString).cutroom")
+        try require(await editor.save(to: package), "Save media-removal fixture")
+        let packageMedia = try ProjectStorage.load(from: package).media[0].path
+        editor.removeMedia(media.id)
+        try require(editor.project.media.isEmpty, "Remove unused media")
+        editor.undo()
+        try require(editor.project.media.count == 1, "Undo restores media")
+        editor.redo()
+        try require(editor.project.media.isEmpty, "Redo removes media")
+        try require(await editor.save(to: package), "Save after removing media")
+        try require(try ProjectStorage.load(from: package).media.isEmpty, "Reopened project has no removed media")
+        try require(!FileManager.default.fileExists(atPath: packageMedia), "Saved package no longer contains removed media")
+        try require(FileManager.default.fileExists(atPath: media.path), "Original source remains untouched")
+        try require(!editor.canUndo && !editor.canRedo, "Saving removed package media clears invalid history")
+        print("MEDIA REMOVAL PASS: blocked timeline use, undo/redo, saved package, original preserved")
+    }
+
     private static func insertionChecks(_ editor: EditorStore, media: MediaItem) async throws {
         let original = editor.project
         var fixture = original
@@ -962,6 +985,11 @@ enum NativeSmoke {
             await editor.importURLs([source])
             guard let media = editor.project.media.last else { throw ProjectError.invalid("Import did not add media") }
             editor.add(media)
+            if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_MEDIA_ONLY"] == "1" {
+                try await mediaRemovalChecks(editor, media: media)
+                fflush(stdout)
+                exit(0)
+            }
             if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_FRAMING_ONLY"] != "1" {
                 try await ready(editor)
                 try await timedTextChecks(editor)

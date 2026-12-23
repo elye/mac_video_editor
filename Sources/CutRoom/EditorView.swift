@@ -210,6 +210,8 @@ struct EditorView: View {
                     .disabled(editor.project.duration <= 0 || editor.project.overlays.count >= 8)
             }
             Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: media.path)]) }
+            Divider()
+            Button("Remove from Media", systemImage: "trash", role: .destructive) { editor.removeMedia(media.id) }
         }
     }
 
