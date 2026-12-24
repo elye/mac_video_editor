@@ -49,6 +49,9 @@ enum NativeSmoke {
     }
 
     private static func insertionChecks(_ editor: EditorStore, media: MediaItem) async throws {
+        let previousChoice = editor.chooseVideoInsertionPlacement
+        editor.chooseVideoInsertionPlacement = { _ in .split }
+        defer { editor.chooseVideoInsertionPlacement = previousChoice }
         let original = editor.project
         var fixture = original
         fixture.clips[0].sourceIn = 1
@@ -88,6 +91,9 @@ enum NativeSmoke {
     }
 
     private static func directImportChecks(_ editor: EditorStore, video: MediaItem) async throws {
+        let previousChoice = editor.chooseVideoInsertionPlacement
+        editor.chooseVideoInsertionPlacement = { _ in .split }
+        defer { editor.chooseVideoInsertionPlacement = previousChoice }
         let original = editor.project
         let provider = NSItemProvider(object: "media:\(video.id.uuidString)" as NSString)
         let token = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<TimelineDropItem, Error>) in

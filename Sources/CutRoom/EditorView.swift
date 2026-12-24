@@ -195,7 +195,7 @@ struct EditorView: View {
             Button("Preview") { editor.preview(media) }
             Button("Add to Timeline") { editor.add(media) }
             if media.kind != .image {
-                Button { editor.add(media); if let id = editor.selectedAudioID ?? editor.selectedClipID { editor.openLyrics(for: id) } } label: { Label("Add with Lyrics...", systemImage: "text.quote") }
+                Button { if editor.add(media), let id = editor.selectedAudioID ?? editor.selectedClipID { editor.openLyrics(for: id) } } label: { Label("Add with Lyrics...", systemImage: "text.quote") }
             }
             if media.kind == .image {
                 Button { editor.addOverlay(media) } label: { Label("Add as Picture Overlay", systemImage: "rectangle.on.rectangle") }

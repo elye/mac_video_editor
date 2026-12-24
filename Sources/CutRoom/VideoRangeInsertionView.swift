@@ -27,7 +27,7 @@ struct VideoRangeInsertionView: View {
             }
             Text("Source: 0–\(media.duration.formatted()) seconds. Insert at \(timecode(position)) at normal speed.")
                 .font(.caption).foregroundStyle(.secondary)
-            Text("Inserting inside a clip splits it. Existing music and overlays stay at their current times. Transition overlaps cannot be split.")
+            Text("Inside a clip, choose to insert before, split and insert, or insert after. Music and overlays stay at their current times. Transition overlaps cannot be split.")
                 .font(.caption).foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(.red).font(.callout) }
             HStack {
@@ -41,8 +41,8 @@ struct VideoRangeInsertionView: View {
                     }
                     if editor.insertVideoRange(media, sourceIn: start, sourceOut: end, at: position) {
                         dismiss()
-                    } else {
-                        error = editor.error ?? "The editor is busy. Try again when the current operation finishes."
+                    } else if let insertionError = editor.error {
+                        error = insertionError
                         editor.error = nil
                     }
                 }

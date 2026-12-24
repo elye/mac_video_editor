@@ -25,6 +25,22 @@ struct TimelineNavigationItem: Equatable {
     }
 }
 
+private func askVideoInsertionPlacement(_ name: String) -> VideoInsertionPlacement? {
+    let alert = NSAlert()
+    alert.messageText = "Insert \(name)"
+    alert.informativeText = "The insertion point is inside a clip. Where would you like to insert the new clip?"
+    alert.addButton(withTitle: "Before")
+    alert.addButton(withTitle: "Split and Insert")
+    alert.addButton(withTitle: "After")
+    alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+    switch alert.runModal() {
+    case .alertFirstButtonReturn: return .before
+    case .alertSecondButtonReturn: return .split
+    case .alertThirdButtonReturn: return .after
+    default: return nil
+    }
+}
+
 @MainActor
 final class EditorStore: ObservableObject {
     @Published private(set) var project = Project()
@@ -82,6 +98,12 @@ final class EditorStore: ObservableObject {
     private var lastEdit = ""
     private var lastEditTime = Date.distantPast
     private let recoveryURL: URL
+    private var timelinePlayheadBeforeSource = 0.0
+    var chooseVideoInsertionPlacement: (String) -> VideoInsertionPlacement? = askVideoInsertionPlacement
+
+    private var insertionPlayhead: Double {
+        sourceName == nil ? playhead : timelinePlayheadBeforeSource
+    }
 
     struct Recovery: Codable {
         var project: Project
@@ -558,21 +580,23 @@ final class EditorStore: ObservableObject {
         }
     }
 
-    func add(_ media: MediaItem) {
-        selectedTextID = nil
-        selectedOverlayID = nil
-        selectedBoundaryFrom = nil
-        lastEdit = ""
+    @discardableResult
+    func add(_ media: MediaItem, at time: Double? = nil) -> Bool {
+        guard !locked else { return false }
+        guard time?.isFinite != false else { error = "Choose a valid timeline position."; return false }
         if media.kind != .audio {
-            let clip = Clip(mediaID: media.id, sourceOut: media.kind == .image ? 5 : media.duration)
-            edit(media.kind == .image ? "Add picture" : "Add video") { $0.clips.append(clip) }
-            if project.clips.contains(where: { $0.id == clip.id }) { selectClip(clip.id) }
+            let end = project.schedule.last?.end ?? 0
+            return insertVisual(media, sourceIn: 0, sourceOut: media.kind == .image ? 5 : media.duration,
+                                at: min(max(0, time ?? insertionPlayhead), end), label: media.kind == .image ? "Add picture" : "Add video")
         } else {
             var clip = AudioClip(mediaID: media.id, sourceOut: media.duration)
-            clip.start = sourceName == nil ? min(playhead, project.duration) : 0
+            clip.start = min(max(0, time ?? (sourceName == nil ? playhead : 0)), project.duration)
+            lastEdit = ""
             edit("Add audio") { $0.audio.append(clip) }
-            if project.audio.contains(where: { $0.id == clip.id }) { selectAudio(clip.id) }
+            guard project.audio.contains(where: { $0.id == clip.id }) else { return false }
+            selectAudio(clip.id)
         }
+        return true
     }
 
     @discardableResult
@@ -620,11 +644,23 @@ final class EditorStore: ObservableObject {
             error = "Return to the timeline before inserting a video range."
             return false
         }
-        var candidate = project
+        return insertVisual(media, sourceIn: sourceIn, sourceOut: sourceOut, at: time, label: "Insert video range")
+    }
+
+    private func insertionPlacement(at time: Double, name: String) throws -> VideoInsertionPlacement? {
+        guard try project.videoInsertionNeedsChoice(at: time) else { return .split }
+        player.pause()
+        isPlaying = false
+        return chooseVideoInsertionPlacement(name)
+    }
+
+    private func insertVisual(_ media: MediaItem, sourceIn: Double, sourceOut: Double, at time: Double, label: String) -> Bool {
         do {
-            let id = try candidate.insertVideoRange(mediaID: media.id, sourceIn: sourceIn, sourceOut: sourceOut, at: time)
+            guard let placement = try insertionPlacement(at: time, name: media.name) else { return false }
+            var candidate = project
+            let id = try candidate.insertVideoRange(mediaID: media.id, sourceIn: sourceIn, sourceOut: sourceOut, at: time, placement: placement)
             lastEdit = ""
-            edit("Insert video range") { $0 = candidate }
+            edit(label) { $0 = candidate }
             guard project.clips.contains(where: { $0.id == id }) else { return false }
             selectedTextID = nil
             selectedClipID = id
@@ -933,6 +969,7 @@ final class EditorStore: ObservableObject {
 
     func preview(_ item: MediaItem) {
         guard !locked else { return }
+        if sourceName == nil { timelinePlayheadBeforeSource = playhead }
         clearTimelineSelection()
         selectedMediaID = project.media.contains(where: { $0.id == item.id }) ? item.id : nil
         let generation = beginPreview(source: item.name)
@@ -1012,17 +1049,18 @@ final class EditorStore: ObservableObject {
     func importAndInsertURLs(_ urls: [URL], at position: Double) async {
         var nextPosition = position
         for url in urls {
-            let previous = project
-            await importAndInsertURL(url, at: nextPosition)
-            if project != previous, let clip = selectedClip {
+            guard await importAndInsertURL(url, at: nextPosition) else { break }
+            if let clip = selectedClip {
                 nextPosition = project.start(of: clip.id) + clip.duration
             }
         }
     }
 
-    func importAndInsertURL(_ url: URL, at requestedTime: Double? = nil) async {
-        guard !locked else { return }
-        guard requestedTime?.isFinite != false else { error = "Choose a valid timeline position."; return }
+    @discardableResult
+    func importAndInsertURL(_ url: URL, at requestedTime: Double? = nil) async -> Bool {
+        guard !locked else { return false }
+        guard requestedTime?.isFinite != false else { error = "Choose a valid timeline position."; return false }
+        let capturedPlayhead = insertionPlayhead
         busy = "Importing and inserting media"
         do {
             let normalizedPath = url.standardizedFileURL.path
@@ -1045,6 +1083,17 @@ final class EditorStore: ObservableObject {
                 }
             }
 
+            let placement: VideoInsertionPlacement
+            let visualEnd = project.schedule.last?.end ?? 0
+            let requestedPosition = requestedTime ?? capturedPlayhead
+            let position = min(max(0, requestedPosition), visualEnd)
+            if item.kind != .audio {
+                busy = nil
+                guard let choice = try insertionPlacement(at: position, name: item.name) else { return false }
+                placement = choice
+            } else {
+                placement = .split
+            }
             var candidate = project
             if !candidate.media.contains(where: { $0.id == item.id }) { candidate.media.append(item) }
             let audioID: UUID?
@@ -1057,10 +1106,7 @@ final class EditorStore: ObservableObject {
                 audioID = clip.id
                 clipID = nil
             } else {
-                let visualEnd = project.schedule.last?.end ?? 0
-                let requestedPosition = requestedTime ?? (sourceName == nil ? playhead : 0)
-                let position = min(max(0, requestedPosition), visualEnd)
-                clipID = try candidate.insertVideoRange(mediaID: item.id, sourceIn: 0, sourceOut: item.duration, at: position)
+                clipID = try candidate.insertVideoRange(mediaID: item.id, sourceIn: 0, sourceOut: item.duration, at: position, placement: placement)
                 audioID = nil
             }
 
@@ -1076,11 +1122,15 @@ final class EditorStore: ObservableObject {
                 selectedClipID = clipID
                 selectedAudioID = nil
                 playhead = project.start(of: clipID)
+            } else {
+                return false
             }
             await refreshThumbnails()
+            return true
         } catch {
             busy = nil
             self.error = error.localizedDescription
+            return false
         }
     }
 
@@ -1140,8 +1190,7 @@ final class EditorStore: ObservableObject {
                 try await DemoMedia.create(at: url)
                 busy = nil
                 await importURLs([url])
-                if let item = project.media.last, item.path == url.path {
-                    add(item)
+                if let item = project.media.last, item.path == url.path, add(item) {
                     updateClip(\.title, "FIRST LIGHT", label: "Sample title")
                     edit("Sample name") { $0.name = "First light" }
                 }
@@ -1258,6 +1307,7 @@ final class EditorStore: ObservableObject {
         dirty = false
         thumbnails = [:]
         playhead = 0
+        timelinePlayheadBeforeSource = 0
         notice = nil
         selectDisplayedTimelineItem()
         rebuild()

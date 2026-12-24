@@ -274,6 +274,35 @@ final class ProjectTests: XCTestCase {
         try project.validate()
     }
 
+    func testInsertionChoicesPreserveTransitions() throws {
+        var project = fixture()
+        try project.split(at: 5)
+        project.transitions = [ClipTransition(from: project.clips[0].id, to: project.clips[1].id, durationFrames: 30)]
+        let original = project
+        let mediaID = project.media[0].id
+        XCTAssertThrowsError(try project.videoInsertionNeedsChoice(at: 4.5))
+        XCTAssertTrue(try project.videoInsertionNeedsChoice(at: 2))
+        XCTAssertFalse(try project.videoInsertionNeedsChoice(at: 0))
+        XCTAssertThrowsError(try project.insertVideoRange(mediaID: mediaID, sourceIn: 0, sourceOut: 1, at: 2, placement: .after))
+        XCTAssertEqual(project, original)
+        XCTAssertThrowsError(try project.insertVideoRange(mediaID: mediaID, sourceIn: 0, sourceOut: 1, at: 6, placement: .before))
+        XCTAssertEqual(project, original)
+        try project.insertVideoRange(mediaID: mediaID, sourceIn: 0, sourceOut: 1, at: 2, placement: .before)
+        XCTAssertEqual(project.transitions, original.transitions)
+        XCTAssertEqual(project.clips[1].id, original.clips[0].id)
+        try project.validate()
+    }
+
+    func testInsertionAtFloatingPointTimelineEnd() throws {
+        var project = fixture()
+        let mediaID = project.media[0].id
+        project.clips = [Clip(mediaID: mediaID, sourceOut: 0.1), Clip(mediaID: mediaID, sourceOut: 0.2)]
+        let end = try XCTUnwrap(project.schedule.last?.end)
+        XCTAssertFalse(try project.videoInsertionNeedsChoice(at: end))
+        try project.insertVideoRange(mediaID: mediaID, sourceIn: 0, sourceOut: 1, at: end)
+        XCTAssertEqual(project.clips.count, 3)
+    }
+
     func testSplitRejectsEdgesWithoutMutation() {
         var project = fixture()
         let original = project

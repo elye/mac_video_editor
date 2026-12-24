@@ -20,6 +20,10 @@ extension AudioClip {
     }
 }
 
+public enum VideoInsertionPlacement {
+    case before, split, after
+}
+
 extension Project {
     public func audioNeighbor(_ id: UUID, direction: FramingLinkDirection) -> AudioClip? {
         for row in AudioClip.timelineRows(audio) {
@@ -30,10 +34,27 @@ extension Project {
         return nil
     }
 
-    /// Inserts a normal-speed video or virtual picture range without moving absolute audio/overlay placements.
-    /// Interior insertions split the existing clip; transition overlaps are never cut or removed.
+    public func videoInsertionNeedsChoice(at time: Double) throws -> Bool {
+        let timings = schedule
+        let end = TimeMapping.quantized(timings.last?.end ?? 0)
+        guard time.isFinite, time >= 0, time <= max(end, timings.last?.end ?? 0) else {
+            throw ProjectError.invalid("Place the playhead within the main video timeline, or at zero for the first video.")
+        }
+        let position = TimeMapping.quantized(time)
+        guard transition(at: position) == nil else {
+            throw ProjectError.invalid("Move the playhead outside the transition overlap before inserting video.")
+        }
+        if position == end || timings.contains(where: { $0.start == position }) { return false }
+        guard timings.contains(where: { position > $0.start && position < $0.end }) else {
+            throw ProjectError.invalid("Place the playhead at a cut or inside a video clip to insert.")
+        }
+        return true
+    }
+
+    /// Inserts a normal-speed video or picture without moving absolute audio/overlay placements.
     @discardableResult
-    public mutating func insertVideoRange(mediaID: UUID, sourceIn: Double, sourceOut: Double, at time: Double) throws -> UUID {
+    public mutating func insertVideoRange(mediaID: UUID, sourceIn: Double, sourceOut: Double, at time: Double,
+                                          placement: VideoInsertionPlacement = .split) throws -> UUID {
         try validate()
         guard let item = media.first(where: { $0.id == mediaID }), item.kind != .audio,
               sourceIn.isFinite, sourceOut.isFinite, sourceIn >= 0, (item.kind == .image || sourceOut <= item.duration),
@@ -41,23 +62,31 @@ extension Project {
             throw ProjectError.invalid("Choose a picture or video range at least 1/600 second long; video ranges must stay within the source.")
         }
         let timings = schedule
-        let end = timings.last?.end ?? 0
-        guard time.isFinite, time >= 0, time <= end else {
-            throw ProjectError.invalid("Place the playhead within the main video timeline, or at zero for the first video.")
-        }
+        let needsChoice = try videoInsertionNeedsChoice(at: time)
+        let end = TimeMapping.quantized(timings.last?.end ?? 0)
         let position = TimeMapping.quantized(time)
-        guard transition(at: position) == nil else {
-            throw ProjectError.invalid("Move the playhead outside the transition overlap before inserting video.")
-        }
         var candidate = self
         let index: Int
-        if position == end {
+        if needsChoice, let containing = timings.firstIndex(where: { position > $0.start && position < $0.end }) {
+            switch placement {
+            case .before:
+                guard timings[containing].incoming == nil else {
+                    throw ProjectError.invalid("Cannot insert before this clip without removing its incoming transition. Choose Split and Insert instead.")
+                }
+                index = containing
+            case .after:
+                guard timings[containing].outgoing == nil else {
+                    throw ProjectError.invalid("Cannot insert after this clip without removing its outgoing transition. Choose Split and Insert instead.")
+                }
+                index = containing + 1
+            case .split:
+                try candidate.split(at: position)
+                index = containing + 1
+            }
+        } else if position == end {
             index = clips.count
         } else if let boundary = timings.firstIndex(where: { $0.start == position }) {
             index = boundary
-        } else if let containing = timings.firstIndex(where: { position > $0.start && position < $0.end }) {
-            try candidate.split(at: position)
-            index = containing + 1
         } else {
             throw ProjectError.invalid("Place the playhead at a cut or inside a video clip to insert.")
         }

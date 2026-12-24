@@ -237,12 +237,260 @@ final class MediaSelectionTests: XCTestCase {
             editor.rebuild()
             assertTimeline(.video(first.id))
 
+            editor.seekTimeline(10)
             selectSource()
             editor.add(media)
             XCTAssertNil(editor.selectedMediaID)
             XCTAssertNil(editor.sourceName)
             XCTAssertEqual(editor.selectedClipID, editor.project.clips.last?.id)
             XCTAssertEqual(editor.playhead, 10, accuracy: 0.01)
+        }
+    }
+
+    func testPlayheadInsertionChoicesAndCancellation() async {
+        await MainActor.run {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let editor = EditorStore(recoveryDirectory: directory)
+            let existing = MediaItem(name: "Existing", path: "/existing.mov", duration: 4, kind: .video)
+            let added = MediaItem(name: "Added", path: "/added.mov", duration: 1, kind: .video)
+            let first = Clip(mediaID: existing.id, sourceOut: 4)
+            let last = Clip(mediaID: existing.id, sourceOut: 4)
+            var project = Project()
+            project.media = [existing, added]
+            project.clips = [first, last]
+
+            for (choice, expectedIndex, expectedCount, expectedStart) in [
+                (VideoInsertionPlacement.before, 0, 3, 0.0),
+                (.split, 1, 4, 2.0),
+                (.after, 1, 3, 4.0)
+            ] {
+                editor.reset(project, url: nil)
+                editor.seek(2)
+                editor.chooseVideoInsertionPlacement = { _ in choice }
+                XCTAssertTrue(editor.add(added))
+                let result = editor.project
+                XCTAssertEqual(result.clips.count, expectedCount)
+                XCTAssertEqual(result.clips[expectedIndex].mediaID, added.id)
+                XCTAssertEqual(editor.selectedClipID, result.clips[expectedIndex].id)
+                XCTAssertEqual(editor.playhead, expectedStart, accuracy: 0.001)
+                editor.undo()
+                XCTAssertEqual(editor.project, project)
+                editor.redo()
+                XCTAssertEqual(editor.project, result)
+            }
+
+            editor.reset(project, url: nil)
+            editor.seek(4)
+            editor.chooseVideoInsertionPlacement = { _ in XCTFail("A cut must not prompt"); return nil }
+            XCTAssertTrue(editor.add(added))
+            XCTAssertEqual(editor.project.clips.map(\.mediaID), [existing.id, added.id, existing.id])
+
+            editor.reset(project, url: nil)
+            editor.seek(2)
+            editor.preview(added)
+            editor.chooseVideoInsertionPlacement = { _ in nil }
+            XCTAssertFalse(editor.add(added))
+            XCTAssertEqual(editor.project, project)
+            XCTAssertEqual(editor.selectedMediaID, added.id)
+            XCTAssertFalse(editor.canUndo)
+            editor.chooseVideoInsertionPlacement = { _ in .after }
+            XCTAssertTrue(editor.add(added))
+            XCTAssertEqual(editor.playhead, 4, accuracy: 0.001, "Source preview uses the last timeline position")
+            XCTAssertNil(editor.selectedMediaID)
+
+            editor.reset(project, url: nil)
+            editor.chooseVideoInsertionPlacement = { _ in .before }
+            XCTAssertTrue(editor.insertVideoRange(added, sourceIn: 0.25, sourceOut: 0.75, at: 2))
+            XCTAssertEqual(editor.project.clips.first?.sourceIn, 0.25)
+            XCTAssertEqual(editor.project.clips.first?.sourceOut, 0.75)
+            editor.undo()
+            XCTAssertEqual(editor.project, project)
+
+            var withTransition = project
+            withTransition.transitions = [ClipTransition(from: first.id, to: last.id, durationFrames: 15)]
+            editor.reset(withTransition, url: nil)
+            editor.seek(3.75)
+            editor.chooseVideoInsertionPlacement = { _ in XCTFail("An overlap must not prompt"); return nil }
+            XCTAssertFalse(editor.add(added))
+            XCTAssertNotNil(editor.error)
+            XCTAssertEqual(editor.project, withTransition)
+        }
+    }
+
+    func testMediaPanelDropsUsePlacementChoicesAtDropLocation() async {
+        await MainActor.run {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let editor = EditorStore(recoveryDirectory: directory)
+            let existing = MediaItem(name: "Existing", path: "/existing.mov", duration: 4, kind: .video)
+            let video = MediaItem(name: "Video", path: "/added.mov", duration: 1, kind: .video)
+            let picture = MediaItem(name: "Picture", path: "/added.png", duration: 5, kind: .image)
+            var original = Project()
+            original.media = [existing, video, picture]
+            original.clips = [Clip(mediaID: existing.id, sourceOut: 4), Clip(mediaID: existing.id, sourceOut: 4)]
+            let timeline = TimelineView(editor: editor)
+
+            for media in [video, picture] {
+                let token = TimelineDropItem.token("media:\(media.id.uuidString)")
+                for (choice, count, start) in [
+                    (VideoInsertionPlacement.before, 3, 0.0),
+                    (.split, 4, 2.0),
+                    (.after, 3, 4.0)
+                ] {
+                    editor.reset(original, url: nil)
+                    editor.seek(7)
+                    editor.preview(media)
+                    var prompts = 0
+                    editor.chooseVideoInsertionPlacement = { _ in prompts += 1; return choice }
+                    XCTAssertTrue(timeline.acceptLaneDrop([token], at: 2, audio: false))
+                    XCTAssertEqual(prompts, 1)
+                    let result = editor.project
+                    XCTAssertEqual(result.clips.count, count)
+                    XCTAssertEqual(result.media, original.media, "Library drops do not reimport media")
+                    XCTAssertEqual(editor.selectedClip?.mediaID, media.id)
+                    XCTAssertEqual(editor.playhead, start, accuracy: 0.001)
+                    XCTAssertNil(editor.selectedMediaID)
+                    editor.undo()
+                    XCTAssertEqual(editor.project, original)
+                    editor.redo()
+                    XCTAssertEqual(editor.project, result)
+                }
+
+                editor.reset(original, url: nil)
+                editor.preview(media)
+                editor.chooseVideoInsertionPlacement = { _ in nil }
+                XCTAssertFalse(timeline.acceptLaneDrop([token], at: 2, audio: false))
+                XCTAssertEqual(editor.project, original)
+                XCTAssertEqual(editor.selectedMediaID, media.id)
+                XCTAssertEqual(editor.playhead, 0)
+                XCTAssertFalse(editor.canUndo)
+
+                editor.reset(original, url: nil)
+                editor.seek(7)
+                editor.chooseVideoInsertionPlacement = { _ in XCTFail("A drop at a cut must not prompt"); return nil }
+                XCTAssertTrue(timeline.acceptLaneDrop([token], at: 4, audio: false))
+                XCTAssertEqual(editor.project.clips[1].mediaID, media.id)
+                XCTAssertEqual(editor.playhead, 4, accuracy: 0.001)
+            }
+
+            editor.reset(original, url: nil)
+            editor.seek(7)
+            editor.chooseVideoInsertionPlacement = { _ in nil }
+            let selectedID = editor.selectedClipID
+            XCTAssertFalse(timeline.acceptLaneDrop([.token("media:\(video.id.uuidString)")], at: 2, audio: false))
+            XCTAssertEqual(editor.selectedClipID, selectedID)
+            XCTAssertEqual(editor.playhead, 7)
+
+            var withTransition = original
+            withTransition.transitions = [ClipTransition(from: original.clips[0].id, to: original.clips[1].id, durationFrames: 15)]
+            editor.reset(withTransition, url: nil)
+            editor.chooseVideoInsertionPlacement = { _ in XCTFail("An overlap must not prompt"); return nil }
+            XCTAssertFalse(timeline.acceptLaneDrop([.token("media:\(video.id.uuidString)")], at: 3.75, audio: false))
+            XCTAssertEqual(editor.project, withTransition)
+            XCTAssertNotNil(editor.error)
+
+            editor.reset(original, url: nil)
+            XCTAssertTrue(timeline.acceptLaneDrop([.token("clip:\(original.clips[0].id.uuidString)")], at: 9, audio: false))
+            XCTAssertEqual(editor.project.clips.map(\.id), original.clips.reversed().map(\.id), "Timeline drags still reorder, not insert")
+        }
+    }
+
+    func testDirectImportAndFinderDropsUsePlacementChoicesAtomically() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("new.mov")
+        try await DemoMedia.create(at: url, seconds: 1, width: 64, height: 64)
+        let editor = await MainActor.run {
+            let editor = EditorStore(recoveryDirectory: directory)
+            let media = MediaItem(name: "Existing", path: url.path + ".other", duration: 4, kind: .video)
+            var project = Project()
+            project.media = [media]
+            project.clips = [Clip(mediaID: media.id, sourceOut: 4)]
+            editor.reset(project, url: nil)
+            editor.seek(2)
+            editor.chooseVideoInsertionPlacement = { _ in nil }
+            return editor
+        }
+        let original = await MainActor.run { editor.project }
+        await editor.importAndInsertURL(url)
+        await MainActor.run {
+            XCTAssertEqual(editor.project, original)
+            XCTAssertFalse(editor.canUndo)
+            XCTAssertNil(editor.busy)
+            editor.chooseVideoInsertionPlacement = { _ in .after }
+        }
+        await editor.importAndInsertURL(url)
+        await MainActor.run {
+            XCTAssertEqual(editor.project.clips.count, 2)
+            XCTAssertEqual(editor.project.start(of: editor.selectedClipID!), 4, accuracy: 0.001)
+            XCTAssertEqual(editor.project.media.count, 2)
+            editor.undo()
+            XCTAssertEqual(editor.project, original)
+            var prompts = 0
+            editor.chooseVideoInsertionPlacement = { _ in
+                prompts += 1
+                XCTAssertEqual(prompts, 1, "Cancellation must stop the remaining Finder files")
+                return nil
+            }
+        }
+        await editor.importAndInsertURLs([url, url], at: 2)
+        await MainActor.run {
+            XCTAssertEqual(editor.project, original)
+            XCTAssertFalse(editor.canUndo)
+            XCTAssertNil(editor.busy)
+        }
+
+        for (choice, count, start) in [
+            (VideoInsertionPlacement.before, 2, 0.0),
+            (.split, 3, 2.0),
+            (.after, 2, 4.0)
+        ] {
+            await MainActor.run {
+                editor.reset(original, url: nil)
+                editor.seek(1)
+                editor.chooseVideoInsertionPlacement = { _ in choice }
+            }
+            let inserted = await editor.importAndInsertURL(url, at: 2)
+            XCTAssertTrue(inserted)
+            await MainActor.run {
+                let result = editor.project
+                XCTAssertEqual(result.clips.count, count)
+                XCTAssertEqual(result.media.count, 2)
+                XCTAssertEqual(editor.playhead, start, accuracy: 0.001)
+                XCTAssertEqual(editor.selectedClip?.mediaID, result.media.last?.id)
+                editor.undo()
+                XCTAssertEqual(editor.project, original)
+                editor.redo()
+                XCTAssertEqual(editor.project, result)
+            }
+        }
+
+        await MainActor.run {
+            editor.reset(original, url: nil)
+            var prompts = 0
+            editor.chooseVideoInsertionPlacement = { _ in
+                prompts += 1
+                XCTAssertEqual(prompts, 1, "Subsequent files insert at the new cut")
+                return .split
+            }
+        }
+        await editor.importAndInsertURLs([url, url], at: 2)
+        await MainActor.run {
+            XCTAssertEqual(editor.project.clips.count, 4)
+            XCTAssertEqual(editor.project.media.count, 2)
+            XCTAssertEqual(editor.playhead, 3, accuracy: 0.001)
+            editor.undo()
+            editor.undo()
+            XCTAssertEqual(editor.project, original)
+            editor.chooseVideoInsertionPlacement = { _ in XCTFail("A Finder drop at a cut must not prompt"); return nil }
+        }
+        let atCut = await editor.importAndInsertURL(url, at: 0)
+        XCTAssertTrue(atCut)
+        await MainActor.run {
+            XCTAssertEqual(editor.project.clips.count, 2)
+            XCTAssertEqual(editor.playhead, 0)
         }
     }
 

@@ -377,7 +377,7 @@ struct TimelineView: View {
                 let position = location.x / pixelsPerSecond
                 let destination = location.y >= 30 && location.y < 140
                     ? editor.project.schedule.first { position >= $0.start && position < $0.end }?.clip.id : nil
-                return acceptDrop(value, before: destination)
+                return acceptDrop(value, at: position, before: destination)
             }
     }
 
@@ -578,14 +578,14 @@ struct TimelineView: View {
             return true
         }
         let destination = editor.project.schedule.first { position >= $0.start && position < $0.end }?.clip.id
-        return acceptDrop(value, before: destination)
+        return acceptDrop(value, at: position, before: destination)
     }
 
-    private func acceptDrop(_ value: String, before destination: UUID?) -> Bool {
+    private func acceptDrop(_ value: String, at position: Double, before destination: UUID?) -> Bool {
         guard !editor.locked else { return false }
         let parts = value.split(separator: ":", maxSplits: 1)
         guard parts.count == 2, let id = UUID(uuidString: String(parts[1])) else { return false }
-        if parts[0] == "media", let media = editor.media(id) { editor.add(media); return true }
+        if parts[0] == "media", let media = editor.media(id) { return editor.add(media, at: position) }
         if parts[0] == "clip" {
             if let destination { editor.move(id, before: destination) }
             else {
