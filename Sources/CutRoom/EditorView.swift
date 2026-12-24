@@ -156,7 +156,7 @@ struct EditorView: View {
         .disabled(editor.locked)
     }
 
-    private func mediaTile(_ media: MediaItem) -> some View {
+    func mediaTile(_ media: MediaItem) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomTrailing) {
                 GeometryReader { geometry in
@@ -173,6 +173,11 @@ struct EditorView: View {
                     .padding(4).background(.black.opacity(0.7)).padding(4)
             }
             .aspectRatio(16.0 / 9, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 5))
+            .overlay {
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(editor.selectedMediaID == media.id ? Color.yellow : Color.clear, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
             .contentShape(Rectangle()).onTapGesture { editor.preview(media) }
             HStack(spacing: 4) {
                 Text(media.name).font(.system(size: 11, weight: .medium)).lineLimit(1)

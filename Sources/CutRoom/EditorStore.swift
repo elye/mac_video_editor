@@ -28,6 +28,7 @@ struct TimelineNavigationItem: Equatable {
 @MainActor
 final class EditorStore: ObservableObject {
     @Published private(set) var project = Project()
+    @Published private(set) var selectedMediaID: UUID?
     @Published var selectedClipID: UUID?
     @Published var selectedAudioID: UUID?
     @Published var selectedOverlayID: UUID?
@@ -67,6 +68,9 @@ final class EditorStore: ObservableObject {
     private var pendingPreview: Project?
     private var readyItem: AVPlayerItem?
     private var readySourceName: String?
+    private var readyMediaID: UUID?
+    private var readyProjectGeneration: UUID?
+    private var readyTimelineProject: Project?
     private var previewError: String?
     private var seekRevision = 0
     private var exportTask: Task<Void, Never>?
@@ -89,6 +93,27 @@ final class EditorStore: ObservableObject {
     var selectedOverlay: OverlayClip? { project.overlays.first { $0.id == selectedOverlayID } }
     var selectedText: TextClip? { project.textClips.first { $0.id == selectedTextID } }
     var selectedTransition: ClipTransition? { project.transitions.first { $0.from == selectedBoundaryFrom } }
+
+    private func clearTimelineSelection() {
+        selectedClipID = nil
+        selectedAudioID = nil
+        selectedOverlayID = nil
+        selectedTextID = nil
+        selectedBoundaryFrom = nil
+    }
+
+    private func selectDisplayedTimelineItem() {
+        let time = min(max(0, playhead), max(0, project.duration - 1.0 / 600))
+        if let clip = project.clip(at: time) {
+            selectedClipID = clip.id
+        } else if let overlay = project.overlays.reversed().first(where: { $0.start <= time && time < $0.start + $0.duration }) {
+            selectedOverlayID = overlay.id
+        } else if let text = project.textClips.first(where: { $0.start <= time && time < $0.end }) {
+            selectedTextID = text.id
+        } else if let audio = project.audio.first(where: { $0.start <= time && time < $0.start + $0.duration }) {
+            selectedAudioID = audio.id
+        }
+    }
 
     func nextClip(after id: UUID) -> Clip? {
         guard let index = project.clips.firstIndex(where: { $0.id == id }), index + 1 < project.clips.count else { return nil }
@@ -176,6 +201,7 @@ final class EditorStore: ObservableObject {
                 self.isPlaying = self.player.rate != 0
             }
         }
+        selectDisplayedTimelineItem()
         if project.duration > 0 { rebuild() }
         Task { await refreshThumbnails() }
     }
@@ -337,14 +363,17 @@ final class EditorStore: ObservableObject {
     }
 
     func selectOverlay(_ id: UUID) {
+        guard let overlay = project.overlays.first(where: { $0.id == id }) else { return }
         selectedTextID = nil
         selectedOverlayID = id
         selectedClipID = nil
         selectedAudioID = nil
         selectedBoundaryFrom = nil
         if sourceName != nil {
-            playhead = selectedOverlay?.start ?? 0
+            playhead = overlay.start
             rebuild()
+        } else if playhead < overlay.start || playhead >= overlay.start + overlay.duration {
+            seek(overlay.start)
         }
     }
 
@@ -402,6 +431,7 @@ final class EditorStore: ObservableObject {
         dirty = true
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
+        if !project.media.contains(where: { $0.id == selectedMediaID }) { selectedMediaID = nil }
         if !project.clips.contains(where: { $0.id == selectedClipID }) { selectedClipID = nil }
         if !project.audio.contains(where: { $0.id == selectedAudioID }) { selectedAudioID = nil }
         if !project.overlays.contains(where: { $0.id == selectedOverlayID }) { selectedOverlayID = nil }
@@ -502,11 +532,18 @@ final class EditorStore: ObservableObject {
     }
 
     func selectAudio(_ id: UUID) {
+        guard let clip = project.audio.first(where: { $0.id == id }) else { return }
         selectedTextID = nil
         selectedOverlayID = nil
         selectedBoundaryFrom = nil
         selectedAudioID = id
         selectedClipID = nil
+        if sourceName != nil {
+            playhead = clip.start
+            rebuild()
+        } else if playhead < clip.start || playhead >= clip.start + clip.duration {
+            seek(clip.start)
+        }
     }
 
     func add(_ media: MediaItem) {
@@ -517,14 +554,12 @@ final class EditorStore: ObservableObject {
         if media.kind != .audio {
             let clip = Clip(mediaID: media.id, sourceOut: media.kind == .image ? 5 : media.duration)
             edit(media.kind == .image ? "Add picture" : "Add video") { $0.clips.append(clip) }
-            selectedClipID = clip.id
-            selectedAudioID = nil
+            if project.clips.contains(where: { $0.id == clip.id }) { selectClip(clip.id) }
         } else {
             var clip = AudioClip(mediaID: media.id, sourceOut: media.duration)
             clip.start = sourceName == nil ? min(playhead, project.duration) : 0
             edit("Add audio") { $0.audio.append(clip) }
-            selectedAudioID = clip.id
-            selectedClipID = nil
+            if project.audio.contains(where: { $0.id == clip.id }) { selectAudio(clip.id) }
         }
     }
 
@@ -719,6 +754,13 @@ final class EditorStore: ObservableObject {
     }
 
     func rebuild(reload: Bool = false) {
+        if sourceName != nil {
+            selectedMediaID = nil
+            playhead = min(max(0, playhead), project.duration)
+            if navigableTimelineSelection == nil && selectedBoundaryFrom == nil {
+                selectDisplayedTimelineItem()
+            }
+        }
         if !reload, isBuilding, sourceName == nil, pendingPreview?.canReusePreview(for: project, includeTextLayers: false) == true { return }
         if !reload, previewError == nil, !isBuilding, sourceName == nil, let item = player.currentItem,
            item === readyItem, item.status == .readyToPlay, let previewBundle {
@@ -818,6 +860,9 @@ final class EditorStore: ObservableObject {
         pendingPreview = nil
         readyItem = player.currentItem
         readySourceName = sourceName
+        readyMediaID = selectedMediaID
+        readyProjectGeneration = projectGeneration
+        readyTimelineProject = sourceName == nil ? project : nil
         if error == previewError { error = nil }
         previewError = nil
         isBuilding = false
@@ -833,9 +878,23 @@ final class EditorStore: ObservableObject {
         isBuilding = false
         previewTask = nil
         // Keep the last usable picture if a replacement fails, without hiding the error.
-        if let readyItem, readyItem.status == .readyToPlay {
+        if readyProjectGeneration == projectGeneration, let readyItem, readyItem.status == .readyToPlay {
             sourceName = readySourceName
+            let position = readyItem.currentTime().seconds
+            if position.isFinite { playhead = position }
+            clearTimelineSelection()
+            if readySourceName == nil {
+                selectedMediaID = nil
+                if readyTimelineProject?.hasSamePlaybackBase(as: project) == true {
+                    selectDisplayedTimelineItem()
+                }
+            } else {
+                selectedMediaID = project.media.contains(where: { $0.id == readyMediaID }) ? readyMediaID : nil
+            }
             setPlayerItem(readyItem, generation: generation)
+        } else {
+            selectedMediaID = nil
+            clearTimelineSelection()
         }
     }
 
@@ -854,6 +913,8 @@ final class EditorStore: ObservableObject {
 
     func preview(_ item: MediaItem) {
         guard !locked else { return }
+        clearTimelineSelection()
+        selectedMediaID = project.media.contains(where: { $0.id == item.id }) ? item.id : nil
         let generation = beginPreview(source: item.name)
         playhead = 0
         previewTask = Task {
@@ -1143,7 +1204,8 @@ final class EditorStore: ObservableObject {
         }
     }
 
-    private func reset(_ value: Project, url: URL?) {
+    func reset(_ value: Project, url: URL?) {
+        selectedMediaID = nil
         selectedTextID = nil
         projectGeneration = UUID()
         lyricEditorID = nil
@@ -1163,6 +1225,7 @@ final class EditorStore: ObservableObject {
         thumbnails = [:]
         playhead = 0
         notice = nil
+        selectDisplayedTimelineItem()
         rebuild()
     }
 

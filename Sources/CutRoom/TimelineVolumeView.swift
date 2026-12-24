@@ -142,7 +142,9 @@ struct TimelineClipMenu: View {
         let position = editor.playhead
         let timeline = editor.sourceName == nil
         if video { editor.selectClip(id) } else { editor.selectAudio(id) }
-        if timeline { editor.seek(position) }
+        let start = video ? editor.project.start(of: id) : (editor.selectedAudio?.start ?? 0)
+        let duration = video ? (editor.selectedClip?.duration ?? 0) : (editor.selectedAudio?.duration ?? 0)
+        if timeline && position >= start && position < start + duration { editor.seek(position) }
     }
 
     var body: some View {

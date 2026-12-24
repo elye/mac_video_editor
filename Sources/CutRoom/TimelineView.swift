@@ -671,7 +671,7 @@ private struct OverlayTimelineStrip: View {
     }
 }
 
-private struct AudioTimelineStrip: View {
+struct AudioTimelineStrip: View {
     @ObservedObject var editor: EditorStore
     let clip: AudioClip
     let pixelsPerSecond: Double
@@ -702,7 +702,7 @@ private struct AudioTimelineStrip: View {
                 .frame(height: 44).padding(.horizontal, 3)
         }.background(studioAccent.opacity(0.25), in: RoundedRectangle(cornerRadius: 4))
             .clipShape(RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedAudioID == clip.id ? Color.white : studioAccent.opacity(0.6)))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedAudioID == clip.id ? Color.yellow : studioAccent.opacity(0.6)))
             .accessibilityLabel("Audio: \(editor.media(clip.mediaID)?.name ?? "Audio"), at \(timecode(clip.start))")
             .accessibilityAction { editor.selectAudio(clip.id) }
             .contextMenu { TimelineClipMenu(editor: editor, id: clip.id, video: false) { showSettings = true } }
