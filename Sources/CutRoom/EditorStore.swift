@@ -717,7 +717,12 @@ final class EditorStore: ObservableObject {
             deleteText(id)
             return
         }
-        if selectedBoundaryFrom != nil { setTransition(nil); return }
+        if let from = selectedBoundaryFrom {
+            guard selectedTransition != nil, let next = nextClip(after: from) else { return }
+            setTransition(nil)
+            if selectedTransition == nil { selectClip(next.id) }
+            return
+        }
         edit("Delete") { project in
             project.clips.removeAll { $0.id == selectedClipID }
             project.audio.removeAll { $0.id == selectedAudioID }

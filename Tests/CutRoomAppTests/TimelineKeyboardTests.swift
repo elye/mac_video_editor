@@ -1,10 +1,112 @@
 import AppKit
+import AVFoundation
 import CutRoomCore
 import SwiftUI
 import XCTest
 @testable import CutRoom
 
 final class TimelineKeyboardTests: XCTestCase {
+    func testDeleteTransitionSelectsRightClipAtItsNewStart() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let videoURL = directory.appendingPathComponent("source.mov")
+        try await DemoMedia.create(at: videoURL, seconds: 2, width: 64, height: 64)
+        let media = MediaItem(name: "Video", path: videoURL.path, duration: 2, kind: .video)
+        let left = Clip(mediaID: media.id, sourceOut: 2)
+        let right = Clip(mediaID: media.id, sourceOut: 2)
+        let third = Clip(mediaID: media.id, sourceOut: 2)
+        let transition = ClipTransition(from: left.id, to: right.id)
+        let otherTransition = ClipTransition(from: right.id, to: third.id)
+
+        let fixture = try await MainActor.run {
+            _ = NSApplication.shared
+            let editor = EditorStore(recoveryDirectory: directory)
+            var project = Project()
+            project.media = [media]
+            project.clips = [left, right, third]
+            project.transitions = [transition, otherTransition]
+            editor.reset(project, url: nil)
+
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 280),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            let host = NSHostingView(rootView: CutRoom.TimelineView(editor: editor))
+            let container = NSView(frame: try XCTUnwrap(window.contentView).bounds)
+            host.frame = container.bounds
+            host.autoresizingMask = [.width, .height]
+            container.addSubview(host)
+            window.contentView = container
+            window.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            @MainActor func findSurface(_ view: NSView) -> CutRoom.TimelineView.TimelineKeyboardShortcuts.Surface? {
+                if let surface = view as? CutRoom.TimelineView.TimelineKeyboardShortcuts.Surface { return surface }
+                for child in view.subviews {
+                    if let surface = findSurface(child) { return surface }
+                }
+                return nil
+            }
+            return (editor, window, try XCTUnwrap(findSurface(host)))
+        }
+        let (editor, window, surface) = fixture
+        func waitForPreview() async throws {
+            for _ in 0..<300 {
+                if await MainActor.run(body: { !editor.isBuilding }) { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTFail("Preview did not finish")
+        }
+        try await waitForPreview()
+        try await MainActor.run {
+            XCTAssertNil(editor.error)
+            editor.selectBoundary(after: left.id)
+            XCTAssertEqual(editor.selectedTransition?.id, transition.id)
+            XCTAssertEqual(editor.project.start(of: right.id), 1.5, accuracy: 0.001)
+            @MainActor func key(_ code: UInt16, _ character: String, repeated: Bool = false) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                               timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                               characters: character, charactersIgnoringModifiers: character,
+                                               isARepeat: repeated, keyCode: code))
+            }
+            let delete = try key(51, "\u{7f}")
+            XCTAssertNil(surface.handle(try key(51, "\u{7f}", repeated: true)))
+            XCTAssertEqual(editor.project.transitions.count, 2, "Key repeats must not delete transitions")
+            let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+            window.contentView?.addSubview(textView)
+            XCTAssertTrue(window.makeFirstResponder(textView))
+            XCTAssertNotNil(surface.handle(delete), "Delete must remain available while editing text")
+            XCTAssertEqual(editor.project.transitions.count, 2)
+            textView.removeFromSuperview()
+            window.makeFirstResponder(nil)
+
+            XCTAssertNil(surface.handle(delete))
+            XCTAssertEqual(editor.project.transitions, [otherTransition])
+            XCTAssertEqual(editor.selectedClipID, right.id)
+            XCTAssertNil(editor.selectedBoundaryFrom)
+            XCTAssertEqual(editor.playhead, 2, accuracy: 0.001, "Use the right clip's start after removing the overlap")
+        }
+        try await waitForPreview()
+        try await MainActor.run {
+            XCTAssertNil(editor.error)
+            XCTAssertEqual(editor.player.currentTime().seconds, 2, accuracy: 0.02)
+            editor.undo()
+            XCTAssertEqual(editor.project.transitions, [transition, otherTransition], "Undo restores only the removed transition")
+            editor.selectBoundary(after: left.id)
+            let forwardDelete = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                                characters: "\u{f728}", charactersIgnoringModifiers: "\u{f728}",
+                                                                isARepeat: false, keyCode: 117))
+            XCTAssertNil(surface.handle(forwardDelete))
+            XCTAssertEqual(editor.project.transitions, [otherTransition])
+            XCTAssertEqual(editor.selectedClipID, right.id)
+            XCTAssertEqual(editor.playhead, 2, accuracy: 0.001)
+            editor.selectBoundary(after: left.id)
+            XCTAssertNil(editor.selectedTransition)
+            XCTAssertNotNil(surface.handle(forwardDelete), "A boundary without a transition must not consume Delete")
+            XCTAssertEqual(editor.project.transitions, [otherTransition])
+        }
+        try await waitForPreview()
+    }
+
     func testVerticalNavigationRemembersClipsAndScrollsOnlyWhenHidden() async throws {
         try await MainActor.run {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -33,7 +33,7 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 | Insert media at the playhead | Option-Command-I |
 | Split at the playhead | Command-B |
 | Duplicate selection | Command-D |
-| Delete selected timeline item | Delete (Backspace) or Command-Delete |
+| Delete selected timeline item or transition | Delete (Backspace) or Command-Delete |
 | Navigate clip edges on the same timeline row | Left / Right Arrow |
 | Select a nearby clip on the row above / below | Up / Down Arrow |
 | Move selected clip earlier | Option-Command-Left Arrow |
@@ -138,7 +138,7 @@ The app also keeps local recovery state under `~/Library/Application Support/Cut
 2. Click the **+ marker between clips**, or select the first clip and choose **Transition to Next Clip** in the Inspector.
 3. Choose a style from the transition Style picker. There are **19 styles**: cross dissolve; black/white dips; left/right/top/bottom wipes, slides, and pushes; iris open/close; blur dissolve; pixel dissolve.
 4. Adjust the frame duration and source-audio mode, then click **Preview Transition** or play across the boundary.
-5. To return to a cut, choose **None (Cut)** or **Remove Transition**. Changes support undo/redo and are saved with the project.
+5. To return to a cut, choose **None (Cut)** or **Remove Transition**. Alternatively, select the transition and press **Delete**; the right clip is selected at its new start. Changes support undo/redo and are saved with the project.
 
 Transitions overlap the selected clip ranges and shorten the movie: two five-second clips with a one-second transition produce nine seconds. The default request is 0.5 seconds, capped at half the shorter clip; very short clips cannot accept an overlap. Independent music keeps its existing timeline start. A trim/speed/split that would invalidate an existing transition is rejected: shorten or remove that transition first. Splitting inside an overlap is also blocked.
 
