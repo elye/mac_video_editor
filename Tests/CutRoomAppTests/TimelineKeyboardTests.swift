@@ -5,6 +5,122 @@ import XCTest
 @testable import CutRoom
 
 final class TimelineKeyboardTests: XCTestCase {
+    func testVerticalNavigationRemembersClipsAndScrollsOnlyWhenHidden() async throws {
+        try await MainActor.run {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            _ = NSApplication.shared
+            let editor = EditorStore(recoveryDirectory: directory)
+            let media = MediaItem(name: "Video", path: directory.appendingPathComponent("source.mov").path, duration: 30, kind: .video)
+            let first = Clip(mediaID: media.id, sourceOut: 4)
+            let second = Clip(mediaID: media.id, sourceOut: 10)
+            let earlierText = TextClip(start: 0, duration: 1)
+            let longText = TextClip(start: 2, duration: 8)
+            var earlyAudio = AudioClip(mediaID: media.id, sourceOut: 2)
+            earlyAudio.start = 1
+            var nearbyAudio = AudioClip(mediaID: media.id, sourceOut: 2)
+            nearbyAudio.start = 8
+            var overlappingAudio = AudioClip(mediaID: media.id, sourceOut: 2)
+            overlappingAudio.start = 8.5
+            editor.edit("Vertical navigation") {
+                $0.media = [media]
+                $0.clips = [first, second]
+                $0.textClips = [earlierText, longText]
+                $0.audio = [earlyAudio, nearbyAudio, overlappingAudio]
+            }
+            editor.selectClip(second.id)
+
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 280),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            let host = NSHostingView(rootView: CutRoom.TimelineView(editor: editor))
+            let container = NSView(frame: try XCTUnwrap(window.contentView).bounds)
+            host.frame = container.bounds
+            host.autoresizingMask = [.width, .height]
+            container.addSubview(host)
+            window.contentView = container
+            window.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+
+            @MainActor func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+                if let result = view as? T { return result }
+                for child in view.subviews {
+                    if let result = find(type, in: child) { return result }
+                }
+                return nil
+            }
+            let surface = try XCTUnwrap(find(CutRoom.TimelineView.TimelineKeyboardShortcuts.Surface.self, in: host))
+            let scroll = try XCTUnwrap(find(NSScrollView.self, in: host))
+            let location = surface.convert(NSPoint(x: surface.bounds.midX, y: surface.bounds.midY), to: nil)
+            let mouse = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [],
+                                                         timestamp: 0, windowNumber: window.windowNumber,
+                                                         context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            _ = surface.handle(mouse)
+            @MainActor func key(_ code: UInt16, _ character: String) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                               timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                               characters: character, charactersIgnoringModifiers: character,
+                                               isARepeat: false, keyCode: code))
+            }
+            let up = try key(126, "\u{f700}")
+            let down = try key(125, "\u{f701}")
+            let left = try key(123, "\u{f702}")
+            var alerts = 0
+            surface.boundaryAlert = { alerts += 1 }
+
+            let originalPosition = scroll.contentView.bounds.origin
+            XCTAssertNil(surface.handle(down))
+            XCTAssertEqual(editor.selectedTextID, longText.id, "The overlapping title is closer than a title outside the video")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertEqual(scroll.contentView.bounds.minX, originalPosition.x, accuracy: 0.5)
+            XCTAssertEqual(scroll.contentView.bounds.minY, originalPosition.y, accuracy: 0.5, "A partially visible title must not scroll")
+            XCTAssertNil(surface.handle(up))
+            XCTAssertEqual(editor.selectedClipID, second.id, "Reversing direction returns to the previous clip")
+            XCTAssertNil(surface.handle(down))
+            XCTAssertEqual(editor.selectedTextID, longText.id)
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(editor.selectedTextID, earlierText.id)
+            XCTAssertNil(surface.handle(up))
+            XCTAssertEqual(editor.selectedClipID, first.id, "Horizontal selection changes reset vertical history")
+            XCTAssertNil(surface.handle(up))
+            XCTAssertEqual(alerts, 1, "The top row alerts without changing selection")
+
+            editor.selectText(longText.id, at: 8.5)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            let beforeHiddenClip = scroll.contentView.bounds.minX
+            XCTAssertNil(surface.handle(down))
+            XCTAssertEqual(editor.selectedAudioID, nearbyAudio.id, "The closest overlapping audio is selected on the next row")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertGreaterThan(scroll.contentView.bounds.minX, beforeHiddenClip, "A horizontally hidden clip should be revealed")
+            let beforeHiddenRow = scroll.contentView.bounds.minY
+            XCTAssertNil(surface.handle(down))
+            XCTAssertEqual(editor.selectedAudioID, overlappingAudio.id)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertGreaterThan(scroll.contentView.bounds.minY, beforeHiddenRow, "A hidden row should be revealed")
+            XCTAssertNil(surface.handle(up))
+            XCTAssertEqual(editor.selectedAudioID, nearbyAudio.id)
+            XCTAssertNil(surface.handle(up))
+            XCTAssertEqual(editor.selectedTextID, longText.id, "Returning through multiple rows restores each selection")
+
+            let overlay = OverlayClip(mediaID: media.id, sourceOut: 10)
+            editor.edit("Add overlay") { $0.overlays = [overlay] }
+            editor.selectClip(first.id)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertNil(surface.handle(down))
+            XCTAssertEqual(editor.selectedOverlayID, overlay.id)
+            XCTAssertNil(surface.handle(down))
+            XCTAssertEqual(editor.selectedTextID, earlierText.id)
+            XCTAssertNil(surface.handle(up))
+            XCTAssertEqual(editor.selectedOverlayID, overlay.id)
+
+            let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+            container.addSubview(textView)
+            XCTAssertTrue(window.makeFirstResponder(textView))
+            XCTAssertNotNil(surface.handle(up), "Arrow keys must remain available while editing text")
+            XCTAssertEqual(editor.selectedOverlayID, overlay.id)
+            textView.removeFromSuperview()
+        }
+    }
+
     func testBoundaryAlertsOnlyWhenClipEdgeIsVisible() async throws {
         try await MainActor.run {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

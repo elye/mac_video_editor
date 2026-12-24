@@ -44,13 +44,21 @@ struct TimelineView: View {
                     }
                     .coordinateSpace(name: "timelineViewport")
                     .onPreferenceChange(ClipEdgeFrameKey.self) { clipEdgeFrames = $0 }
-                    .background(TimelineKeyboardShortcuts(editor: editor) { target in
+                    .background(TimelineKeyboardShortcuts(editor: editor) { target, onlyIfInvisible in
                         // Scroll positions are rounded to the nearest display pixel.
                         let pixelRounding = 0.5 / max(displayScale, 1) + 1e-6
-                        if let frame = clipEdgeFrames[target],
-                           frame.minX >= -pixelRounding, frame.maxX <= geometry.size.width + pixelRounding,
-                           frame.maxY > 0, frame.minY < geometry.size.height {
-                            return false
+                        if let frame = clipEdgeFrames[target] {
+                            if onlyIfInvisible {
+                                if frame.maxX > 0, frame.minX < geometry.size.width,
+                                   frame.maxY > 0, frame.minY < geometry.size.height { return false }
+                            } else {
+                                switch target {
+                                case .clip: break
+                                case .leadingEdge, .trailingEdge:
+                                    if frame.minX >= -pixelRounding, frame.maxX <= geometry.size.width + pixelRounding,
+                                       frame.maxY > 0, frame.minY < geometry.size.height { return false }
+                                }
+                            }
                         }
                         proxy.scrollTo(target)
                         return true
@@ -62,7 +70,7 @@ struct TimelineView: View {
 
     struct TimelineKeyboardShortcuts: NSViewRepresentable {
         let editor: EditorStore
-        let revealClip: (ClipScrollTarget) -> Bool
+        let revealClip: (ClipScrollTarget, Bool) -> Bool
 
         func makeNSView(context: Context) -> Surface {
             let view = Surface()
@@ -78,10 +86,49 @@ struct TimelineView: View {
 
         final class Surface: NSView {
             weak var editor: EditorStore?
-            var revealClip: ((ClipScrollTarget) -> Bool)?
+            var revealClip: ((ClipScrollTarget, Bool) -> Bool)?
             var boundaryAlert = { NSSound.beep() }
             private var monitor: Any?
             private var timelineActive = false
+            private var verticalRows: [[TimelineNavigationItem]]?
+            private var verticalSelections: [Int: TimelineClipSelection] = [:]
+            private var lastVerticalSelection: TimelineClipSelection?
+
+            private func resetVerticalNavigation() {
+                verticalRows = nil
+                verticalSelections.removeAll()
+                lastVerticalSelection = nil
+            }
+
+            private func navigateVertically(_ direction: Int, editor: EditorStore, selection: TimelineClipSelection) {
+                let rows = editor.timelineNavigationRows
+                if lastVerticalSelection != selection || verticalRows != rows { resetVerticalNavigation() }
+                guard let row = rows.firstIndex(where: { $0.contains { $0.selection == selection } }),
+                      let current = rows[row].first(where: { $0.selection == selection }) else { return }
+                let nextRow = row + direction
+                guard rows.indices.contains(nextRow) else { boundaryAlert(); return }
+
+                let candidates = rows[nextRow]
+                let remembered = verticalSelections[nextRow].flatMap { selected in
+                    candidates.first { $0.selection == selected }
+                }
+                guard let target = remembered ?? candidates.min(by: {
+                    let leftDistance = current.distance(to: $0), rightDistance = current.distance(to: $1)
+                    if leftDistance != rightDistance { return leftDistance < rightDistance }
+                    let leftTime = max(0, $0.start - editor.playhead, editor.playhead - $0.end)
+                    let rightTime = max(0, $1.start - editor.playhead, editor.playhead - $1.end)
+                    if leftTime != rightTime { return leftTime < rightTime }
+                    let leftCenter = abs(($0.start + $0.end) / 2 - editor.playhead)
+                    let rightCenter = abs(($1.start + $1.end) / 2 - editor.playhead)
+                    return leftCenter == rightCenter ? $0.start < $1.start : leftCenter < rightCenter
+                }) else { return }
+                verticalRows = rows
+                verticalSelections[row] = selection
+                verticalSelections[nextRow] = target.selection
+                lastVerticalSelection = target.selection
+                editor.selectTimelineItem(target, at: editor.playhead)
+                _ = revealClip?(.clip(target.selection), true)
+            }
 
             override func viewDidMoveToWindow() {
                 super.viewDidMoveToWindow()
@@ -105,6 +152,7 @@ struct TimelineView: View {
                       NSApp.modalWindow == nil, let editor, !editor.locked else { return event }
 
                 if event.type == .leftMouseDown {
+                    resetVerticalNavigation()
                     timelineActive = bounds.contains(convert(event.locationInWindow, from: nil))
                     if timelineActive,
                        window.firstResponder is NSTextView || window.firstResponder is NSTextField {
@@ -127,12 +175,18 @@ struct TimelineView: View {
                     return nil
                 case 123, 124:
                     guard timelineActive, let selection = editor.navigableTimelineSelection else { return event }
+                    if case .overlay = selection { return event }
                     if editor.selectAdjacentTimelineClip(event.keyCode == 123 ? .previous : .next) {
-                        if let selected = editor.navigableTimelineSelection { _ = revealClip?(.clip(selected)) }
+                        resetVerticalNavigation()
+                        if let selected = editor.navigableTimelineSelection { _ = revealClip?(.clip(selected), false) }
                     } else {
                         let target: ClipScrollTarget = event.keyCode == 123 ? .leadingEdge(selection) : .trailingEdge(selection)
-                        if revealClip?(target) == false { boundaryAlert() }
+                        if revealClip?(target, false) == false { boundaryAlert() }
                     }
+                    return nil
+                case 125, 126:
+                    guard timelineActive, let selection = editor.navigableTimelineSelection else { return event }
+                    navigateVertically(event.keyCode == 126 ? -1 : 1, editor: editor, selection: selection)
                     return nil
                 default:
                     return event
@@ -255,6 +309,7 @@ struct TimelineView: View {
                                                 .overlay(alignment: .trailing) {
                                                     ClipEdge(target: .trailingEdge(.video(clip.id)), selected: editor.selectedClipID == clip.id)
                                                 }
+                                                .background { ClipFrame(selection: .video(clip.id)) }
                                                 .id(ClipScrollTarget.clip(.video(clip.id)))
                                             Spacer(minLength: 0).allowsHitTesting(false)
                                         }.frame(width: width, height: 102, alignment: .leading)
@@ -288,11 +343,24 @@ struct TimelineView: View {
         }
     }
 
+    struct ClipFrame: View {
+        let selection: TimelineClipSelection
+
+        var body: some View {
+            GeometryReader { geometry in
+                Color.clear.preference(key: ClipEdgeFrameKey.self,
+                                       value: [.clip(selection): geometry.frame(in: .named("timelineViewport"))])
+            }.allowsHitTesting(false)
+        }
+    }
+
     private func overlayStrip(_ overlay: OverlayClip, width: Double) -> some View {
                                     HStack(spacing: 0) {
                                         Color.clear.frame(width: min(overlay.start * pixelsPerSecond, width - 24))
                                         OverlayTimelineStrip(editor: editor, overlay: overlay, pixelsPerSecond: pixelsPerSecond)
                                             .frame(width: max(24, min(overlay.duration, max(0, editor.project.duration - overlay.start)) * pixelsPerSecond), height: overlayLaneHeight(overlay) - 8)
+                                            .background { ClipFrame(selection: .overlay(overlay.id)) }
+                                            .id(ClipScrollTarget.clip(.overlay(overlay.id)))
                                         Spacer(minLength: 0)
                                     }.frame(width: width, height: overlayLaneHeight(overlay), alignment: .leading).clipped()
     }
@@ -373,6 +441,7 @@ struct TimelineView: View {
                         .overlay(alignment: .trailing) {
                             ClipEdge(target: .trailingEdge(.audio(clip.id)), selected: editor.selectedAudioID == clip.id)
                         }
+                        .background { ClipFrame(selection: .audio(clip.id)) }
                         .id(ClipScrollTarget.clip(.audio(clip.id)))
                     Spacer(minLength: 0).allowsHitTesting(false)
                 }.frame(width: width, height: 80, alignment: .leading)

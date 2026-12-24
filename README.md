@@ -35,6 +35,7 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 | Duplicate selection | Command-D |
 | Delete selected timeline item | Delete (Backspace) or Command-Delete |
 | Select previous / next video, picture, text, or audio clip on the same row | Left / Right Arrow |
+| Select a nearby clip on the row above / below | Up / Down Arrow |
 | Move selected clip earlier | Option-Command-Left Arrow |
 | Move selected clip later | Option-Command-Right Arrow |
 | Undo | Command-Z |
@@ -45,6 +46,8 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 | Export movie | Command-E |
 
 Click a video, picture, text, or audio clip in the timeline before using Left or Right to select its neighbor on the same row; the playhead moves to the selected clip and the timeline scrolls to show it. At either end, another arrow press reveals that clip's outer edge; the system alert sounds only when the edge is already visible. Click the timeline before using Space or Delete if a text field was active. While editing text, these keys type or delete text instead.
+
+Up and Down move between populated video, overlay, text, and audio rows, selecting the closest clip in time. Reversing direction returns to the previously selected clip on that row until you select a different clip horizontally or click elsewhere. The timeline scrolls only when the selected clip is entirely out of view. At the top or bottom row, the system alert sounds.
 
 1. Import pictures, video or audio with **Import** or Command-I. To choose one file and add it to the timeline in one step, use **Insert Media…** or Option-Command-I; video and pictures are inserted at the playhead, while music starts there on an audio track. You can also drag a Finder file directly onto the main video or audio lane to insert it at that point. Newly inserted files are added to the project library automatically. Finder files can also be dropped onto the media library. **Create Sample Film** generates an original animated landscape without downloading assets.
 2. Click a library thumbnail to preview the source. Use its plus button or drag it to the timeline to add it. Media-panel drags retain their existing behavior alongside Finder drops: visual media adds to the main track, music drops use their audio start position, and timeline clips can still be reordered. Drop Finder files onto the Video/Canvas row using the same file-drop workflow as the media library; the row highlights while targeted. Multiple visual files are inserted in order. Inserting inside a clip splits it; transition overlaps cannot be split. The import and insertion undo together. The **Timeline** button returns from source preview to the edited movie.

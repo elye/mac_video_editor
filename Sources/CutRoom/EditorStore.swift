@@ -10,8 +10,19 @@ extension UTType {
 
 enum TimelineClipSelection: Hashable {
     case video(UUID)
+    case overlay(UUID)
     case text(UUID)
     case audio(UUID)
+}
+
+struct TimelineNavigationItem: Equatable {
+    let selection: TimelineClipSelection
+    let start: Double
+    let end: Double
+
+    func distance(to other: TimelineNavigationItem) -> Double {
+        max(0, other.start - end, start - other.end)
+    }
 }
 
 @MainActor
@@ -428,9 +439,43 @@ final class EditorStore: ObservableObject {
 
     var navigableTimelineSelection: TimelineClipSelection? {
         if let clip = selectedClip { return .video(clip.id) }
+        if let overlay = selectedOverlay { return .overlay(overlay.id) }
         if let text = selectedText { return .text(text.id) }
         if let audio = selectedAudio { return .audio(audio.id) }
         return nil
+    }
+
+    var timelineNavigationRows: [[TimelineNavigationItem]] {
+        let video = project.schedule.map {
+            TimelineNavigationItem(selection: .video($0.clip.id), start: $0.start, end: $0.end)
+        }
+        let overlays = project.overlays.reversed().map {
+            [TimelineNavigationItem(selection: .overlay($0.id), start: $0.start, end: $0.start + $0.duration)]
+        }
+        let text = TextClip.timelineRows(project.textClips).map { row in
+            row.map { TimelineNavigationItem(selection: .text($0.id), start: $0.start, end: $0.end) }
+        }
+        let audio = AudioClip.timelineRows(project.audio).map { row in
+            row.map { TimelineNavigationItem(selection: .audio($0.id), start: $0.start, end: $0.start + $0.duration) }
+        }
+        return ([video] + overlays + text + audio).filter { !$0.isEmpty }
+    }
+
+    func selectTimelineItem(_ item: TimelineNavigationItem, at time: Double) {
+        let position = min(item.end, max(item.start, time))
+        switch item.selection {
+        case .video(let id):
+            selectClip(id)
+            seek(position)
+        case .overlay(let id):
+            selectOverlay(id)
+            if sourceName != nil { playhead = position; rebuild() } else { seek(position) }
+        case .text(let id):
+            selectText(id, at: position)
+        case .audio(let id):
+            selectAudio(id)
+            if sourceName != nil { playhead = position; rebuild() } else { seek(position) }
+        }
     }
 
     func selectAdjacentTimelineClip(_ direction: FramingLinkDirection) -> Bool {
@@ -438,6 +483,8 @@ final class EditorStore: ObservableObject {
         switch selection {
         case .video:
             return selectAdjacentClip(direction)
+        case .overlay:
+            return false
         case .text(let id):
             guard let neighbor = project.textNeighbor(id, direction: direction) else { return false }
             selectText(neighbor.id, at: neighbor.start)
