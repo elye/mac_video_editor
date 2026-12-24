@@ -180,8 +180,32 @@ final class TimelineKeyboardTests: XCTestCase {
             alerts = 0
             XCTAssertNil(surface.handle(right))
             XCTAssertEqual(editor.selectedClipID, last.id)
+            XCTAssertEqual(editor.playhead, 2, accuracy: 0.001)
             XCTAssertNil(surface.handle(right))
-            XCTAssertEqual(alerts, 1, "The already-visible end should alert even before a layout update")
+            XCTAssertEqual(editor.playhead, 4, accuracy: 0.001)
+            XCTAssertEqual(alerts, 0, "Moving to the end should not alert")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(alerts, 1, "The visible end should alert once the playhead is there")
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(editor.selectedClipID, first.id)
+            XCTAssertEqual(editor.playhead, 2, accuracy: 0.001, "Moving left selects the previous clip's end")
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.selectedClipID, last.id)
+            XCTAssertEqual(editor.playhead, 4, accuracy: 0.001, "Moving right from an end keeps the end")
+            editor.seek(2)
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(editor.selectedClipID, first.id)
+            XCTAssertEqual(editor.playhead, 0, accuracy: 0.001, "Moving left from a start keeps the start")
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.selectedClipID, last.id)
+            XCTAssertEqual(editor.playhead, 2, accuracy: 0.001, "Moving right from a start keeps the start")
+            editor.seek(3)
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(editor.playhead, 2, accuracy: 0.001, "From inside a clip, left keeps the previous end behavior")
+            editor.seek(1)
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.playhead, 2, accuracy: 0.001, "From inside a clip, right keeps the next start behavior")
 
             let longClip = Clip(mediaID: media.id, sourceOut: 29.237)
             editor.edit("Long clip") { $0.clips = [longClip] }
@@ -203,6 +227,123 @@ final class TimelineKeyboardTests: XCTestCase {
             XCTAssertLessThan(scrollView.contentView.bounds.minX, endingX, "Revealing the hidden beginning should scroll")
             XCTAssertNil(surface.handle(left))
             XCTAssertEqual(alerts, 1, "The revealed beginning should alert on the next press")
+
+            editor.edit("Long previous clip") { $0.clips = [longClip, last] }
+            editor.selectClip(last.id)
+            editor.seek(editor.project.duration)
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(editor.selectedClipID, longClip.id)
+            XCTAssertEqual(editor.playhead, longClip.duration, accuracy: 0.001)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let previousEndX = surface.timelineFrame.minX + editor.playhead * surface.pixelsPerSecond
+            XCTAssertGreaterThanOrEqual(previousEndX, 0)
+            XCTAssertLessThan(previousEndX, surface.bounds.width, "Selecting a long previous clip must show its end")
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.selectedClipID, last.id)
+            XCTAssertEqual(editor.playhead, editor.project.duration, accuracy: 0.001)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+
+            scrollView.contentView.scroll(to: NSPoint(x: 84 + longClip.duration * surface.pixelsPerSecond - 300, y: 0))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNil(surface.handle(left))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let longPreviousEndX = surface.timelineFrame.minX + longClip.duration * surface.pixelsPerSecond
+            XCTAssertEqual(editor.selectedClipID, longClip.id)
+            XCTAssertEqual(longPreviousEndX, surface.bounds.width, accuracy: 1.5, "A long previous clip should show as much as possible from its end")
+
+            let mediumClip = Clip(mediaID: media.id, sourceOut: 8)
+            editor.edit("Hidden next clip") { $0.clips = [longClip, mediumClip] }
+            editor.selectClip(longClip.id)
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertGreaterThan(surface.timelineFrame.minX + longClip.duration * surface.pixelsPerSecond, surface.bounds.width)
+            XCTAssertNil(surface.handle(right))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            var clipStart = surface.timelineFrame.minX + longClip.duration * surface.pixelsPerSecond
+            var clipEnd = clipStart + mediumClip.duration * surface.pixelsPerSecond
+            XCTAssertGreaterThanOrEqual(clipStart, -0.5, "A fully hidden next clip should be completely visible")
+            XCTAssertLessThanOrEqual(clipEnd, surface.bounds.width + 0.5)
+            XCTAssertEqual(editor.playhead, longClip.duration, accuracy: 0.001)
+
+            editor.edit("Hidden previous clip") { $0.clips = [mediumClip, longClip] }
+            editor.selectClip(longClip.id)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let farRight = scrollView.documentView!.bounds.width - scrollView.contentView.bounds.width
+            scrollView.contentView.scroll(to: NSPoint(x: farRight, y: 0))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertLessThan(surface.timelineFrame.minX + mediumClip.duration * surface.pixelsPerSecond, 0)
+            XCTAssertNil(surface.handle(left))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            clipStart = surface.timelineFrame.minX
+            clipEnd = clipStart + mediumClip.duration * surface.pixelsPerSecond
+            XCTAssertGreaterThanOrEqual(clipStart, -0.5, "A fully hidden previous clip should be completely visible")
+            XCTAssertLessThanOrEqual(clipEnd, surface.bounds.width + 0.5)
+            XCTAssertEqual(editor.playhead, 0, accuracy: 0.001)
+
+            let earlierClip = Clip(mediaID: media.id, sourceOut: 10)
+            editor.edit("Hidden middle clip") { $0.clips = [earlierClip, mediumClip, longClip] }
+            editor.selectClip(longClip.id)
+            editor.seek(editor.project.duration)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let rightEdge = scrollView.documentView!.bounds.width - scrollView.contentView.bounds.width
+            scrollView.contentView.scroll(to: NSPoint(x: rightEdge, y: 0))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertLessThan(surface.timelineFrame.minX + (earlierClip.duration + mediumClip.duration) * surface.pixelsPerSecond, 0)
+            XCTAssertNil(surface.handle(left))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            clipStart = surface.timelineFrame.minX + earlierClip.duration * surface.pixelsPerSecond
+            clipEnd = clipStart + mediumClip.duration * surface.pixelsPerSecond
+            XCTAssertEqual(editor.selectedClipID, mediumClip.id)
+            XCTAssertEqual(editor.playhead, earlierClip.duration + mediumClip.duration, accuracy: 0.001)
+            XCTAssertEqual(clipStart, 0, accuracy: 0.5, "The selected clip should start at the viewport's left edge, hiding the earlier clip")
+            XCTAssertLessThanOrEqual(clipEnd, surface.bounds.width + 0.5)
+
+            editor.selectClip(longClip.id)
+            editor.seek(editor.project.duration)
+            let partlyHiddenPosition = earlierClip.duration * surface.pixelsPerSecond
+                + mediumClip.duration * surface.pixelsPerSecond + 84 - 300
+            scrollView.contentView.scroll(to: NSPoint(x: partlyHiddenPosition, y: 0))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            clipStart = surface.timelineFrame.minX + earlierClip.duration * surface.pixelsPerSecond
+            clipEnd = clipStart + mediumClip.duration * surface.pixelsPerSecond
+            XCTAssertLessThan(clipStart, 0)
+            XCTAssertGreaterThan(clipEnd, 0)
+            XCTAssertNil(surface.handle(left))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            clipStart = surface.timelineFrame.minX + earlierClip.duration * surface.pixelsPerSecond
+            clipEnd = clipStart + mediumClip.duration * surface.pixelsPerSecond
+            XCTAssertEqual(editor.selectedClipID, mediumClip.id)
+            XCTAssertEqual(clipStart, 0, accuracy: 0.5, "A partly hidden previous clip should be fully revealed")
+            XCTAssertLessThanOrEqual(clipEnd, surface.bounds.width + 0.5)
+
+            let otherLongClip = Clip(mediaID: media.id, sourceOut: 25)
+            editor.edit("Hidden long clip") { $0.clips = [longClip, otherLongClip] }
+            editor.selectClip(longClip.id)
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNil(surface.handle(right))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            clipStart = surface.timelineFrame.minX + longClip.duration * surface.pixelsPerSecond
+            XCTAssertGreaterThanOrEqual(clipStart, -0.5)
+            XCTAssertLessThan(clipStart, surface.bounds.width, "A clip wider than the viewport should show its selected edge")
+            XCTAssertEqual(editor.playhead, longClip.duration, accuracy: 0.001)
+            XCTAssertNil(surface.handle(left))
+            editor.seek(longClip.duration)
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.playhead, editor.project.duration, accuracy: 0.001)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let longEndX = surface.timelineFrame.minX + editor.playhead * surface.pixelsPerSecond
+            XCTAssertGreaterThanOrEqual(longEndX, 0)
+            XCTAssertLessThan(longEndX, surface.bounds.width, "Moving to the end of a long next clip should reveal that end")
 
             for step in [1, 3, 4, 8, 11, 16, 19, 20] {
                 let duration = 20 + Double(step) / 1000
@@ -249,6 +390,9 @@ final class TimelineKeyboardTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             XCTAssertEqual(scrollView.contentView.bounds.minY, 80, accuracy: 1)
             alerts = 0
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(alerts, 0, "Moving the playhead to the visible end should not alert")
+            XCTAssertEqual(editor.playhead, 4, accuracy: 0.001)
             XCTAssertNil(surface.handle(right))
             XCTAssertEqual(alerts, 1, "A horizontally visible edge should alert when the clip is partly vertically visible")
             editor.selectClip(first.id)
@@ -302,6 +446,14 @@ final class TimelineKeyboardTests: XCTestCase {
             XCTAssertEqual(alerts, 1, "A visible title end should alert")
             XCTAssertNil(surface.handle(left))
             XCTAssertEqual(editor.selectedTextID, firstText.id)
+            XCTAssertEqual(editor.playhead, firstText.end, accuracy: 0.01)
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.selectedTextID, lastText.id)
+            XCTAssertEqual(editor.playhead, lastText.end, accuracy: 0.01)
+            editor.seek(lastText.start)
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(editor.selectedTextID, firstText.id)
+            XCTAssertEqual(editor.playhead, firstText.start, accuracy: 0.01)
 
             editor.selectAudio(firstAudio.id)
             scrollView.contentView.scroll(to: .zero)
@@ -312,32 +464,185 @@ final class TimelineKeyboardTests: XCTestCase {
             XCTAssertEqual(editor.selectedAudioID, lastAudio.id, "Audio navigation stays on the selected row")
             XCTAssertEqual(editor.playhead, lastAudio.start, accuracy: 0.01)
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-            XCTAssertGreaterThan(scrollView.contentView.bounds.minX, 0, "Selecting distant audio should scroll")
+            let audioStartX = surface.timelineFrame.minX + lastAudio.start * surface.pixelsPerSecond
+            XCTAssertGreaterThanOrEqual(audioStartX, 0)
+            XCTAssertLessThan(audioStartX, surface.bounds.width, "The selected audio start should be visible")
             scrollView.contentView.scroll(to: .zero)
             scrollView.reflectScrolledClipView(scrollView.contentView)
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             XCTAssertNil(surface.handle(right))
             XCTAssertEqual(alerts, 0, "Revealing the audio end beyond the movie should not alert")
+            XCTAssertEqual(editor.playhead, editor.project.duration, accuracy: 0.01, "Audio beyond the movie clamps the playhead to the movie end")
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let audioEndX = surface.timelineFrame.minX + editor.playhead * surface.pixelsPerSecond
+            XCTAssertGreaterThanOrEqual(audioEndX, 0)
+            XCTAssertLessThan(audioEndX, surface.bounds.width, "The playable end of audio should be visible")
             XCTAssertNil(surface.handle(right))
             XCTAssertEqual(alerts, 1, "A visible audio end should alert")
             XCTAssertNil(surface.handle(left))
             XCTAssertEqual(editor.selectedAudioID, firstAudio.id)
+            XCTAssertEqual(editor.playhead, firstAudio.start + firstAudio.duration, accuracy: 0.01)
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.selectedAudioID, lastAudio.id)
+            XCTAssertEqual(editor.playhead, editor.project.duration, accuracy: 0.01)
+            editor.seek(lastAudio.start)
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(editor.selectedAudioID, firstAudio.id)
+            XCTAssertEqual(editor.playhead, firstAudio.start, accuracy: 0.01)
+
+            editor.selectText(overlappingText.id, at: overlappingText.start)
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.selectedTextID, overlappingText.id, "Text arrows must stay on the selected row")
+            XCTAssertEqual(editor.playhead, overlappingText.end, accuracy: 0.01, "The row's end, not the movie end, is the boundary")
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(editor.playhead, overlappingText.start, accuracy: 0.01)
 
             editor.selectAudio(overlappingAudio.id)
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             alerts = 0
             XCTAssertNil(surface.handle(right))
             XCTAssertEqual(editor.selectedAudioID, overlappingAudio.id, "Arrow keys must not jump to another audio row")
+            XCTAssertEqual(editor.playhead, overlappingAudio.start + overlappingAudio.duration, accuracy: 0.01)
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             if alerts == 0 { XCTAssertNil(surface.handle(right)) }
             XCTAssertEqual(alerts, 1)
+
+            let earlierTitle = TextClip(start: 0, duration: 8)
+            let middleTitle = TextClip(start: 10, duration: 4)
+            let laterTitle = TextClip(start: 16, duration: 13)
+            let earlierMusic = AudioClip(mediaID: media.id, sourceOut: 8)
+            var middleMusic = AudioClip(mediaID: media.id, sourceOut: 4)
+            middleMusic.start = 10
+            var laterMusic = AudioClip(mediaID: media.id, sourceOut: 13)
+            laterMusic.start = 16
+            editor.edit("Short text and audio clips") {
+                $0.textClips = [earlierTitle, middleTitle, laterTitle]
+                $0.audio = [earlierMusic, middleMusic, laterMusic]
+            }
+            editor.selectText(laterTitle.id, at: laterTitle.end)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let trackRightEdge = scrollView.documentView!.bounds.width - scrollView.contentView.bounds.width
+            scrollView.contentView.scroll(to: NSPoint(x: trackRightEdge, y: 0))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertLessThan(surface.timelineFrame.minX + middleTitle.end * surface.pixelsPerSecond, 0)
+            XCTAssertNil(surface.handle(left))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            var middleStartX = surface.timelineFrame.minX + middleTitle.start * surface.pixelsPerSecond
+            XCTAssertEqual(editor.selectedTextID, middleTitle.id)
+            XCTAssertEqual(editor.playhead, middleTitle.end, accuracy: 0.001)
+            XCTAssertEqual(middleStartX, 0, accuracy: 0.5, "A hidden title should align left, without showing the earlier title")
+            XCTAssertLessThanOrEqual(middleStartX + middleTitle.duration * surface.pixelsPerSecond, surface.bounds.width)
+
+            editor.selectAudio(laterMusic.id)
+            editor.seek(laterMusic.start + laterMusic.duration)
+            scrollView.contentView.scroll(to: NSPoint(x: trackRightEdge, y: 0))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertLessThan(surface.timelineFrame.minX + (middleMusic.start + middleMusic.duration) * surface.pixelsPerSecond, 0)
+            XCTAssertNil(surface.handle(left))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            middleStartX = surface.timelineFrame.minX + middleMusic.start * surface.pixelsPerSecond
+            XCTAssertEqual(editor.selectedAudioID, middleMusic.id)
+            XCTAssertEqual(editor.playhead, middleMusic.start + middleMusic.duration, accuracy: 0.001)
+            XCTAssertEqual(middleStartX, 0, accuracy: 0.5, "Hidden audio should align left, without showing the earlier audio")
+            XCTAssertLessThanOrEqual(middleStartX + middleMusic.duration * surface.pixelsPerSecond, surface.bounds.width)
+
+            var nextMusic = AudioClip(mediaID: media.id, sourceOut: 8)
+            nextMusic.start = 10
+            var endMusic = AudioClip(mediaID: media.id, sourceOut: 9)
+            endMusic.start = 20
+            editor.edit("Partly visible audio") { $0.audio = [earlierMusic, nextMusic, endMusic] }
+            editor.seek(earlierMusic.start)
+            editor.selectAudio(earlierMusic.id)
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            var nextStartX = surface.timelineFrame.minX + nextMusic.start * surface.pixelsPerSecond
+            XCTAssertLessThan(nextStartX, surface.bounds.width)
+            XCTAssertGreaterThan(nextStartX + nextMusic.duration * surface.pixelsPerSecond, surface.bounds.width)
+            XCTAssertNil(surface.handle(right))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            nextStartX = surface.timelineFrame.minX + nextMusic.start * surface.pixelsPerSecond
+            XCTAssertEqual(editor.selectedAudioID, nextMusic.id)
+            XCTAssertEqual(editor.playhead, nextMusic.start, accuracy: 0.001)
+            XCTAssertGreaterThanOrEqual(nextStartX, -0.5)
+            XCTAssertLessThanOrEqual(nextStartX + nextMusic.duration * surface.pixelsPerSecond, surface.bounds.width + 0.5,
+                                     "A partly visible next audio clip that fits should be shown in full")
+
+            var longMusic = AudioClip(mediaID: media.id, sourceOut: 19)
+            longMusic.start = 10
+            editor.edit("Partly visible long audio") { $0.audio = [earlierMusic, longMusic] }
+            editor.seek(earlierMusic.start)
+            editor.selectAudio(earlierMusic.id)
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNil(surface.handle(right))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let longStartX = surface.timelineFrame.minX + longMusic.start * surface.pixelsPerSecond
+            XCTAssertEqual(editor.selectedAudioID, longMusic.id)
+            XCTAssertEqual(editor.playhead, longMusic.start, accuracy: 0.001)
+            XCTAssertEqual(longStartX, 0, accuracy: 0.5, "Show as much as possible of a long audio clip from its start")
+
+            let firstVideo = Clip(mediaID: media.id, sourceOut: 10)
+            let nextVideo = Clip(mediaID: media.id, sourceOut: 8)
+            let endVideo = Clip(mediaID: media.id, sourceOut: 11)
+            let nextTitle = TextClip(start: 10, duration: 8)
+            let endTitle = TextClip(start: 20, duration: 9)
+            editor.edit("Partly visible video and text") {
+                $0.clips = [firstVideo, nextVideo, endVideo]
+                $0.textClips = [earlierTitle, nextTitle, endTitle]
+            }
+            editor.selectClip(firstVideo.id)
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            var nextVisualX = surface.timelineFrame.minX + firstVideo.duration * surface.pixelsPerSecond
+            XCTAssertLessThan(nextVisualX, surface.bounds.width)
+            XCTAssertGreaterThan(nextVisualX + nextVideo.duration * surface.pixelsPerSecond, surface.bounds.width)
+            XCTAssertNil(surface.handle(right))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            nextVisualX = surface.timelineFrame.minX + firstVideo.duration * surface.pixelsPerSecond
+            XCTAssertEqual(editor.selectedClipID, nextVideo.id)
+            XCTAssertEqual(editor.playhead, firstVideo.duration, accuracy: 0.001)
+            XCTAssertGreaterThanOrEqual(nextVisualX, -0.5)
+            XCTAssertLessThanOrEqual(nextVisualX + nextVideo.duration * surface.pixelsPerSecond, surface.bounds.width + 0.5)
+
+            editor.selectText(earlierTitle.id, at: earlierTitle.start)
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            nextVisualX = surface.timelineFrame.minX + nextTitle.start * surface.pixelsPerSecond
+            XCTAssertLessThan(nextVisualX, surface.bounds.width)
+            XCTAssertGreaterThan(nextVisualX + nextTitle.duration * surface.pixelsPerSecond, surface.bounds.width)
+            XCTAssertNil(surface.handle(right))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            nextVisualX = surface.timelineFrame.minX + nextTitle.start * surface.pixelsPerSecond
+            XCTAssertEqual(editor.selectedTextID, nextTitle.id)
+            XCTAssertEqual(editor.playhead, nextTitle.start, accuracy: 0.001)
+            XCTAssertGreaterThanOrEqual(nextVisualX, -0.5)
+            XCTAssertLessThanOrEqual(nextVisualX + nextTitle.duration * surface.pixelsPerSecond, surface.bounds.width + 0.5)
+
+            var overlay = OverlayClip(mediaID: media.id, sourceOut: 10)
+            overlay.start = 4
+            editor.edit("Overlay row") { $0.overlays = [overlay] }
+            editor.selectOverlay(overlay.id)
+            editor.seek(overlay.start)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            alerts = 0
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.playhead, overlay.start + overlay.duration, accuracy: 0.01)
+            XCTAssertEqual(alerts, 0)
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(editor.playhead, overlay.start, accuracy: 0.01)
+            XCTAssertEqual(alerts, 0)
 
             let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
             container.addSubview(textView)
             XCTAssertTrue(window.makeFirstResponder(textView))
             XCTAssertNotNil(surface.handle(left), "Arrow keys must remain available while editing text")
-            XCTAssertEqual(editor.selectedAudioID, overlappingAudio.id)
+            XCTAssertEqual(editor.selectedOverlayID, overlay.id)
             textView.removeFromSuperview()
         }
     }

@@ -1,10 +1,122 @@
 import AppKit
+import AVFoundation
+import CoreImage
 import CutRoomCore
 import SwiftUI
 import XCTest
 @testable import CutRoom
 
 final class MediaSelectionTests: XCTestCase {
+    func testPreviewShowsSelectedClipAtCutAndKeepsExactPlayhead() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let blackURL = directory.appendingPathComponent("black.mov")
+        let landscapeURL = directory.appendingPathComponent("landscape.mov")
+        try await DemoMedia.create(at: blackURL, seconds: 1, width: 64, height: 64, solidBlack: true)
+        try await DemoMedia.create(at: landscapeURL, seconds: 1, width: 64, height: 64)
+        let blackMedia = MediaItem(name: "Black", path: blackURL.path, duration: 1, kind: .video)
+        let landscapeMedia = MediaItem(name: "Landscape", path: landscapeURL.path, duration: 1, kind: .video)
+        let first = Clip(mediaID: blackMedia.id, sourceOut: 1)
+        let second = Clip(mediaID: landscapeMedia.id, sourceOut: 1)
+        let firstTitle = TextClip(start: 0, duration: 1)
+        let secondTitle = TextClip(start: 1, duration: 1)
+        let editor = await MainActor.run {
+            let editor = EditorStore(recoveryDirectory: directory)
+            var project = Project()
+            project.media = [blackMedia, landscapeMedia]
+            project.clips = [first, second]
+            project.textClips = [firstTitle, secondTitle]
+            editor.reset(project, url: nil)
+            return editor
+        }
+        func waitForPreview() async throws {
+            for _ in 0..<300 {
+                if await MainActor.run(body: { !editor.isBuilding }) { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTFail("Preview did not finish")
+        }
+        func waitForSeek(_ time: Double) async throws {
+            for _ in 0..<200 {
+                if await MainActor.run(body: { abs(editor.player.currentTime().seconds - time) < 0.002 }) { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTFail("Preview did not seek to \(time)")
+        }
+        try await waitForPreview()
+        let output = try await MainActor.run {
+            XCTAssertNil(editor.error)
+            let item = try XCTUnwrap(editor.player.currentItem)
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+            item.add(output)
+            return output
+        }
+        func previewBrightness(at time: Double) async throws -> CGFloat {
+            for _ in 0..<100 {
+                let brightness = try await MainActor.run { () throws -> CGFloat? in
+                    let requested = CMTime(seconds: time, preferredTimescale: 600)
+                    guard output.hasNewPixelBuffer(forItemTime: requested),
+                          let buffer = output.copyPixelBuffer(forItemTime: requested, itemTimeForDisplay: nil) else { return nil }
+                    let image = CIImage(cvPixelBuffer: buffer)
+                    let cgImage = try XCTUnwrap(CIContext().createCGImage(image, from: image.extent))
+                    let bitmap = NSBitmapImageRep(cgImage: cgImage)
+                    let color = try XCTUnwrap(bitmap.colorAt(x: cgImage.width / 2, y: cgImage.height / 2)?.usingColorSpace(.deviceRGB))
+                    return color.redComponent + color.greenComponent + color.blueComponent
+                }
+                if let brightness { return brightness }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            throw NSError(domain: "PreviewTest", code: 1, userInfo: [NSLocalizedDescriptionKey: "Preview did not provide a frame"])
+        }
+
+        await MainActor.run {
+            editor.selectTimelineItem(TimelineNavigationItem(selection: .video(first.id), start: 0, end: 1), at: 1)
+            XCTAssertEqual(editor.playhead, 1, accuracy: 0.001)
+        }
+        try await waitForSeek(1 - 1.0 / 30)
+        let firstBrightness = try await previewBrightness(at: 1 - 1.0 / 30)
+        await MainActor.run { editor.togglePlayback() }
+        var resumedPastCut = false
+        for _ in 0..<100 {
+            if await MainActor.run(body: { editor.player.rate > 0 && editor.player.currentTime().seconds > 1.02 }) {
+                resumedPastCut = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(resumedPastCut, "Playback should continue past the cut")
+        await MainActor.run {
+            if editor.player.rate != 0 { editor.togglePlayback() }
+            editor.selectTimelineItem(TimelineNavigationItem(selection: .video(second.id), start: 1, end: 2), at: 1)
+            XCTAssertEqual(editor.playhead, 1, accuracy: 0.001)
+        }
+        try await waitForSeek(1)
+        let secondBrightness = try await previewBrightness(at: 1)
+        XCTAssertGreaterThan(secondBrightness, firstBrightness + 0.2, "The preview frame must switch with the selected clip at the same cut")
+
+        await MainActor.run {
+            editor.seek(1.99)
+            XCTAssertEqual(editor.previewPresentationTime, 1.99, accuracy: 0.001, "A position inside the final frame must not be moved to an earlier cut")
+        }
+        try await waitForSeek(1.99)
+
+        await MainActor.run {
+            editor.selectText(firstTitle.id, at: firstTitle.end)
+            let overlay = TextPreviewOverlayView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+            overlay.update(editor, canvas: CGSize(width: 640, height: 360))
+            XCTAssertNotNil(overlay.displayedImage, "The title ending at the playhead should remain visible")
+            XCTAssertNotNil(overlay.movePoint, "The displayed title should remain selected")
+            editor.rebuild(reload: true)
+        }
+        try await waitForPreview()
+        await MainActor.run {
+            XCTAssertNil(editor.error)
+            XCTAssertEqual(editor.playhead, firstTitle.end, accuracy: 0.001, "Rebuilding must preserve the exact timeline boundary")
+        }
+        try await waitForSeek(1 - 1.0 / 30)
+    }
+
     func testSelectedAudioAndMediaHaveVisibleYellowOutlines() async throws {
         try await MainActor.run {
             _ = NSApplication.shared

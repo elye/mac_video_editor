@@ -82,7 +82,7 @@ final class TextPreviewOverlayView: NSView {
 
     private func render() {
         guard let editor, let project, bounds.width > 0, bounds.height > 0, canvas != .zero else { clear(); return }
-        let time = editor.playhead
+        let time = editor.previewPresentationTime
         guard time.isFinite, time >= 0, time < project.duration else { clear(); return }
         let active = project.textClips.filter { time >= $0.start && time < $0.end }
         let lines = lyrics.filter { time >= $0.start && time < $0.end }

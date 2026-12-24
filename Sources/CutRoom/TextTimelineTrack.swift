@@ -64,6 +64,10 @@ struct TextTimelineTrack: View {
                             .overlay(alignment: .trailing) {
                                 TimelineView.ClipEdge(target: .trailingEdge(.text(clip.id)), selected: editor.selectedTextID == clip.id)
                             }
+                            .overlay(alignment: .leading) {
+                                TimelineView.ClipEdge(target: .playbackEdge(.text(clip.id)), selected: editor.selectedTextID == clip.id)
+                                    .offset(x: (min(editor.project.duration, clip.end) - clip.start) * pixelsPerSecond)
+                            }
                             .background { TimelineView.ClipFrame(selection: .text(clip.id)) }
                             .id(TimelineView.ClipScrollTarget.clip(.text(clip.id)))
                             Spacer(minLength: 0).allowsHitTesting(false)

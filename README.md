@@ -34,7 +34,7 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 | Split at the playhead | Command-B |
 | Duplicate selection | Command-D |
 | Delete selected timeline item | Delete (Backspace) or Command-Delete |
-| Select previous / next video, picture, text, or audio clip on the same row | Left / Right Arrow |
+| Navigate clip edges on the same timeline row | Left / Right Arrow |
 | Select a nearby clip on the row above / below | Up / Down Arrow |
 | Move selected clip earlier | Option-Command-Left Arrow |
 | Move selected clip later | Option-Command-Right Arrow |
@@ -45,7 +45,7 @@ The script creates a locally ad-hoc-signed app bundle. It does not install anyth
 | Open project | Command-O |
 | Export movie | Command-E |
 
-Click a video, picture, text, or audio clip in the timeline before using Left or Right to select its neighbor on the same row; the playhead moves to the selected clip and the timeline scrolls to show it. At either end, another arrow press reveals that clip's outer edge; the system alert sounds only when the edge is already visible. Click the timeline before using Space or Delete if a text field was active. While editing text, these keys type or delete text instead.
+Click a timeline clip before using Left or Right to select its neighbor on the same row. When the playhead is at a clip's start or end, it stays at the same edge of the selected neighbor. From inside a clip, Left selects the previous end and Right selects the next start. A clip is shown in full if it fits; otherwise as much as possible is shown from the selected edge. At the first or last clip on that row, another press moves the playhead to its outer edge and reveals it. At a selected clip's end, the paused preview shows its final frame while the playhead remains at the exact boundary. The system alert sounds only when neither the playhead nor the timeline can move. The playhead stays within the movie's duration, even if an audio or text clip extends beyond it. Click the timeline before using Space or Delete if a text field was active. While editing text, these keys type or delete text instead.
 
 Up and Down move between populated video, overlay, text, and audio rows, selecting the closest clip in time. Reversing direction returns to the previously selected clip on that row until you select a different clip horizontally or click elsewhere. The timeline scrolls only when the selected clip is entirely out of view. At the top or bottom row, the system alert sounds.
 

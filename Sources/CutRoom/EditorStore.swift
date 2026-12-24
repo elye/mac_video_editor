@@ -94,6 +94,17 @@ final class EditorStore: ObservableObject {
     var selectedText: TextClip? { project.textClips.first { $0.id == selectedTextID } }
     var selectedTransition: ClipTransition? { project.transitions.first { $0.from == selectedBoundaryFrom } }
 
+    var previewPresentationTime: Double {
+        guard sourceName == nil, !isPlaying, project.duration > 0 else { return playhead }
+        if let selection = navigableTimelineSelection,
+           let item = timelineNavigationRows.joined().first(where: { $0.selection == selection }),
+           abs(playhead - item.end) < 1e-6, item.end <= project.duration,
+           item.end > item.start {
+            return max(item.start, item.end - 1.0 / 30)
+        }
+        return playhead >= project.duration ? max(0, project.duration - 1.0 / 30) : playhead
+    }
+
     private func clearTimelineSelection() {
         selectedClipID = nil
         selectedAudioID = nil
@@ -374,6 +385,8 @@ final class EditorStore: ObservableObject {
             rebuild()
         } else if playhead < overlay.start || playhead >= overlay.start + overlay.duration {
             seek(overlay.start)
+        } else if !isPlaying {
+            seek(playhead)
         }
     }
 
@@ -517,26 +530,14 @@ final class EditorStore: ObservableObject {
         }
     }
 
-    func selectAdjacentTimelineClip(_ direction: FramingLinkDirection) -> Bool {
-        guard let selection = navigableTimelineSelection else { return false }
-        switch selection {
-        case .video:
-            return selectAdjacentClip(direction)
-        case .overlay:
-            return false
-        case .text(let id):
-            guard let neighbor = project.textNeighbor(id, direction: direction) else { return false }
-            selectText(neighbor.id, at: neighbor.start)
-        case .audio(let id):
-            guard let neighbor = project.audioNeighbor(id, direction: direction) else { return false }
-            selectAudio(neighbor.id)
-            if sourceName != nil {
-                playhead = neighbor.start
-                rebuild()
-            } else {
-                seek(neighbor.start)
-            }
-        }
+    func selectAdjacentTimelineClip(_ direction: FramingLinkDirection, atEnd: Bool) -> Bool {
+        guard let selection = navigableTimelineSelection,
+              let row = timelineNavigationRows.first(where: { $0.contains { $0.selection == selection } }),
+              let index = row.firstIndex(where: { $0.selection == selection }) else { return false }
+        let nextIndex = index + (direction == .previous ? -1 : 1)
+        guard row.indices.contains(nextIndex) else { return false }
+        let neighbor = row[nextIndex]
+        selectTimelineItem(neighbor, at: atEnd ? neighbor.end : neighbor.start)
         return true
     }
 
@@ -552,6 +553,8 @@ final class EditorStore: ObservableObject {
             rebuild()
         } else if playhead < clip.start || playhead >= clip.start + clip.duration {
             seek(clip.start)
+        } else if !isPlaying {
+            seek(playhead)
         }
     }
 
@@ -844,7 +847,10 @@ final class EditorStore: ObservableObject {
         while true {
             try checkPreview(generation)
             let revision = seekRevision
-            let position = min(max(0, playhead), max(0, duration - 1.0 / 30))
+            let logicalPosition = min(max(0, playhead), max(0, duration))
+            let presentationTime = sourceName == nil ? previewPresentationTime : logicalPosition
+            let lastPosition = max(0, duration - (sourceName == nil ? 1.0 / 600 : 1.0 / 30))
+            let position = min(max(0, presentationTime), lastPosition)
             let completion = SeekCompletion()
             item.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { finished in
                 Task { @MainActor in completion.finished = finished }
@@ -860,7 +866,7 @@ final class EditorStore: ObservableObject {
             guard completion.finished == true else { throw ProjectError.invalid("Preview seek was interrupted. Use Reload Preview or return to Timeline to retry.") }
             if revision != seekRevision { continue }
             guard item.status == .readyToPlay else { throw item.error ?? ProjectError.invalid("Preview is no longer ready. Reload Preview to retry.") }
-            playhead = position
+            playhead = sourceName == nil ? logicalPosition : position
             return
         }
     }
@@ -962,7 +968,7 @@ final class EditorStore: ObservableObject {
         playhead = position
         seekRevision += 1
         guard !isBuilding else { return }
-        player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: CMTime(seconds: previewPresentationTime, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func togglePlayback() {
@@ -971,6 +977,10 @@ final class EditorStore: ObservableObject {
         if player.rate != 0 { player.pause(); isPlaying = false }
         else {
             if playhead >= previewDuration - 0.04 { seek(0) }
+            else if previewPresentationTime != playhead {
+                seekRevision += 1
+                player.seek(to: CMTime(seconds: playhead, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
             player.play()
             isPlaying = true
         }
