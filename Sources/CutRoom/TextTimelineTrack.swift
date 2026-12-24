@@ -46,7 +46,7 @@ struct TextTimelineTrack: View {
                                 .onChanged { value in draggedID = clip.id; translation = value.translation.width }
                                 .onEnded { value in
                                     draggedID = nil; translation = 0
-                                    if abs(value.translation.width) < 3 { editor.selectText(clip.id) }
+                                    if abs(value.translation.width) < 3 { editor.selectText(clip.id, at: value.location.x / pixelsPerSecond) }
                                     else { editor.moveText(clip.id, to: max(0, clip.start + value.translation.width / pixelsPerSecond)) }
                                 })
                             .accessibilityAddTraits(.isButton)

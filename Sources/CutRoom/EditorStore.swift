@@ -448,16 +448,25 @@ final class EditorStore: ObservableObject {
         rebuild()
     }
 
-    func selectClip(_ id: UUID) {
+    func selectClip(_ id: UUID, preservingPlayhead: Bool = false) {
+        let start = project.start(of: id)
+        let position: Double
+        if preservingPlayhead, sourceName == nil,
+           let item = project.schedule.first(where: { $0.clip.id == id }),
+           playhead >= item.start, playhead <= item.end {
+            position = playhead
+        } else {
+            position = start
+        }
         selectedTextID = nil
         selectedOverlayID = nil
         selectedBoundaryFrom = nil
         selectedClipID = id
         selectedAudioID = nil
         if sourceName != nil {
-            playhead = project.start(of: id)
+            playhead = position
             rebuild()
-        } else { seek(project.start(of: id)) }
+        } else { seek(position) }
     }
 
     func selectAdjacentClip(_ direction: FramingLinkDirection) -> Bool {
@@ -933,6 +942,16 @@ final class EditorStore: ObservableObject {
                 finishPreview()
             } catch is CancellationError {
             } catch { failPreview(error, generation: generation) }
+        }
+    }
+
+    func seekTimeline(_ seconds: Double) {
+        guard !locked, seconds.isFinite, project.duration > 0 else { return }
+        if sourceName != nil {
+            playhead = min(project.duration, max(0, seconds))
+            rebuild()
+        } else {
+            seek(seconds)
         }
     }
 

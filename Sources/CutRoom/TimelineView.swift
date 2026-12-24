@@ -8,6 +8,7 @@ struct TimelineView: View {
     @State private var pixelsPerSecond = 65.0
     @State private var isFileDropTarget = false
     @State private var clipEdgeFrames: [ClipScrollTarget: CGRect] = [:]
+    @State private var timelineFrame = CGRect.zero
     @State private var audioDragRows: [[UUID]]?
 
     enum ClipScrollTarget: Hashable {
@@ -21,6 +22,14 @@ struct TimelineView: View {
 
         static func reduce(value: inout [ClipScrollTarget: CGRect], nextValue: () -> [ClipScrollTarget: CGRect]) {
             value.merge(nextValue()) { _, new in new }
+        }
+    }
+
+    private struct TimelineFrameKey: PreferenceKey {
+        static var defaultValue = CGRect.zero
+        static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+            let frame = nextValue()
+            if frame != .zero { value = frame }
         }
     }
 
@@ -44,7 +53,9 @@ struct TimelineView: View {
                     }
                     .coordinateSpace(name: "timelineViewport")
                     .onPreferenceChange(ClipEdgeFrameKey.self) { clipEdgeFrames = $0 }
-                    .background(TimelineKeyboardShortcuts(editor: editor) { target, onlyIfInvisible in
+                    .onPreferenceChange(TimelineFrameKey.self) { timelineFrame = $0 }
+                    .background(TimelineKeyboardShortcuts(editor: editor, timelineFrame: timelineFrame,
+                                                          pixelsPerSecond: pixelsPerSecond) { target, onlyIfInvisible in
                         // Scroll positions are rounded to the nearest display pixel.
                         let pixelRounding = 0.5 / max(displayScale, 1) + 1e-6
                         if let frame = clipEdgeFrames[target] {
@@ -70,22 +81,30 @@ struct TimelineView: View {
 
     struct TimelineKeyboardShortcuts: NSViewRepresentable {
         let editor: EditorStore
+        let timelineFrame: CGRect
+        let pixelsPerSecond: Double
         let revealClip: (ClipScrollTarget, Bool) -> Bool
 
         func makeNSView(context: Context) -> Surface {
             let view = Surface()
             view.editor = editor
+            view.timelineFrame = timelineFrame
+            view.pixelsPerSecond = pixelsPerSecond
             view.revealClip = revealClip
             return view
         }
 
         func updateNSView(_ view: Surface, context: Context) {
             view.editor = editor
+            view.timelineFrame = timelineFrame
+            view.pixelsPerSecond = pixelsPerSecond
             view.revealClip = revealClip
         }
 
         final class Surface: NSView {
             weak var editor: EditorStore?
+            var timelineFrame = CGRect.zero
+            var pixelsPerSecond = 65.0
             var revealClip: ((ClipScrollTarget, Bool) -> Bool)?
             var boundaryAlert = { NSSound.beep() }
             private var monitor: Any?
@@ -93,6 +112,7 @@ struct TimelineView: View {
             private var verticalRows: [[TimelineNavigationItem]]?
             private var verticalSelections: [Int: TimelineClipSelection] = [:]
             private var lastVerticalSelection: TimelineClipSelection?
+            private var pendingClick: (location: NSPoint, time: Double)?
 
             private func resetVerticalNavigation() {
                 verticalRows = nil
@@ -137,7 +157,7 @@ struct TimelineView: View {
                     self.monitor = nil
                 }
                 guard window != nil else { return }
-                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] event in
                     guard let self else { return event }
                     return self.handle(event)
                 }
@@ -153,10 +173,31 @@ struct TimelineView: View {
 
                 if event.type == .leftMouseDown {
                     resetVerticalNavigation()
-                    timelineActive = bounds.contains(convert(event.locationInWindow, from: nil))
+                    let location = convert(event.locationInWindow, from: nil)
+                    timelineActive = bounds.contains(location)
+                    let viewportPoint = NSPoint(x: location.x, y: isFlipped ? location.y : bounds.height - location.y)
+                    pendingClick = nil
+                    if timelineActive, timelineFrame.contains(viewportPoint),
+                       event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+                        pendingClick = (location, (viewportPoint.x - timelineFrame.minX) / pixelsPerSecond)
+                    }
                     if timelineActive,
                        window.firstResponder is NSTextView || window.firstResponder is NSTextField {
                         window.makeFirstResponder(nil)
+                    }
+                    return event
+                }
+
+                if event.type == .leftMouseDragged || event.type == .leftMouseUp {
+                    guard let pending = pendingClick else { return event }
+                    let location = convert(event.locationInWindow, from: nil)
+                    if hypot(location.x - pending.location.x, location.y - pending.location.y) >= 3 {
+                        pendingClick = nil
+                    } else if event.type == .leftMouseUp {
+                        pendingClick = nil
+                        DispatchQueue.main.async { [weak editor] in
+                            editor?.seekTimeline(pending.time)
+                        }
                     }
                     return event
                 }
@@ -271,6 +312,11 @@ struct TimelineView: View {
                     .allowsHitTesting(false)
             }
         }.frame(width: width).contentShape(Rectangle()).coordinateSpace(name: "timeline")
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: TimelineFrameKey.self, value: geometry.frame(in: .named("timelineViewport")))
+                }
+            }
             .dropDestination(for: String.self) { values, location in
                 guard !editor.locked, let value = values.first else { return false }
                 let audioTop = 140 + overlayHeight + textTrackHeight
@@ -523,8 +569,8 @@ struct ClipStrip: View {
                     .frame(height: editor.media(clip.mediaID)?.kind != .image && !(clip.framingKeyframes ?? []).isEmpty ? 24 : 52)
                     .frame(maxWidth: .infinity, alignment: .leading).background(.black.opacity(0.45))
                     .contentShape(Rectangle())
-                    .onTapGesture(count: 2) { editor.selectClip(clip.id); showSettings = true }
-                    .onTapGesture { editor.selectClip(clip.id) }
+                    .onTapGesture(count: 2) { editor.selectClip(clip.id, preservingPlayhead: true); showSettings = true }
+                    .onTapGesture { editor.selectClip(clip.id, preservingPlayhead: true) }
                     .draggable("clip:\(clip.id.uuidString)")
                 if editor.media(clip.mediaID)?.kind == .image {
                     FramingTimelineView(editor: editor, clip: clip).frame(height: 44).padding(.horizontal, 8)
@@ -533,7 +579,7 @@ struct ClipStrip: View {
                         if !(clip.framingKeyframes ?? []).isEmpty {
                             FramingTimelineView(editor: editor, clip: clip).frame(height: 28)
                         }
-                        TimelineVolumeView(editor: editor, clip: clip.audioEnvelope) { editor.selectClip(clip.id) }
+                        TimelineVolumeView(editor: editor, clip: clip.audioEnvelope) { editor.selectClip(clip.id, preservingPlayhead: true) }
                             .frame(height: 44)
                     }.padding(.horizontal, 8)
                 }
@@ -543,7 +589,7 @@ struct ClipStrip: View {
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedClipID == clip.id ? Color.yellow : Color.blue.opacity(0.7), lineWidth: 2))
         .overlay(alignment: .leading) { if editor.selectedClipID == clip.id { trimHandle(leading: true) } }
         .overlay(alignment: .trailing) { if editor.selectedClipID == clip.id { trimHandle(leading: false) } }
-        .contentShape(Rectangle()).onTapGesture { editor.selectClip(clip.id) }
+        .contentShape(Rectangle()).onTapGesture { editor.selectClip(clip.id, preservingPlayhead: true) }
         .contextMenu { TimelineClipMenu(editor: editor, id: clip.id, video: true) { showSettings = true } }
         .popover(isPresented: $showSettings) { InspectorView(editor: editor).frame(width: 310, height: 540) }
         .help("\(editor.media(clip.mediaID)?.name ?? "Clip") - \(timecode(clip.duration))")
