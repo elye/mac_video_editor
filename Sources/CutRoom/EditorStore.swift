@@ -8,6 +8,12 @@ extension UTType {
     static let cutroomProject = UTType(exportedAs: "dev.cutroom.project", conformingTo: .package)
 }
 
+enum TimelineClipSelection: Hashable {
+    case video(UUID)
+    case text(UUID)
+    case audio(UUID)
+}
+
 @MainActor
 final class EditorStore: ObservableObject {
     @Published private(set) var project = Project()
@@ -417,6 +423,34 @@ final class EditorStore: ObservableObject {
         guard let id = selectedClipID,
               let neighbor = project.framingNeighbor(clipID: id, direction: direction) else { return false }
         selectClip(neighbor.id)
+        return true
+    }
+
+    var navigableTimelineSelection: TimelineClipSelection? {
+        if let clip = selectedClip { return .video(clip.id) }
+        if let text = selectedText { return .text(text.id) }
+        if let audio = selectedAudio { return .audio(audio.id) }
+        return nil
+    }
+
+    func selectAdjacentTimelineClip(_ direction: FramingLinkDirection) -> Bool {
+        guard let selection = navigableTimelineSelection else { return false }
+        switch selection {
+        case .video:
+            return selectAdjacentClip(direction)
+        case .text(let id):
+            guard let neighbor = project.textNeighbor(id, direction: direction) else { return false }
+            selectText(neighbor.id, at: neighbor.start)
+        case .audio(let id):
+            guard let neighbor = project.audioNeighbor(id, direction: direction) else { return false }
+            selectAudio(neighbor.id)
+            if sourceName != nil {
+                playhead = neighbor.start
+                rebuild()
+            } else {
+                seek(neighbor.start)
+            }
+        }
         return true
     }
 

@@ -24,7 +24,9 @@ struct TextTimelineTrack: View {
                 ZStack(alignment: .leading) {
                     ForEach(rows[index]) { clip in
                         let start = max(0, clip.start + (draggedID == clip.id ? translation / pixelsPerSecond : 0))
-                        Text(clip.text.isEmpty ? "Text" : clip.text)
+                        HStack(spacing: 0) {
+                            Color.clear.frame(width: start * pixelsPerSecond).allowsHitTesting(false)
+                            Text(clip.text.isEmpty ? "Text" : clip.text)
                             .font(.caption).lineLimit(1).padding(.horizontal, 4)
                             .frame(width: max(1, clip.duration * pixelsPerSecond), height: 24, alignment: .leading)
                             .background(Color.purple.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
@@ -56,7 +58,15 @@ struct TextTimelineTrack: View {
                                     FramingControlProbe { NativeSmoke.textStrips[clip.id] = $0 }
                                 }
                             }
-                            .offset(x: start * pixelsPerSecond)
+                            .overlay(alignment: .leading) {
+                                TimelineView.ClipEdge(target: .leadingEdge(.text(clip.id)), selected: editor.selectedTextID == clip.id)
+                            }
+                            .overlay(alignment: .trailing) {
+                                TimelineView.ClipEdge(target: .trailingEdge(.text(clip.id)), selected: editor.selectedTextID == clip.id)
+                            }
+                            .id(TimelineView.ClipScrollTarget.clip(.text(clip.id)))
+                            Spacer(minLength: 0).allowsHitTesting(false)
+                        }.frame(width: width, height: Self.rowHeight, alignment: .leading)
                     }
                 }.frame(width: width, height: Self.rowHeight, alignment: .leading)
             }

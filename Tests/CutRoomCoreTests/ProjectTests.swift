@@ -2,6 +2,34 @@ import XCTest
 @testable import CutRoomCore
 
 final class ProjectTests: XCTestCase {
+    func testAudioTimelineRowsPackNonoverlappingClipsAndKeepNeighborsOnTheirRow() {
+        let mediaID = UUID()
+        var first = AudioClip(mediaID: mediaID, sourceOut: 5)
+        first.sourceIn = 1
+        var overlapping = AudioClip(mediaID: mediaID, sourceOut: 1)
+        overlapping.start = 2
+        var second = AudioClip(mediaID: mediaID, sourceOut: 3)
+        second.start = 4
+        var third = AudioClip(mediaID: mediaID, sourceOut: 2)
+        third.start = 7
+
+        var project = Project()
+        project.audio = [second, overlapping, third, first]
+        XCTAssertEqual(AudioClip.timelineRows(project.audio).map { $0.map(\.id) },
+                       [[first.id, second.id, third.id], [overlapping.id]])
+        XCTAssertEqual(project.audioNeighbor(first.id, direction: .next)?.id, second.id)
+        XCTAssertEqual(project.audioNeighbor(second.id, direction: .previous)?.id, first.id)
+        XCTAssertNil(project.audioNeighbor(overlapping.id, direction: .next))
+        XCTAssertNil(project.audioNeighbor(third.id, direction: .next))
+        XCTAssertNil(project.audioNeighbor(UUID(), direction: .previous))
+        XCTAssertEqual(project.audio.map(\.id), [second.id, overlapping.id, third.id, first.id])
+        XCTAssertTrue(AudioClip.timelineRows([]).isEmpty)
+
+        let equalStart = AudioClip(mediaID: mediaID, sourceOut: 2)
+        XCTAssertEqual(AudioClip.timelineRows([first, equalStart, second]).map { $0.map(\.id) },
+                       [[first.id, second.id], [equalStart.id]])
+    }
+
     func fixture() -> Project {
         var project = Project()
         let media = MediaItem(name: "Test", path: "/tmp/test.mov", duration: 10, kind: .video)

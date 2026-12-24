@@ -20,7 +20,11 @@ final class TimelineKeyboardTests: XCTestCase {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 270),
                                   styleMask: [.borderless], backing: .buffered, defer: false)
             let host = NSHostingView(rootView: CutRoom.TimelineView(editor: editor))
-            window.contentView = host
+            let container = NSView(frame: window.contentView!.bounds)
+            host.frame = container.bounds
+            host.autoresizingMask = [.width, .height]
+            container.addSubview(host)
+            window.contentView = container
             window.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
 
@@ -147,6 +151,78 @@ final class TimelineKeyboardTests: XCTestCase {
             XCTAssertLessThan(scrollView.contentView.bounds.minY, 200, "Revealing a vertically hidden clip should scroll")
             XCTAssertNil(surface.handle(left))
             XCTAssertEqual(alerts, 1, "The revealed beginning should alert")
+
+            let firstText = TextClip(start: 0, duration: 2)
+            let overlappingText = TextClip(start: 1, duration: 2)
+            let lastText = TextClip(start: 5, duration: 20)
+            var firstAudio = AudioClip(mediaID: media.id, sourceOut: 2)
+            firstAudio.start = 0
+            var overlappingAudio = AudioClip(mediaID: media.id, sourceOut: 2)
+            overlappingAudio.start = 1
+            var lastAudio = AudioClip(mediaID: media.id, sourceOut: 25)
+            lastAudio.start = 5
+            editor.edit("Text and audio rows") {
+                $0.clips = [Clip(mediaID: media.id, sourceOut: 29)]
+                $0.textClips = [firstText, overlappingText, lastText]
+                $0.audio = [firstAudio, overlappingAudio, lastAudio]
+            }
+            editor.selectText(firstText.id, at: 0)
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            alerts = 0
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.selectedTextID, lastText.id, "Text navigation stays on the selected row")
+            XCTAssertEqual(editor.playhead, lastText.start, accuracy: 0.01)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertGreaterThan(scrollView.contentView.bounds.minX, 0, "Selecting a distant title should scroll")
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(alerts, 0, "Revealing the title's end should not alert")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(alerts, 1, "A visible title end should alert")
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(editor.selectedTextID, firstText.id)
+
+            editor.selectAudio(firstAudio.id)
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            alerts = 0
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.selectedAudioID, lastAudio.id, "Audio navigation stays on the selected row")
+            XCTAssertEqual(editor.playhead, lastAudio.start, accuracy: 0.01)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertGreaterThan(scrollView.contentView.bounds.minX, 0, "Selecting distant audio should scroll")
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(alerts, 0, "Revealing the audio end beyond the movie should not alert")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(alerts, 1, "A visible audio end should alert")
+            XCTAssertNil(surface.handle(left))
+            XCTAssertEqual(editor.selectedAudioID, firstAudio.id)
+
+            editor.selectAudio(overlappingAudio.id)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            alerts = 0
+            XCTAssertNil(surface.handle(right))
+            XCTAssertEqual(editor.selectedAudioID, overlappingAudio.id, "Arrow keys must not jump to another audio row")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            if alerts == 0 { XCTAssertNil(surface.handle(right)) }
+            XCTAssertEqual(alerts, 1)
+
+            let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+            container.addSubview(textView)
+            XCTAssertTrue(window.makeFirstResponder(textView))
+            XCTAssertNotNil(surface.handle(left), "Arrow keys must remain available while editing text")
+            XCTAssertEqual(editor.selectedAudioID, overlappingAudio.id)
+            textView.removeFromSuperview()
         }
     }
 }

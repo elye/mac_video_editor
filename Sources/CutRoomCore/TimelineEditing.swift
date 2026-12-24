@@ -1,6 +1,35 @@
 import Foundation
 
+enum TimelineRows {
+    static func pack<Item>(_ items: [Item], start: (Item) -> Double, end: (Item) -> Double) -> [[Item]] {
+        var rows: [[Item]] = []
+        for item in items.sorted(by: { start($0) < start($1) }) {
+            if let row = rows.firstIndex(where: { ($0.last.map(end) ?? 0) <= start(item) }) {
+                rows[row].append(item)
+            } else {
+                rows.append([item])
+            }
+        }
+        return rows
+    }
+}
+
+extension AudioClip {
+    public static func timelineRows(_ clips: [AudioClip]) -> [[AudioClip]] {
+        TimelineRows.pack(clips, start: \.start, end: { $0.start + $0.duration })
+    }
+}
+
 extension Project {
+    public func audioNeighbor(_ id: UUID, direction: FramingLinkDirection) -> AudioClip? {
+        for row in AudioClip.timelineRows(audio) {
+            guard let index = row.firstIndex(where: { $0.id == id }) else { continue }
+            let neighbor = index + (direction == .previous ? -1 : 1)
+            return row.indices.contains(neighbor) ? row[neighbor] : nil
+        }
+        return nil
+    }
+
     /// Inserts a normal-speed video or virtual picture range without moving absolute audio/overlay placements.
     /// Interior insertions split the existing clip; transition overlaps are never cut or removed.
     @discardableResult

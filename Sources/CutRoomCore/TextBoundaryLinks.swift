@@ -2,12 +2,7 @@ import Foundation
 
 extension TextClip {
     public static func timelineRows(_ clips: [TextClip]) -> [[TextClip]] {
-        var rows: [[TextClip]] = []
-        for clip in clips.sorted(by: { $0.start < $1.start }) {
-            if let row = rows.firstIndex(where: { ($0.last?.end ?? 0) <= clip.start }) { rows[row].append(clip) }
-            else { rows.append([clip]) }
-        }
-        return rows
+        TimelineRows.pack(clips, start: \.start, end: \.end)
     }
 
     // Compare the visible text size, not the zoom multiplier of a legacy base font.
