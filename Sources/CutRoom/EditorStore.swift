@@ -1331,7 +1331,11 @@ final class EditorStore: ObservableObject {
         let settings = exportSettings
         showExportSettings = false
         let panel = NSSavePanel()
-        panel.allowedContentTypes = settings.format.fileExtension == "mp4" ? [.mpeg4Movie] : [.quickTimeMovie]
+        switch settings.format {
+        case .mp4, .hevc: panel.allowedContentTypes = [.mpeg4Movie]
+        case .mov, .proRes: panel.allowedContentTypes = [.quickTimeMovie]
+        case .gif: panel.allowedContentTypes = [.gif]
+        }
         panel.nameFieldStringValue = project.name + "." + settings.format.fileExtension
         panel.begin { [weak self] response in
             guard response == .OK, let destination = panel.url else { return }

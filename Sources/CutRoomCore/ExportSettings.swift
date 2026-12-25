@@ -5,14 +5,38 @@ public enum ExportFormat: String, CaseIterable, Sendable {
     case hevc = "MP4 / HEVC"
     case mov = "MOV / H.264"
     case proRes = "MOV / ProRes 422 LT"
+    case gif = "GIF / Animated"
 
-    public var fileExtension: String { self == .mp4 || self == .hevc ? "mp4" : "mov" }
-    public var fileType: AVFileType { fileExtension == "mp4" ? .mp4 : .mov }
-    public var codec: AVVideoCodecType {
+    public var resolutions: [Int] {
+        (self == .gif ? [64, 96, 128, 160, 240] : []) + [360, 480, 720, 1080, 1440, 2160]
+    }
+
+    public var frameRates: [Int] {
+        (self == .gif ? [10, 12, 15, 20] : []) + [24, 25, 30, 60]
+    }
+
+    public var fileExtension: String {
+        switch self {
+        case .mp4, .hevc: return "mp4"
+        case .mov, .proRes: return "mov"
+        case .gif: return "gif"
+        }
+    }
+
+    public var fileType: AVFileType? {
+        switch self {
+        case .mp4, .hevc: return .mp4
+        case .mov, .proRes: return .mov
+        case .gif: return nil
+        }
+    }
+
+    public var codec: AVVideoCodecType? {
         switch self {
         case .mp4, .mov: return .h264
         case .hevc: return .hevc
         case .proRes: return .proRes422LT
+        case .gif: return nil
         }
     }
 }
@@ -72,6 +96,12 @@ public struct ExportSettings: Equatable, Sendable {
 
     public init() {}
 
+    public mutating func selectFormat(_ format: ExportFormat) {
+        self.format = format
+        if !format.resolutions.contains(resolution) { resolution = 360 }
+        if !format.frameRates.contains(frameRate) { frameRate = 24 }
+    }
+
     public func size(for canvas: CanvasFormat) -> CGSize {
         let aspect = self.aspect == .project ? (canvas == .landscape ? ExportAspect.landscape : canvas == .portrait ? .portrait : .square) : self.aspect
         let edge = Double(resolution)
@@ -85,6 +115,7 @@ public struct ExportSettings: Equatable, Sendable {
     }
 
     public func estimatedBytes(duration: Double, canvas: CanvasFormat) -> Double {
+        guard format != .gif else { return .nan }
         let size = size(for: canvas)
         let pixelRatio = Double(size.width * size.height) / (1920 * 1080)
         let rate = format == .proRes ? 102 * pixelRatio * Double(frameRate) / 30 : videoMbps
@@ -92,7 +123,7 @@ public struct ExportSettings: Equatable, Sendable {
     }
 
     public func validate() throws {
-        guard [360, 480, 720, 1080, 1440, 2160].contains(resolution), [24, 25, 30, 60].contains(frameRate),
+        guard format.resolutions.contains(resolution), format.frameRates.contains(frameRate),
               videoMbps.isFinite, (0.25...100).contains(videoMbps), [64, 96, 128, 192, 256, 320].contains(audioKbps) else {
             throw ProjectError.invalid("Invalid export resolution, frame rate or bitrate.")
         }

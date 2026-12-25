@@ -1,4 +1,7 @@
 import AVFoundation
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
 
 public actor MovieExporter {
     public init() {}
@@ -6,19 +9,26 @@ public actor MovieExporter {
     public func write(_ bundle: RenderBundle, to url: URL, settings: ExportSettings, progress: @Sendable (Double) async -> Void) async throws {
         try settings.validate()
         try Task.checkCancellation()
+        if settings.format == .gif {
+            try await writeGIF(bundle, to: url, settings: settings, progress: progress)
+            return
+        }
         let reader = try AVAssetReader(asset: bundle.composition)
-        let writer = try AVAssetWriter(outputURL: url, fileType: settings.format.fileType)
+        guard let fileType = settings.format.fileType, let codec = settings.format.codec else {
+            throw ProjectError.invalid("The selected export format is not a movie format.")
+        }
+        let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
         let duration = try await bundle.composition.load(.duration)
         let videoTracks = try await bundle.composition.loadTracks(withMediaType: .video)
         let videoOutput = AVAssetReaderVideoCompositionOutput(videoTracks: videoTracks, videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
         videoOutput.videoComposition = bundle.videoComposition
         videoOutput.alwaysCopiesSampleData = false
-        var encoding: [String: Any] = [AVVideoCodecKey: settings.format.codec,
+        var encoding: [String: Any] = [AVVideoCodecKey: codec,
                                       AVVideoWidthKey: Int(bundle.videoComposition.renderSize.width),
                                       AVVideoHeightKey: Int(bundle.videoComposition.renderSize.height)]
         if settings.format != .proRes {
             var compression: [String: Any] = [AVVideoAverageBitRateKey: Int(settings.videoMbps * 1_000_000), AVVideoMaxKeyFrameIntervalKey: settings.frameRate * 2]
-            if settings.format.codec == .h264 { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
+            if codec == .h264 { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
             encoding[AVVideoCompressionPropertiesKey] = compression
         }
         encoding[AVVideoColorPropertiesKey] = [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
@@ -80,6 +90,74 @@ public actor MovieExporter {
         } catch {
             reader.cancelReading()
             writer.cancelWriting()
+            throw error
+        }
+    }
+
+    private func writeGIF(_ bundle: RenderBundle, to url: URL, settings: ExportSettings, progress: @Sendable (Double) async -> Void) async throws {
+        let reader = try AVAssetReader(asset: bundle.composition)
+        let duration = try await bundle.composition.load(.duration)
+        let videoTracks = try await bundle.composition.loadTracks(withMediaType: .video)
+        let output = AVAssetReaderVideoCompositionOutput(
+            videoTracks: videoTracks,
+            videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        )
+        output.videoComposition = bundle.videoComposition
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw ProjectError.invalid("Cannot prepare rendered frames for GIF export.") }
+        reader.add(output)
+
+        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, 0, nil) else {
+            throw ProjectError.invalid("Cannot create the GIF output file.")
+        }
+        CGImageDestinationSetProperties(destination, [
+            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
+        ] as CFDictionary)
+
+        let context = CIContext()
+        let delay = 1.0 / Double(settings.frameRate)
+        let frameProperties: CFDictionary = [
+            kCGImagePropertyGIFDictionary: [
+                kCGImagePropertyGIFDelayTime: delay,
+                kCGImagePropertyGIFUnclampedDelayTime: delay
+            ]
+        ] as CFDictionary
+
+        guard reader.startReading() else {
+            throw reader.error ?? ProjectError.invalid("Cannot read the rendered timeline for GIF export.")
+        }
+        do {
+            var frameCount = 0
+            var lastProgress = Date.distantPast
+            while let sample = output.copyNextSampleBuffer() {
+                try Task.checkCancellation()
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else {
+                    throw ProjectError.invalid("A rendered GIF frame has no image data.")
+                }
+                let image = CIImage(cvPixelBuffer: pixelBuffer)
+                let bounds = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+                guard let cgImage = context.createCGImage(image, from: bounds) else {
+                    throw ProjectError.invalid("Cannot convert a rendered frame for GIF export.")
+                }
+                CGImageDestinationAddImage(destination, cgImage, frameProperties)
+                frameCount += 1
+
+                if Date().timeIntervalSince(lastProgress) > 0.1 {
+                    let seconds = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                    await progress(min(0.99, max(0, seconds / max(0.001, duration.seconds))))
+                    lastProgress = Date()
+                }
+            }
+            guard reader.status == .completed, frameCount > 0 else {
+                throw reader.error ?? ProjectError.invalid("No rendered frames were available for GIF export.")
+            }
+            try Task.checkCancellation()
+            guard CGImageDestinationFinalize(destination) else {
+                throw ProjectError.invalid("Cannot finalize the GIF file.")
+            }
+            await progress(1)
+        } catch {
+            reader.cancelReading()
             throw error
         }
     }

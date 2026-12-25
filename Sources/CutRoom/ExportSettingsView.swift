@@ -16,7 +16,7 @@ struct ExportSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Label("Export Movie", systemImage: "square.and.arrow.up").font(.title2)
+                Label(editor.exportSettings.format == .gif ? "Export GIF" : "Export Movie", systemImage: "square.and.arrow.up").font(.title2)
                 Spacer()
                 Text(timecode(editor.project.duration)).monospacedDigit().foregroundStyle(.secondary)
             }
@@ -28,7 +28,9 @@ struct ExportSettingsView: View {
                     Text("Custom").tag(nil as ExportPreset?)
                     ForEach(ExportPreset.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
                 }
-                Picker("File format", selection: $editor.exportSettings.format) {
+                Picker("File format", selection: Binding(get: { editor.exportSettings.format }, set: { format in
+                    editor.exportSettings.selectFormat(format)
+                })) {
                     ForEach(ExportFormat.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 Divider()
@@ -36,14 +38,14 @@ struct ExportSettingsView: View {
                     ForEach(ExportAspect.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 Picker("Resolution", selection: $editor.exportSettings.resolution) {
-                    ForEach([360, 480, 720, 1080, 1440, 2160], id: \.self) { Text("\($0)\($0 == 2160 ? " / 4K" : "")").tag($0) }
+                    ForEach(editor.exportSettings.format.resolutions, id: \.self) { Text("\($0)\($0 == 2160 ? " / 4K" : "")").tag($0) }
                 }
                 Picker("Framing", selection: $editor.exportSettings.fillFrame) {
                     Text("Fit / Letterbox").tag(false)
                     Text("Fill / Crop").tag(true)
                 }.pickerStyle(.segmented)
                 Picker("Frame rate", selection: $editor.exportSettings.frameRate) {
-                    ForEach([24, 25, 30, 60], id: \.self) { Text("\($0) fps").tag($0) }
+                    ForEach(editor.exportSettings.format.frameRates, id: \.self) { Text("\($0) fps").tag($0) }
                 }
                 Divider()
                 LabeledContent("Video bitrate") {
@@ -54,22 +56,29 @@ struct ExportSettingsView: View {
                             .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 70).multilineTextAlignment(.trailing).monospacedDigit()
                         Text("Mbps").foregroundStyle(.secondary).fixedSize()
                     }
-                }.disabled(editor.exportSettings.format == .proRes)
+                }.disabled(editor.exportSettings.format == .proRes || editor.exportSettings.format == .gif)
                 Picker("Audio bitrate", selection: $editor.exportSettings.audioKbps) {
                     ForEach([64, 96, 128, 192, 256, 320], id: \.self) { Text("\($0) kbps / AAC").tag($0) }
-                }
+                }.disabled(editor.exportSettings.format == .gif)
             }.formStyle(.columns)
             Divider()
             HStack {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("\(Int(size.width)) x \(Int(size.height))  /  \(editor.exportSettings.frameRate) fps  /  SDR").monospacedDigit()
-                    Text("Estimated size: \(estimatedSize)").fontWeight(.medium)
-                    Text("Variable bitrate; actual size may differ.").font(.caption).foregroundStyle(.secondary)
+                    if editor.exportSettings.format == .gif {
+                        Text("Estimated size: Varies by content").fontWeight(.medium)
+                        Text("GIF has no audio and supports up to 256 colors per frame.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("Estimated size: \(estimatedSize)").fontWeight(.medium)
+                        Text("Variable bitrate; actual size may differ.").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Text(editor.exportSettings.format.fileExtension.uppercased()).font(.title3.monospaced()).foregroundStyle(studioAccent)
             }
-            if editor.exportSettings.format == .hevc || editor.exportSettings.format == .proRes {
+            if editor.exportSettings.format == .gif {
+                Label("Animated GIFs can become large; lower the resolution or frame rate for smaller files.", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            } else if editor.exportSettings.format == .hevc || editor.exportSettings.format == .proRes {
                 Label("H.264 MP4 has wider app compatibility.", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
             } else if editor.exportSettings.resolution > 1080 {
                 Label("Upscaling does not restore missing source detail.", systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)

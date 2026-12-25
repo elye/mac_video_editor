@@ -1,5 +1,7 @@
 import XCTest
 import AVFoundation
+import ImageIO
+import UniformTypeIdentifiers
 @testable import CutRoomCore
 
 final class MediaTests: XCTestCase {
@@ -280,12 +282,12 @@ final class MediaTests: XCTestCase {
         let music = MediaItem(name: "Tone", path: toneURL.path, duration: 1, kind: .audio)
         project.media.append(music)
         project.audio = [AudioClip(mediaID: music.id, sourceOut: 1)]
-        for format in ExportFormat.allCases {
+        for format in ExportFormat.allCases where format != .gif {
             var settings = ExportPreset.whatsapp.settings
             settings.format = format
             settings.frameRate = 24
             let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
-            let output = directory.appendingPathComponent("\(format.codec.rawValue)-\(format.fileExtension).\(format.fileExtension)")
+            let output = directory.appendingPathComponent("\(try XCTUnwrap(format.codec).rawValue)-\(format.fileExtension).\(format.fileExtension)")
             try await MovieExporter().write(bundle, to: output, settings: settings) { _ in }
             let asset = AVURLAsset(url: output)
             let tracks = try await asset.loadTracks(withMediaType: .video)
@@ -308,6 +310,78 @@ final class MediaTests: XCTestCase {
             let image = try await AVAssetImageGenerator(asset: asset).image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image
             XCTAssertGreaterThan(Set(rgba(image)).count, 25)
         }
+    }
+
+    @MainActor
+    func testAnimatedGIFExportContainsRenderedFrames() async throws {
+        let directory = try temporaryDirectory()
+        let source = directory.appendingPathComponent("source.mov")
+        try await DemoMedia.create(at: source, seconds: 1, width: 320, height: 180)
+        var project = Project()
+        let media = MediaItem(name: "Source", path: source.path, duration: 1, kind: .video)
+        project.media = [media]
+        project.clips = [Clip(mediaID: media.id, sourceOut: 1)]
+        var settings = ExportPreset.whatsapp.settings
+        settings.format = .gif
+        settings.resolution = 360
+        settings.frameRate = 24
+        let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+        let output = directory.appendingPathComponent("animated.gif")
+        try await MovieExporter().write(bundle, to: output, settings: settings) { _ in }
+
+        let sourceGIF = try XCTUnwrap(CGImageSourceCreateWithURL(output as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetType(sourceGIF) as String?, UTType.gif.identifier)
+        XCTAssertGreaterThanOrEqual(CGImageSourceGetCount(sourceGIF), 20)
+        let firstFrame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(sourceGIF, 0, nil))
+        XCTAssertEqual(firstFrame.width, 640)
+        XCTAssertEqual(firstFrame.height, 360)
+        XCTAssertGreaterThan(Set(rgba(firstFrame)).count, 25)
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(sourceGIF, 0, nil) as? [CFString: Any])
+        let gifProperties = try XCTUnwrap(properties[kCGImagePropertyGIFDictionary] as? [CFString: Any])
+        let delay = try XCTUnwrap(gifProperties[kCGImagePropertyGIFDelayTime] as? Double)
+        XCTAssertEqual(delay, 1.0 / 24.0, accuracy: 0.005)
+        XCTAssertTrue(settings.estimatedBytes(duration: 1, canvas: .landscape).isNaN)
+    }
+
+    @MainActor
+    func testSmallGIFExportAndSwitchingToMovie() async throws {
+        let directory = try temporaryDirectory()
+        let source = directory.appendingPathComponent("source.mov")
+        try await DemoMedia.create(at: source, seconds: 1, width: 320, height: 180)
+        var project = Project()
+        let media = MediaItem(name: "Source", path: source.path, duration: 1, kind: .video)
+        project.media = [media]
+        project.clips = [Clip(mediaID: media.id, sourceOut: 1)]
+        var settings = ExportSettings()
+        settings.selectFormat(.gif)
+        settings.resolution = 64
+        settings.frameRate = 10
+        let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+        let output = directory.appendingPathComponent("small.gif")
+        try await MovieExporter().write(bundle, to: output, settings: settings) { _ in }
+
+        let gif = try XCTUnwrap(CGImageSourceCreateWithURL(output as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(gif), 10)
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(gif, 0, nil))
+        XCTAssertEqual(image.width, 114)
+        XCTAssertEqual(image.height, 64)
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(gif, 0, nil) as? [CFString: Any])
+        let gifProperties = try XCTUnwrap(properties[kCGImagePropertyGIFDictionary] as? [CFString: Any])
+        XCTAssertEqual(try XCTUnwrap(gifProperties[kCGImagePropertyGIFDelayTime] as? Double), 0.1, accuracy: 0.005)
+
+        var invalidMovie = settings
+        invalidMovie.format = .mp4
+        XCTAssertThrowsError(try invalidMovie.validate())
+        settings.selectFormat(.mp4)
+        XCTAssertEqual(settings.resolution, 360)
+        XCTAssertEqual(settings.frameRate, 24)
+        XCTAssertNoThrow(try settings.validate())
+        settings.resolution = 720
+        settings.frameRate = 30
+        settings.selectFormat(.gif)
+        settings.selectFormat(.mov)
+        XCTAssertEqual(settings.resolution, 720)
+        XCTAssertEqual(settings.frameRate, 30)
     }
 
     @MainActor
