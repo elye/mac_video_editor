@@ -1,12 +1,27 @@
 import SwiftUI
 import CutRoomCore
 
+struct TimelineTrackHint: View {
+    static let background = Color.purple.opacity(0.05)
+    static let rowHeight = 32.0
+    let title: String
+    let width: Double
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Label(title, systemImage: "plus") }
+            .buttonStyle(.borderless).font(.caption).padding(.leading, 6)
+            .frame(width: width, height: Self.rowHeight, alignment: .leading)
+            .background(Self.background)
+    }
+}
+
 struct TextTimelineTrack: View {
     @ObservedObject var editor: EditorStore
     let rows: [[TextClip]]
     let pixelsPerSecond: Double
     let width: Double
-    static let rowHeight = 32.0
+    static let rowHeight = TimelineTrackHint.rowHeight
     @State private var draggedID: UUID?
     @State private var translation = 0.0
 
@@ -17,8 +32,7 @@ struct TextTimelineTrack: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if rows.isEmpty {
-                Button(action: editor.addText) { Label("Add Text at Playhead", systemImage: "plus") }
-                    .buttonStyle(.borderless).font(.caption).padding(.leading, 6).frame(height: Self.rowHeight)
+                TimelineTrackHint(title: "Add Text at Playhead", width: width, action: editor.addText)
             }
             ForEach(rows.indices, id: \.self) { index in
                 ZStack(alignment: .leading) {
@@ -75,7 +89,8 @@ struct TextTimelineTrack: View {
                     }
                 }.frame(width: width, height: Self.rowHeight, alignment: .leading)
             }
-        }.frame(width: width, alignment: .leading).background(Color.purple.opacity(0.05)).clipped()
+        }.frame(width: width, alignment: .leading)
+            .background(rows.isEmpty ? Color.clear : TimelineTrackHint.background).clipped()
             .overlay {
                 TextTrackMenu { point in
                     let time = max(0, point.x / pixelsPerSecond)

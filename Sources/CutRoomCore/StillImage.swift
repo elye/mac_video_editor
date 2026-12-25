@@ -6,6 +6,10 @@ import UniformTypeIdentifiers
 public enum StillImage {
     public static let defaultDuration: Double = 5
 
+    public static func isGIF(_ url: URL) -> Bool {
+        UTType(filenameExtension: url.pathExtension)?.conforms(to: .gif) == true
+    }
+
     public static func isSupported(_ url: URL) -> Bool {
         guard let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image) else { return false }
         return (CGImageSourceCopyTypeIdentifiers() as? [String] ?? []).contains(type.identifier)

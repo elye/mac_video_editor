@@ -1,12 +1,170 @@
 import AppKit
 import AVFoundation
 import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
 import CutRoomCore
 import SwiftUI
 import XCTest
 @testable import CutRoom
 
 final class MediaSelectionTests: XCTestCase {
+    @MainActor
+    func testGIFInsertionSelectionAnimationUndoAndInvalidImport() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("art.gif")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, 1, nil))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
+                                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let editor = EditorStore(recoveryDirectory: directory)
+        await editor.importArtURL(url)
+        XCTAssertNil(editor.error)
+        XCTAssertEqual(editor.project.media.count, 1)
+        let gif = try XCTUnwrap(editor.selectedOverlay)
+        XCTAssertNotNil(gif.gifAnimation)
+        XCTAssertEqual(gif.start, 0)
+        XCTAssertEqual(editor.project.duration, 5)
+        XCTAssertNil(editor.selectedClipID)
+        XCTAssertEqual(editor.timelineNavigationRows.first?.first?.selection, .overlay(gif.id))
+        editor.updateGIF(\.entrance, .pop, label: "GIF entrance")
+        editor.updateGIF(\.emphasis, .spin, label: "GIF emphasis")
+        editor.updateGIF(\.exit, .flyRight, label: "GIF exit")
+        XCTAssertEqual(editor.selectedOverlay?.gifAnimation?.emphasis, .spin)
+        editor.undo()
+        XCTAssertEqual(editor.selectedOverlay?.gifAnimation?.exit, .fade)
+        editor.redo()
+        XCTAssertEqual(editor.selectedOverlay?.gifAnimation?.exit, .flyRight)
+        editor.duplicate()
+        XCTAssertEqual(editor.project.overlays.count, 2)
+        XCTAssertEqual(editor.selectedOverlay?.gifAnimation, editor.project.overlays[0].gifAnimation)
+        editor.deleteSelection()
+        XCTAssertEqual(editor.project.overlays.count, 1)
+        editor.selectOverlay(gif.id)
+        editor.seek(2)
+        await editor.importArtURL(url)
+        XCTAssertEqual(editor.project.media.count, 1, "Reusing a GIF should not duplicate its source")
+        XCTAssertEqual(editor.selectedOverlay?.start, 2)
+        let snapshot = editor.project
+        let invalid = directory.appendingPathComponent("invalid.gif")
+        try Data("invalid".utf8).write(to: invalid)
+        await editor.importArtURL(invalid)
+        XCTAssertNotNil(editor.error)
+        XCTAssertEqual(editor.project, snapshot, "Failed imports must preserve the timeline")
+        editor.reset(Project(), url: nil)
+    }
+
+    @MainActor
+    func testArtDropsFromFinderAndMediaAcceptPicturesAndGIFs() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let context = try XCTUnwrap(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
+                                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let png = directory.appendingPathComponent("picture.png"), gif = directory.appendingPathComponent("animation.gif")
+        for (url, type) in [(png, UTType.png), (gif, UTType.gif)] {
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+        }
+        let editor = EditorStore(recoveryDirectory: directory)
+        let picture = try StillImage.importMedia(from: png), animation = try GIFAnimation.importMedia(from: gif)
+        editor.edit("Import fixtures") { $0.media = [picture, animation] }
+        let timeline = TimelineView(editor: editor)
+        func waitForDrop(_ count: Int) async throws {
+            for _ in 0..<100 {
+                if editor.project.overlays.count == count && !editor.isBuilding { return }
+                if let error = editor.error { throw ProjectError.invalid(error) }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail("Art drop did not finish")
+        }
+        editor.preview(picture)
+        XCTAssertNotNil(editor.sourceName)
+        XCTAssertTrue(timeline.acceptArtDrop([.token("media:\(picture.id)")], at: 1.25))
+        try await waitForDrop(1)
+        XCTAssertNil(editor.error)
+        XCTAssertNil(editor.sourceName, "Dragging Media art should return to the timeline")
+        XCTAssertEqual(editor.selectedOverlay?.start, 1.25)
+        XCTAssertEqual(editor.selectedOverlay?.clip.mediaID, picture.id)
+        XCTAssertNotNil(editor.selectedOverlay?.gifAnimation, "Pictures should have the same art animations")
+        editor.preview(animation)
+        XCTAssertTrue(timeline.acceptArtDrop([.token("media:\(animation.id)")], at: 2.5))
+        try await waitForDrop(2)
+        XCTAssertEqual(editor.selectedOverlay?.clip.mediaID, animation.id)
+        XCTAssertEqual(editor.selectedOverlay?.start, 2.5)
+        XCTAssertTrue(timeline.acceptArtDrop([.file(png)], at: 3.75))
+        try await waitForDrop(3)
+        XCTAssertEqual(editor.project.media.count, 2, "Finder drops should reuse existing media")
+        XCTAssertEqual(editor.selectedOverlay?.start, 3.75)
+        XCTAssertTrue(timeline.acceptArtDrop([.file(gif)], at: 4.5))
+        try await waitForDrop(4)
+        XCTAssertEqual(editor.selectedOverlay?.start, 4.5)
+        XCTAssertEqual(editor.project.clips.count, 0, "Art drops must not insert into the primary video track")
+        editor.undo()
+        XCTAssertEqual(editor.project.overlays.count, 3)
+        editor.redo()
+        XCTAssertEqual(editor.project.overlays.count, 4)
+        let before = editor.project
+        XCTAssertFalse(timeline.acceptArtDrop([.file(directory.appendingPathComponent("movie.mov"))], at: 0))
+        XCTAssertNotNil(editor.error)
+        XCTAssertEqual(editor.project, before)
+        editor.error = nil
+        XCTAssertFalse(timeline.acceptArtDrop([.token("clip:\(UUID())")], at: 0))
+        XCTAssertNotNil(editor.error)
+        XCTAssertEqual(editor.project, before)
+        editor.reset(Project(), url: nil)
+    }
+
+    @MainActor
+    func testEmptyTimelineTracksShareTextHintBackground() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let editor = EditorStore(recoveryDirectory: directory)
+        let host = NSHostingView(rootView: TimelineView(editor: editor)
+            .frame(width: 800, height: 350)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .tint(studioAccent).preferredColorScheme(.dark))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 350), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let scale = Double(bitmap.pixelsWide) / 800
+        let backgroundPixels = (0..<bitmap.pixelsHigh).filter { y in
+            guard let color = bitmap.colorAt(x: Int(500 * scale), y: y)?.usingColorSpace(.deviceRGB) else { return false }
+            return color.redComponent - color.greenComponent > 0.02 && color.blueComponent - color.greenComponent > 0.03
+        }
+        XCTAssertEqual(Double(backgroundPixels.count) / scale, 128, accuracy: 1,
+                       "All four empty lanes should have matching 32-point tinted backgrounds")
+        let first = try XCTUnwrap(backgroundPixels.first)
+        let colors = try (0..<4).map { index in
+            try XCTUnwrap(bitmap.colorAt(x: Int(500 * scale), y: first + Int(Double(index * 32 + 16) * scale))?.usingColorSpace(.deviceRGB))
+        }
+        let text = colors[2]
+        for color in colors {
+            XCTAssertEqual(color.redComponent, text.redComponent, accuracy: 0.01)
+            XCTAssertEqual(color.greenComponent, text.greenComponent, accuracy: 0.01)
+            XCTAssertEqual(color.blueComponent, text.blueComponent, accuracy: 0.01)
+        }
+        XCTAssertGreaterThan(colors[0].redComponent + colors[0].greenComponent + colors[0].blueComponent, 0.3,
+                             "The empty Canvas lane should not have the old black background")
+    }
+
     func testPreviewShowsSelectedClipAtCutAndKeepsExactPlayhead() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

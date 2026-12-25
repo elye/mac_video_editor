@@ -156,7 +156,7 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public static let currentVersion = 18
+    public static let currentVersion = 19
     public var version = Self.currentVersion
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape
@@ -340,6 +340,12 @@ public struct Project: Codable, Equatable, Sendable {
                         throw ProjectError.invalid("Use at most eight overlay clips with unique identifiers.")
                 }
                 for overlay in overlays {
+                        if let animation = overlay.gifAnimation {
+                            try animation.validate()
+                            guard media.contains(where: { $0.id == overlay.clip.mediaID && $0.kind == .image }) else {
+                                throw ProjectError.invalid("A GIF layer must reference image media.")
+                            }
+                        }
                         guard [overlay.start, overlay.x, overlay.y, overlay.width, overlay.height, overlay.opacity, overlay.rotation].allSatisfy(\.isFinite),
                                     overlay.start >= 0, (0...1).contains(overlay.x), (0...1).contains(overlay.y),
                                     (0.05...1).contains(overlay.width), (0.05...1).contains(overlay.height),

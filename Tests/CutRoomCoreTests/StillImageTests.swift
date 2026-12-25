@@ -66,6 +66,194 @@ final class StillImageTests: XCTestCase {
         try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
     }
 
+    private func gifFixture(at url: URL) throws {
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, 2, nil))
+        for (color, delay) in [(CGColor(red: 1, green: 0, blue: 0, alpha: 1), 0.2),
+                               (CGColor(red: 0, green: 1, blue: 0, alpha: 1), 0.4)] {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 40, height: 40, bitsPerComponent: 8, bytesPerRow: 160,
+                                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(color)
+            context.fill(CGRect(x: 10, y: 10, width: 20, height: 20))
+            CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()),
+                                      [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    @MainActor
+    func testPictureArtTrackAnimatesInPreviewAndExport() async throws {
+        let directory = try fixtureDirectory(), url = directory.appendingPathComponent("art.png")
+        try fixture(at: url, width: 40, height: 40, transparent: true)
+        let media = try StillImage.importMedia(from: url)
+        var overlay = OverlayClip(mediaID: media.id, sourceOut: 2)
+        overlay.start = 0.2; overlay.x = 0.25; overlay.y = 0.25; overlay.width = 0.5; overlay.height = 0.5
+        var animation = GIFAnimation()
+        animation.entranceDuration = 0.4; animation.exitDuration = 0.4
+        animation.emphasis = .pulse; animation.emphasisStart = 0.5; animation.emphasisDuration = 0.6
+        overlay.gifAnimation = animation
+        var project = Project()
+        project.media = [media]; project.overlays = [overlay]
+        let settings = ExportPreset.small.settings
+        let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+        let preview = generator(bundle), movie = directory.appendingPathComponent("art.mp4")
+        try await MovieExporter().write(bundle, to: movie, settings: settings) { _ in }
+        let encoded = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        encoded.requestedTimeToleranceBefore = .zero; encoded.requestedTimeToleranceAfter = .zero
+        for time in [0.3, 0.65, 1.0, 2.1] {
+            let live = try await frame(preview, at: time), exported = try await frame(encoded, at: time)
+            XCTAssertLessThan(difference(live, exported), 3)
+        }
+        let fading = try await frame(preview, at: 0.3), steady = try await frame(preview, at: 0.65)
+        let steadyPixel = pixel(steady, x: 0.4, y: 0.4), fadedPixel = pixel(fading, x: 0.4, y: 0.4)
+        XCTAssertGreaterThan(steadyPixel.prefix(3).max() ?? 0, 230)
+        let quarterFadeSRGB = 255 * (1.055 * pow(0.15625, 1 / 2.4) - 0.055)
+        XCTAssertEqual(Double(fadedPixel.prefix(3).max() ?? 0), quarterFadeSRGB, accuracy: 8, "Pictures must use the entrance animation")
+        let emphasized = try await frame(preview, at: 1.0)
+        func inkCount(_ image: CGImage) -> Int {
+            let bytes = rgba(image)
+            return stride(from: 0, to: bytes.count, by: 4).filter { max(bytes[$0], bytes[$0 + 1], bytes[$0 + 2]) > 150 }.count
+        }
+        XCTAssertGreaterThan(inkCount(emphasized), Int(Double(inkCount(steady)) * 1.4), "Pictures must use the emphasis animation")
+        let exiting = try await frame(preview, at: 2.1)
+        XCTAssertEqual(Double(pixel(exiting, x: 0.4, y: 0.4).prefix(3).max() ?? 0), quarterFadeSRGB, accuracy: 8, "Pictures must use the exit animation")
+        let package = directory.appendingPathComponent("art.cutroom")
+        try ProjectStorage.save(project, to: package)
+        let loaded = try ProjectStorage.load(from: package)
+        XCTAssertEqual(loaded.overlays, project.overlays)
+        let reopened = generator(try await CompositionBuilder.build(loaded, exportSettings: settings))
+        let reopenedFrame = try await frame(reopened, at: 1)
+        XCTAssertLessThan(difference(reopenedFrame, emphasized), 1)
+    }
+
+    func testGIFFrameDelaysLoopTransparencyAndInvalidInput() throws {
+        let directory = try fixtureDirectory(), url = directory.appendingPathComponent("animation.gif")
+        try gifFixture(at: url)
+        let gif = try AnimatedGIF(url: url), context = CIContext()
+        XCTAssertEqual(gif.duration, 0.6, accuracy: 0.001)
+        for (time, red) in [(0.0, true), (0.19, true), (0.2, false), (0.59, false), (0.6, true), (0.61, true), (0.8, false), (1.2, true)] {
+            let image = gif.frame(at: time)
+            let decoded = try XCTUnwrap(context.createCGImage(image, from: image.extent))
+            let center = pixel(decoded, x: 0.5, y: 0.5)
+            XCTAssertGreaterThan(center[red ? 0 : 1], 240, "Incorrect GIF frame at \(time)")
+            XCTAssertEqual(pixel(decoded, x: 0, y: 0)[3], 0, "GIF transparency must be retained")
+        }
+        let invalid = directory.appendingPathComponent("invalid.gif")
+        try Data("not a GIF".utf8).write(to: invalid)
+        XCTAssertThrowsError(try GIFAnimation.importMedia(from: invalid))
+        let png = directory.appendingPathComponent("picture.png")
+        try fixture(at: png)
+        XCTAssertThrowsError(try GIFAnimation.importMedia(from: png))
+    }
+
+    func testGIFPhaseTimingValidationAndLegacyOverlayDecoding() throws {
+        var animation = GIFAnimation()
+        animation.entranceDuration = 4; animation.exitDuration = 4
+        XCTAssertEqual(animation.pose(at: 0, duration: 2).opacity, 0)
+        XCTAssertEqual(animation.pose(at: 1, duration: 2).opacity, 1, accuracy: 0.001)
+        XCTAssertEqual(animation.pose(at: 1.5, duration: 2).opacity, 0.5, accuracy: 0.001)
+        XCTAssertEqual(animation.pose(at: 2, duration: 2).opacity, 0)
+        animation.entrance = .none; animation.exit = .none
+        animation.emphasis = .pulse; animation.emphasisStart = 1; animation.emphasisDuration = 2
+        XCTAssertEqual(animation.pose(at: 0.5, duration: 5).scale, 1)
+        XCTAssertEqual(animation.pose(at: 2, duration: 5).scale, 1.25, accuracy: 0.001)
+        XCTAssertEqual(animation.pose(at: 3, duration: 5).scale, 1)
+        animation.emphasis = .spin
+        XCTAssertEqual(animation.pose(at: 2, duration: 5).rotation, 180, accuracy: 0.001)
+        animation.emphasis = .bounce
+        XCTAssertLessThan(animation.pose(at: 1.5, duration: 5).y, -0.1)
+        animation.emphasis = .none; animation.entrance = .flyLeft; animation.entranceDuration = 1
+        animation.exit = .flyDown; animation.exitDuration = 1
+        XCTAssertEqual(animation.pose(at: 0, duration: 5).x, -1)
+        XCTAssertEqual(animation.pose(at: 4.5, duration: 5).y, 0.5, accuracy: 0.001)
+        animation.emphasisDuration = .nan
+        XCTAssertThrowsError(try animation.validate())
+        animation.emphasisDuration = 0
+        XCTAssertThrowsError(try animation.validate())
+
+        let media = MediaItem(name: "GIF", path: "/fixture.gif", duration: 5, kind: .image)
+        let legacy = OverlayClip(mediaID: media.id, sourceOut: 5)
+        var project = Project()
+        project.media = [media]; project.overlays = [legacy]
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as? [String: Any])
+        json["version"] = 18
+        let decoded = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(decoded.overlays[0].gifAnimation)
+        try decoded.validate()
+        project.overlays[0].gifAnimation = GIFAnimation()
+        XCTAssertFalse(project.canReusePreview(for: decoded))
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project)), project)
+        project.overlays[0].gifAnimation?.exitDuration = -1
+        XCTAssertThrowsError(try project.validate())
+    }
+
+    @MainActor
+    func testGIFTrackPreviewExportPhasesAndPortableSave() async throws {
+        let directory = try fixtureDirectory(), url = directory.appendingPathComponent("animation.gif")
+        try gifFixture(at: url)
+        let media = try GIFAnimation.importMedia(from: url)
+        var overlay = OverlayClip(mediaID: media.id, sourceOut: 3)
+        overlay.start = 0.2; overlay.x = 0.25; overlay.y = 0.25; overlay.width = 0.5; overlay.height = 0.5
+        var animation = GIFAnimation()
+        animation.entranceDuration = 0.4; animation.exitDuration = 0.4
+        animation.emphasis = .pulse; animation.emphasisStart = 1; animation.emphasisDuration = 1
+        overlay.gifAnimation = animation
+        var project = Project()
+        project.media = [media]; project.overlays = [overlay]
+        let package = directory.appendingPathComponent("gif.cutroom")
+        try ProjectStorage.save(project, to: package)
+        let loaded = try ProjectStorage.load(from: package)
+        XCTAssertEqual(loaded.overlays, project.overlays)
+        XCTAssertEqual(URL(fileURLWithPath: loaded.media[0].path).pathExtension, "gif")
+        var settings = ExportPreset.small.settings
+        settings.frameRate = 30
+        let bundle = try await CompositionBuilder.build(loaded, exportSettings: settings, includeTextLayers: false)
+        let preview = generator(bundle), movie = directory.appendingPathComponent("gif.mp4")
+        try await MovieExporter().write(bundle, to: movie, settings: settings) { _ in }
+        let encoded = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        encoded.requestedTimeToleranceBefore = .zero; encoded.requestedTimeToleranceAfter = .zero
+        for time in [0.0, 0.3, 0.65, 0.85, 1.2, 1.7, 2.9, 3.1] {
+            let live = try await frame(preview, at: time), exported = try await frame(encoded, at: time)
+            XCTAssertLessThan(difference(live, exported), 3, "Export differs from preview at \(time)")
+        }
+        let early = try await frame(preview, at: 0.3), steady = try await frame(preview, at: 0.85)
+        let quarterFadeSRGB = 255 * (1.055 * pow(0.15625, 1 / 2.4) - 0.055)
+        XCTAssertEqual(Double(pixel(early, x: 0.5, y: 0.5)[0]), quarterFadeSRGB, accuracy: 8, "Entrance should fade GIF pixels in linear light")
+        XCTAssertGreaterThan(pixel(steady, x: 0.5, y: 0.5)[0], 230)
+        let green = try await frame(preview, at: 0.65)
+        XCTAssertGreaterThan(pixel(green, x: 0.5, y: 0.5)[1], 230, "GIF must advance beyond its first frame")
+        XCTAssertLessThan(pixel(steady, x: 0.3, y: 0.5)[0], 10, "Transparent margins should show the canvas")
+        let pulse = try await frame(preview, at: 1.7)
+        let plain = try await frame(preview, at: 1.2)
+        func inkCount(_ image: CGImage) -> Int {
+            let pixels = rgba(image)
+            return stride(from: 0, to: pixels.count, by: 4).filter { max(pixels[$0], pixels[$0 + 1]) > 150 }.count
+        }
+        XCTAssertGreaterThan(inkCount(pulse), Int(Double(inkCount(plain)) * 1.4), "Emphasis should enlarge the GIF")
+        let exiting = try await frame(preview, at: 3.1)
+        XCTAssertEqual(Double(max(pixel(exiting, x: 0.5, y: 0.5)[0], pixel(exiting, x: 0.5, y: 0.5)[1])), quarterFadeSRGB, accuracy: 8)
+
+        animation.entrance = .flyLeft; animation.exit = .flyRight
+        project.overlays[0].gifAnimation = animation
+        let flying = generator(try await CompositionBuilder.build(project, exportSettings: settings))
+        let entering = try await frame(flying, at: 0.2)
+        XCTAssertEqual(inkCount(entering), 0, "GIF should enter from outside the canvas")
+        let resting = try await frame(flying, at: 0.85), gone = try await frame(flying, at: 3.19)
+        XCTAssertGreaterThan(inkCount(resting), 500)
+        XCTAssertEqual(inkCount(gone), 0, "GIF should fly out of the canvas")
+
+        let blackURL = directory.appendingPathComponent("black.mov")
+        try await DemoMedia.create(at: blackURL, seconds: 1, width: 160, height: 90, solidBlack: true)
+        let black = MediaItem(name: "Black", path: blackURL.path, duration: 1, kind: .video)
+        project.media.append(black)
+        project.clips = [Clip(mediaID: black.id, sourceOut: 1)]
+        animation.entrance = .none; animation.exit = .fade
+        project.overlays[0].gifAnimation = animation
+        let clipped = generator(try await CompositionBuilder.build(project, exportSettings: settings))
+        let nearEnd = try await frame(clipped, at: 0.9)
+        XCTAssertEqual(Double(pixel(nearEnd, x: 0.5, y: 0.5)[0]), quarterFadeSRGB, accuracy: 8, "Exit should finish at the visible video end")
+    }
+
     func testTextPoseRotatesAndScalesCenteredGlyphs() throws {
         let renderer = TextLayerRenderer(), canvas = CGSize(width: 400, height: 300)
         var title = TextClip(start: 4, duration: 2)

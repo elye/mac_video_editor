@@ -139,12 +139,24 @@ public enum CompositionBuilder {
             }
         }
         var overlayFrames: [OverlayFrame] = []
+        var gifs: [UUID: AnimatedGIF] = [:]
         for overlay in project.overlays where overlay.start < project.duration {
             try Task.checkCancellation()
             let clip = overlay.clip
             guard let media = project.media.first(where: { $0.id == clip.mediaID }) else { continue }
             if media.kind == .image {
-                let pixels = try picture(media)
+                let gif: AnimatedGIF?
+                if overlay.gifAnimation != nil && StillImage.isGIF(URL(fileURLWithPath: media.path)) {
+                    if let cached = gifs[media.id] { gif = cached }
+                    else {
+                        let decoded = try await Task.detached(priority: .userInitiated) {
+                            try AnimatedGIF(url: URL(fileURLWithPath: media.path))
+                        }.value
+                        gifs[media.id] = decoded
+                        gif = decoded
+                    }
+                } else { gif = nil }
+                let pixels = try gif?.frames.first ?? picture(media)
                 guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
                     throw ProjectError.invalid("Cannot create a picture overlay track.")
                 }
@@ -153,7 +165,7 @@ public enum CompositionBuilder {
                 try await insertCanvas(into: track, at: start, duration: duration)
                 let targetSize = CGSize(width: size.width * overlay.width, height: size.height * overlay.height)
                 let frame = FrameSource(trackID: track.trackID, transform: .identity, clip: clip,
-                                        timeRange: CMTimeRange(start: start, duration: duration), titleImage: makeTitle(clip, size: targetSize), stillImage: pixels)
+                                        timeRange: CMTimeRange(start: start, duration: duration), titleImage: makeTitle(clip, size: targetSize), stillImage: pixels, animatedGIF: gif)
                 overlayFrames.append(OverlayFrame(source: frame, overlay: overlay))
                 continue
             }

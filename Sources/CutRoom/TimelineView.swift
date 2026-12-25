@@ -293,6 +293,7 @@ struct TimelineView: View {
                 ToolButton(title: "Split at playhead", symbol: "scissors", action: editor.split).disabled(!editor.canSplitTextSelection || editor.sourceName != nil || editor.project.duration <= 0)
                 ToolButton(title: "Duplicate selection", symbol: "plus.square.on.square", action: editor.duplicate).disabled(editor.selectedClip == nil && editor.selectedAudio == nil && editor.selectedOverlay == nil && editor.selectedText == nil)
                 ToolButton(title: "Add text at playhead", symbol: "text.badge.plus", action: editor.addText)
+                ToolButton(title: "Add GIF or picture at playhead", symbol: "photo.badge.plus", action: editor.importArt)
                 ToolButton(title: "Transition after selected clip", symbol: "rectangle.on.rectangle") {
                     if let id = editor.selectedClipID { editor.selectBoundary(after: id) }
                 }.disabled(editor.selectedClipID.flatMap { editor.nextClip(after: $0) } == nil)
@@ -311,6 +312,24 @@ struct TimelineView: View {
         editor.media(overlay.clip.mediaID)?.kind != .image && !(overlay.clip.framingKeyframes ?? []).isEmpty ? 108 : 80
     }
 
+    private var mainVideoLaneHeight: Double {
+        editor.project.clips.isEmpty ? TimelineTrackHint.rowHeight : 110
+    }
+
+    private var emptyArtHeight: Double {
+        editor.project.overlays.contains(where: { $0.gifAnimation != nil }) ? 0 : TimelineTrackHint.rowHeight
+    }
+
+    private func isArtLane(at y: Double) -> Bool {
+        var top = 30 + mainVideoLaneHeight
+        for overlay in editor.project.overlays.reversed() {
+            let end = top + overlayLaneHeight(overlay)
+            if y >= top, y < end { return overlay.gifAnimation != nil }
+            top = end
+        }
+        return y >= top && y < top + emptyArtHeight
+    }
+
     private var displayedAudioRows: [[AudioClip]] {
         guard let frozen = audioDragRows else { return AudioClip.timelineRows(editor.project.audio) }
         let clips = Dictionary(uniqueKeysWithValues: editor.project.audio.map { ($0.id, $0) })
@@ -322,30 +341,42 @@ struct TimelineView: View {
     private func laneLabels(textTrackHeight: Double, audioRowCount: Int) -> some View {
                         VStack(alignment: .leading, spacing: 0) {
                             Color.clear.frame(height: 30)
-                            Label(editor.project.clips.isEmpty ? "Canvas" : "Video", systemImage: "film").frame(height: 110)
+                            Label(editor.project.clips.isEmpty ? "Canvas" : "Video", systemImage: "film").frame(height: mainVideoLaneHeight)
                             ForEach(Array(editor.project.overlays.reversed())) { overlay in
-                                Label("Layer \((editor.project.overlays.firstIndex(where: { $0.id == overlay.id }) ?? 0) + 1)", systemImage: "rectangle.on.rectangle").frame(height: overlayLaneHeight(overlay))
+                                Label(overlay.gifAnimation != nil ? "Art" : "Layer \((editor.project.overlays.firstIndex(where: { $0.id == overlay.id }) ?? 0) + 1)", systemImage: overlay.gifAnimation != nil ? "photo" : "rectangle.on.rectangle").frame(height: overlayLaneHeight(overlay))
+                            }
+                            if !editor.project.overlays.contains(where: { $0.gifAnimation != nil }) {
+                                Label("Art", systemImage: "photo").frame(height: emptyArtHeight)
                             }
                             Label("Text", systemImage: "textformat").frame(height: textTrackHeight)
                             ForEach(0..<audioRowCount, id: \.self) { _ in Label("Audio", systemImage: "waveform").frame(height: 80) }
-                            if audioRowCount == 0 { Label("Audio", systemImage: "waveform").frame(height: 40) }
+                            if audioRowCount == 0 { Label("Audio", systemImage: "waveform").frame(height: TimelineTrackHint.rowHeight) }
                             ForEach(editor.project.lyrics) { _ in Label("Lyrics", systemImage: "text.quote").frame(height: 32) }
                         }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.leading, 14).frame(width: 84, alignment: .leading)
     }
 
     private func timelineLanes(width: Double, textRows: [[TextClip]], textTrackHeight: Double, audioRows: [[AudioClip]]) -> some View {
-        let overlayHeight = editor.project.overlays.reduce(0.0) { $0 + overlayLaneHeight($1) }
-        let audioHeight = audioRows.isEmpty ? 40.0 : Double(audioRows.count) * 80
-        let laneHeight = 140 + overlayHeight + textTrackHeight + audioHeight + Double(editor.project.lyrics.count * 32)
+        let overlayHeight = editor.project.overlays.reduce(emptyArtHeight) { $0 + overlayLaneHeight($1) }
+        let audioHeight = audioRows.isEmpty ? TimelineTrackHint.rowHeight : Double(audioRows.count) * 80
+        let videoBottom = 30 + mainVideoLaneHeight
+        let laneHeight = videoBottom + overlayHeight + textTrackHeight + audioHeight + Double(editor.project.lyrics.count * 32)
         return ZStack(alignment: .topLeading) {
             VStack(alignment: .leading, spacing: 0) {
                 ruler(width: width)
                 mainVideoLane(width: width)
                 ForEach(Array(editor.project.overlays.reversed())) { overlay in overlayStrip(overlay, width: width) }
+                if emptyArtHeight > 0 {
+                    TimelineTrackHint(title: "Add GIF or Picture at Playhead", width: width, action: editor.importArt)
+                        .contentShape(Rectangle())
+                        .dropDestination(for: TimelineDropItem.self) { items, location in
+                            acceptArtDrop(items, at: location.x / pixelsPerSecond)
+                        }
+                }
                 TextTimelineTrack(editor: editor, rows: textRows, pixelsPerSecond: pixelsPerSecond, width: width)
                 ForEach(audioRows.indices, id: \.self) { index in audioRow(audioRows[index], width: width) }
                 if audioRows.isEmpty {
-                    Color.white.opacity(0.015).frame(height: 40).contentShape(Rectangle())
+                    TimelineTrackHint(title: "Add Audio at Playhead", width: width, action: editor.importAndInsertAudio)
+                        .contentShape(Rectangle())
                         .dropDestination(for: TimelineDropItem.self) { items, location in
                             acceptLaneDrop(items, at: location.x / pixelsPerSecond, audio: true)
                         }
@@ -367,7 +398,8 @@ struct TimelineView: View {
             }
             .dropDestination(for: String.self) { values, location in
                 guard !editor.locked, let value = values.first else { return false }
-                let audioTop = 140 + overlayHeight + textTrackHeight
+                if isArtLane(at: location.y) { return acceptArtDrop([.token(value)], at: location.x / pixelsPerSecond) }
+                let audioTop = videoBottom + overlayHeight + textTrackHeight
                 if location.y >= audioTop - textTrackHeight && location.y < audioTop { return false }
                 if location.y >= audioTop && location.y < audioTop + audioHeight {
                     if value.hasPrefix("media:"), let id = UUID(uuidString: String(value.dropFirst(6))),
@@ -375,7 +407,7 @@ struct TimelineView: View {
                     return true
                 }
                 let position = location.x / pixelsPerSecond
-                let destination = location.y >= 30 && location.y < 140
+                let destination = location.y >= 30 && location.y < videoBottom
                     ? editor.project.schedule.first { position >= $0.start && position < $0.end }?.clip.id : nil
                 return acceptDrop(value, at: position, before: destination)
             }
@@ -384,12 +416,7 @@ struct TimelineView: View {
     private func mainVideoLane(width: Double) -> some View {
                                 ZStack(alignment: .leading) {
                                     if editor.project.clips.isEmpty {
-                                        Rectangle().fill(.black.opacity(0.7))
-                                            .frame(width: editor.project.duration > 0 ? editor.project.duration * pixelsPerSecond : width, height: 102)
-                                            .overlay(alignment: .leading) {
-                                                Label(editor.project.duration > 0 ? "Background canvas · Drop video or picture here" : "Drop video or picture here, or use Insert Media…", systemImage: "plus.rectangle")
-                                                    .font(.caption).foregroundStyle(.secondary).padding(10)
-                                            }
+                                        TimelineTrackHint(title: "Add Video or Picture at Playhead", width: width, action: editor.importAndInsertMedia)
                                     }
                                     ForEach(editor.project.clips) { clip in
                                         HStack(spacing: 0) {
@@ -409,8 +436,9 @@ struct TimelineView: View {
                                         }.frame(width: width, height: 102, alignment: .leading)
                                     }
                                     ForEach(Array(editor.project.clips.dropLast())) { clip in boundaryControl(after: clip) }
-                                }.frame(width: width, height: 110, alignment: .leading)
-                                    .background(isFileDropTarget ? studioAccent.opacity(0.15) : Color.white.opacity(0.025))
+                                }.frame(width: width, height: mainVideoLaneHeight, alignment: .leading)
+                                    .background(editor.project.clips.isEmpty ? Color.clear : TimelineTrackHint.background)
+                                    .overlay((isFileDropTarget ? studioAccent.opacity(0.15) : Color.clear).allowsHitTesting(false))
                                     .contentShape(Rectangle())
                                     .dropDestination(for: TimelineDropItem.self) { items, location in
                                         acceptLaneDrop(items, at: location.x / pixelsPerSecond, audio: false)
@@ -466,7 +494,13 @@ struct TimelineView: View {
                                             .background { ClipFrame(selection: .overlay(overlay.id)) }
                                             .id(ClipScrollTarget.clip(.overlay(overlay.id)))
                                         Spacer(minLength: 0)
-                                    }.frame(width: width, height: overlayLaneHeight(overlay), alignment: .leading).clipped()
+                                    }.frame(width: width, height: overlayLaneHeight(overlay), alignment: .leading)
+                                        .background(TimelineTrackHint.background).clipped()
+                                        .contentShape(Rectangle())
+                                        .dropDestination(for: TimelineDropItem.self) { items, location in
+                                            guard overlay.gifAnimation != nil else { return false }
+                                            return acceptArtDrop(items, at: location.x / pixelsPerSecond)
+                                        }
     }
 
     private var hasSelection: Bool { editor.selectedText != nil || editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedOverlay != nil || editor.selectedTransition != nil }
@@ -474,6 +508,9 @@ struct TimelineView: View {
     private func lyricStrip(_ track: LyricTrack, width: Double) -> some View {
         let lyrics = editor.project.timedLyrics.filter { $0.trackID == track.id }
         return ZStack(alignment: .leading) {
+            if lyrics.isEmpty {
+                TimelineTrackHint(title: "Add Lyrics", width: width) { editor.openLyrics(for: track.clipID) }
+            }
             ForEach(lyrics, id: \.cue.id) { lyric in
                 Button { editor.seek(lyric.start); editor.openLyrics(for: track.clipID) } label: {
                     Text(lyric.cue.text).font(.system(size: 10)).lineLimit(1).padding(.horizontal, 4)
@@ -482,6 +519,7 @@ struct TimelineView: View {
                 }.buttonStyle(.plain).help(lyric.cue.text).offset(x: lyric.start * pixelsPerSecond)
             }
         }.frame(width: width, height: 32, alignment: .leading)
+            .background(lyrics.isEmpty ? Color.clear : TimelineTrackHint.background)
     }
 
     private func boundaryControl(after clip: Clip) -> some View {
@@ -554,7 +592,7 @@ struct TimelineView: View {
                     Spacer(minLength: 0).allowsHitTesting(false)
                 }.frame(width: width, height: 80, alignment: .leading)
             }
-        }.frame(width: width, height: 80, alignment: .leading).clipped()
+        }.frame(width: width, height: 80, alignment: .leading).background(TimelineTrackHint.background).clipped()
             .contentShape(Rectangle())
             .dropDestination(for: TimelineDropItem.self) { items, location in
                 acceptLaneDrop(items, at: location.x / pixelsPerSecond, audio: true)
@@ -579,6 +617,31 @@ struct TimelineView: View {
         }
         let destination = editor.project.schedule.first { position >= $0.start && position < $0.end }?.clip.id
         return acceptDrop(value, at: position, before: destination)
+    }
+
+    func acceptArtDrop(_ items: [TimelineDropItem], at position: Double) -> Bool {
+        guard !editor.locked, !items.isEmpty else { return false }
+        guard position.isFinite else { editor.error = "Choose a valid timeline position."; return false }
+        var urls: [URL] = []
+        for item in items {
+            switch item {
+            case .file(let url):
+                guard StillImage.isSupported(url) else {
+                    editor.error = "Drop a supported GIF or picture onto the Art track."
+                    return false
+                }
+                urls.append(url)
+            case .token(let token):
+                guard token.hasPrefix("media:"), let id = UUID(uuidString: String(token.dropFirst(6))),
+                      let media = editor.media(id), media.kind == .image else {
+                    editor.error = "Drop a GIF or picture from Media onto the Art track."
+                    return false
+                }
+                urls.append(URL(fileURLWithPath: media.path))
+            }
+        }
+        Task { await editor.importArtURLs(urls, at: position) }
+        return true
     }
 
     private func acceptDrop(_ value: String, at position: Double, before destination: UUID?) -> Bool {
@@ -730,7 +793,13 @@ private struct OverlayTimelineStrip: View {
                         if dragStart == nil { dragStart = overlay.start; editor.selectOverlay(overlay.id); editor.beginVolumeGesture() }
                         editor.updateOverlay(\.start, max(0, min(editor.project.duration, (dragStart ?? 0) + value.translation.width / pixelsPerSecond)), label: "Move overlay")
                     }.onEnded { _ in dragStart = nil })
-            if editor.media(overlay.clip.mediaID)?.kind == .image {
+            if let animation = overlay.gifAnimation {
+                HStack(spacing: 8) {
+                    Text("In: \(animation.entrance.rawValue)")
+                    Text("Spotlight: \(animation.emphasis.rawValue)")
+                    Text("Out: \(animation.exit.rawValue)")
+                }.font(.system(size: 9)).lineLimit(1).frame(height: 44).padding(.horizontal, 8)
+            } else if editor.media(overlay.clip.mediaID)?.kind == .image {
                 FramingTimelineView(editor: editor, clip: overlay.clip).frame(height: 44).padding(.horizontal, 3)
             } else {
                 VStack(spacing: 0) {

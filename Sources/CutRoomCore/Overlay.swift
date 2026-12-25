@@ -26,6 +26,7 @@ public struct OverlayClip: Identifiable, Codable, Equatable, Sendable {
     public var fill: Bool = false
     public var blend: OverlayBlend = .normal
     public var split: OverlaySplit = .none
+    public var gifAnimation: GIFAnimation?
     public var duration: Double { clip.duration }
 
     public init(mediaID: UUID, sourceOut: Double) {

@@ -269,6 +269,9 @@ struct InspectorView: View {
         }
         Button(action: editor.split) { Label("Split at Playhead", systemImage: "scissors") }
             .disabled(editor.sourceName != nil || editor.playhead <= overlay.start + 0.05 || editor.playhead >= overlay.start + overlay.duration - 0.05)
+        if let animation = overlay.gifAnimation {
+            gifSettings(overlay, animation: animation)
+        }
         section("Placement") {
             numeric("Start", value: overlayBinding(\.start, "Overlay start"), range: 0...max(0.01, editor.project.duration), suffix: "s")
             if overlay.start >= editor.project.duration { Label("Outside video duration", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
@@ -292,7 +295,13 @@ struct InspectorView: View {
         }
         framingSettings(overlay.clip)
         section("Source") {
-            if editor.media(overlay.clip.mediaID)?.kind == .image {
+            if overlay.gifAnimation != nil {
+                numeric("Art duration", value: Binding(get: { overlay.duration }, set: {
+                    editor.updateOverlay(\.clip.sourceOut, overlay.clip.sourceIn + $0 * overlay.clip.speed, label: "Art duration")
+                }), range: 0.05...max(60, overlay.duration), suffix: "s")
+                Text("GIFs loop; pictures stay visible for the item’s duration. Content beyond the main video is not exported.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if editor.media(overlay.clip.mediaID)?.kind == .image {
                 PictureDurationInput(editor: editor, clip: overlay.clip).id(overlay.id)
             } else {
                 Toggle("Reverse video and audio", isOn: overlayBinding(\.clip.isReversed, "Reverse overlay"))
@@ -316,6 +325,38 @@ struct InspectorView: View {
                 DisclosureGroup("Volume points") { VolumeEnvelopeView(editor: editor, clip: overlay.clip.audioEnvelope).id(overlay.id) }
             }
         }
+    }
+
+    private func gifSettings(_ overlay: OverlayClip, animation: GIFAnimation) -> some View {
+        Group {
+            section("Entrance") {
+                Picker("Animation", selection: gifBinding(animation, \.entrance, "GIF entrance")) {
+                    ForEach(GIFEdgeAnimation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                numeric("Duration", value: gifBinding(animation, \.entranceDuration, "GIF entrance duration"), range: 0...60, suffix: "s")
+                Text("Fly directions choose the edge the GIF enters from.").font(.caption).foregroundStyle(.secondary)
+            }
+            section("Spotlight / Emphasis") {
+                Picker("Animation", selection: gifBinding(animation, \.emphasis, "GIF emphasis")) {
+                    ForEach(GIFEmphasisAnimation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                numeric("Start after", value: gifBinding(animation, \.emphasisStart, "GIF emphasis start"), range: 0...max(60, overlay.duration), suffix: "s")
+                numeric("Duration", value: gifBinding(animation, \.emphasisDuration, "GIF emphasis duration"), range: 0.02...60, suffix: "s")
+            }
+            section("Exit") {
+                Picker("Animation", selection: gifBinding(animation, \.exit, "GIF exit")) {
+                    ForEach(GIFEdgeAnimation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                numeric("Duration", value: gifBinding(animation, \.exitDuration, "GIF exit duration"), range: 0...60, suffix: "s")
+                Text("Fly directions choose the exit edge. Entrance and exit shorten to fit; emphasis runs between them when there is time.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func gifBinding<Value>(_ original: GIFAnimation, _ key: WritableKeyPath<GIFAnimation, Value>, _ label: String) -> Binding<Value> {
+        Binding(get: { (editor.selectedOverlay?.gifAnimation ?? original)[keyPath: key] },
+                set: { editor.updateGIF(key, $0, label: label) })
     }
 
     private func framingSettings(_ clip: Clip) -> some View {

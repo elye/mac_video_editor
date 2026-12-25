@@ -59,6 +59,18 @@ Up and Down move between populated video, overlay, text, and audio rows, selecti
 7. Save with Command-S. A `.cutroom` package contains a versioned project document and copies of all imported media, including unused library items. Open packages with Command-O or Finder.
 8. Export with Command-E, choose a preset or custom settings, then choose a destination. MP4 and MOV exports use the same effects and audio mix as preview. Animated GIF export uses the rendered timeline, with selectable resolution down to a 64-pixel short edge, framing, and frame rate down to 10 fps; GIFs are silent and can become large. Export progress and cancellation are available.
 
+### GIF / Picture Art Track
+
+1. Drag a GIF or picture from Finder or Media onto the **Art** lane, including an occupied Art layer, to add it at the drop position. Finder drops also import the source; Media drops reuse it and return from source preview to the timeline. You can also click **Add GIF or Picture at Playhead**, use the timeline's art toolbar button, or right-click an imported image and choose **Add to Art Track**. Art can start a movie on a black canvas without a video.
+2. Each item has its own labeled layer. Drag its strip to move it; select it to adjust placement, size, rotation, opacity, and **Art duration** in the Inspector. Transparent pixels remain transparent. GIF frames play with their stored delays and loop for the item's duration, independently of the file's loop count; pictures stay visible and support the same entrance, emphasis, and exit animations.
+3. Choose **Entrance** and **Exit** independently: **None**, **Fade**, **Pop**, or **Fly Left / Right / Up / Down**. Fly directions name the entrance or exit edge. Set each duration in seconds.
+4. Under **Spotlight / Emphasis**, choose **None**, **Pulse**, **Spin**, or **Bounce**. Set **Start after** relative to the item's start and its duration. Emphasis runs once between entrance and exit; it shortens or is skipped if there is insufficient time. Entrance and exit also shorten to fit short items. Zero duration makes an entrance or exit immediate.
+5. Scrubbing, playback, and export use the same GIF frames and animation. With a main video, GIFs are clipped to that movie and exit at their visible end. Duplicate, delete, layer ordering, undo/redo, and portable project saving work like other overlays. GIFs share the eight-overlay limit. Individual GIFs are limited to 2,000 frames and 256 MB of decoded pixels; oversized or invalid files report an error.
+
+Empty Canvas, Art, Text, Audio, and existing empty Lyrics lanes use the same small plus-button hint and subtle Text-style background. The empty Canvas lane is not a black timeline strip; the movie's actual background remains black.
+
+GIFs added as ordinary pictures or picture overlays still use only their first frame; use **Add to Art Track** for animation.
+
 ### Animated Text Track
 
 1. In Timeline mode, place the playhead where the text should begin, then click **Add Text at Playhead** in the Text lane or choose **Clip → Add Text at Playhead**. The new title's left edge stays at the playhead. To place two titles in sequence on the same row, click the timeline ruler at or after the first title's right edge before adding the next. A new title lasts three seconds, or the remaining video duration if shorter. With no video, you can start a text-only movie on a black canvas.
@@ -91,7 +103,7 @@ The same framing editor works on video and picture overlays; use **Add as Pictur
 
 When opening or recovering an existing project, custom motion curves revert to their stored easing presets and unsupported frame links are removed. Valid adjacent endpoint links remain, separated into independent pairs. This conversion changes the loaded project; the saved package is not overwritten until you save.
 
-Camera components interpolate using the segment's easing; rotation follows its numeric angle difference, not shortest-angle wrapping. The rectangle shows the sampled camera area; parts outside the source reveal the background rather than automatically cropping. The panel shows the original oriented source alongside a live camera-only preview; the live preview does not include titles, color effects, transitions or other overlays. The main viewer/export shows the final composite. Multi-image/animated picture formats use their first image only. Saved originals remain in the portable project; generated rendering carriers are not saved as media. See the [implementation plan and validation](docs/framing/plan.md) for scope and evidence.
+Camera components interpolate using the segment's easing; rotation follows its numeric angle difference, not shortest-angle wrapping. The rectangle shows the sampled camera area; parts outside the source reveal the background rather than automatically cropping. The panel shows the original oriented source alongside a live camera-only preview; the live preview does not include titles, color effects, transitions or other overlays. The main viewer/export shows the final composite. Multi-image/animated picture formats use their first image only, except GIFs explicitly added to the Art track. Saved originals remain in the portable project; generated rendering carriers are not saved as media. See the [implementation plan and validation](docs/framing/plan.md) for scope and evidence.
 
 ### Speed And Preview Updates
 

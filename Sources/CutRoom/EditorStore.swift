@@ -421,6 +421,77 @@ final class EditorStore: ObservableObject {
         if project.overlays.contains(where: { $0.id == overlay.id }) { selectOverlay(overlay.id) }
     }
 
+    func importArt() {
+        guard !locked else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await importArtURL(url) }
+    }
+
+    func addArt(_ media: MediaItem) {
+        Task { await importArtURL(URL(fileURLWithPath: media.path)) }
+    }
+
+    @discardableResult
+    func importArtURL(_ url: URL, at requestedTime: Double? = nil) async -> Bool {
+        guard !locked else { return false }
+        let position = requestedTime ?? insertionPlayhead
+        guard position.isFinite else {
+            error = "Choose a valid timeline position."
+            return false
+        }
+        guard project.overlays.count < 8 else {
+            error = "Use at most eight visual overlay layers, including GIFs and pictures."
+            return false
+        }
+        let start = project.clips.isEmpty ? max(0, position) : min(max(0, position), max(0, project.duration - 1.0 / 30))
+        busy = "Importing GIF or picture"
+        do {
+            let item = try await Task.detached(priority: .userInitiated) {
+                guard StillImage.isSupported(url) else {
+                    throw ProjectError.invalid("Drop a supported GIF or picture onto the Art track.")
+                }
+                return try StillImage.isGIF(url) ? GIFAnimation.importMedia(from: url) : StillImage.importMedia(from: url)
+            }.value
+            let media = project.media.first(where: { URL(fileURLWithPath: $0.path).standardizedFileURL == url.standardizedFileURL }) ?? item
+            var overlay = OverlayClip(mediaID: media.id, sourceOut: project.clips.isEmpty ? 5 : min(5, project.duration - start))
+            overlay.start = start
+            overlay.x = 0.35
+            overlay.y = 0.35
+            overlay.gifAnimation = GIFAnimation()
+            busy = nil
+            let inserted = atomicEdit("Add art", { project in
+                if !project.media.contains(where: { $0.id == media.id }) { project.media.append(media) }
+                project.overlays.append(overlay)
+            })
+            if inserted { selectOverlay(overlay.id) }
+            await refreshThumbnails()
+            return inserted
+        } catch {
+            busy = nil
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    func importArtURLs(_ urls: [URL], at position: Double) async {
+        for url in urls {
+            guard await importArtURL(url, at: position) else { break }
+        }
+    }
+
+    func updateGIF<Value>(_ key: WritableKeyPath<GIFAnimation, Value>, _ value: Value, label: String) {
+        guard let id = selectedOverlayID else { return }
+        edit(label) { project in
+            guard let index = project.overlays.firstIndex(where: { $0.id == id }),
+                  var animation = project.overlays[index].gifAnimation else { return }
+            animation[keyPath: key] = value
+            project.overlays[index].gifAnimation = animation
+        }
+    }
+
     func updateOverlay<Value>(_ key: WritableKeyPath<OverlayClip, Value>, _ value: Value, label: String) {
         guard let id = selectedOverlayID else { return }
         edit(label) { project in
@@ -1041,6 +1112,14 @@ final class EditorStore: ObservableObject {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie, .audio, .image]
         panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await importAndInsertURL(url) }
+    }
+
+    func importAndInsertAudio() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await importAndInsertURL(url) }

@@ -30,6 +30,7 @@ struct FrameSource: Sendable {
     let timeRange: CMTimeRange
     let titleImage: CIImage?
     var stillImage: CIImage? = nil
+    var animatedGIF: AnimatedGIF? = nil
 }
 
 enum TransitionRenderer {
@@ -164,7 +165,9 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                     image = TransitionRenderer.render(boundary.style, from: images[0], to: images[1], progress: progress, bounds: bounds)
                 }
                 for layer in instruction.overlays {
-                    guard let pixels = layer.source.stillImage ?? request.sourceFrame(byTrackID: layer.source.trackID).map({ CIImage(cvPixelBuffer: $0) }) else {
+                    let elapsed = request.compositionTime.seconds - layer.source.timeRange.start.seconds
+                    let gifPixels = layer.source.animatedGIF?.frame(at: layer.source.clip.sourceIn + elapsed * layer.source.clip.speed)
+                    guard let pixels = gifPixels ?? layer.source.stillImage ?? request.sourceFrame(byTrackID: layer.source.trackID).map({ CIImage(cvPixelBuffer: $0) }) else {
                         request.finish(with: ProjectError.invalid("An overlay source frame is unavailable."))
                         return
                     }
@@ -173,11 +176,14 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                                         width: overlay.width * bounds.width, height: overlay.height * bounds.height)
                     let local = CGRect(origin: .zero, size: target.size)
                     var foreground = prepare(pixels, source: layer.source, at: request.compositionTime, bounds: local, transparent: true, fill: overlay.fill)
+                    let pose = overlay.gifAnimation?.pose(at: elapsed, duration: layer.source.timeRange.duration.seconds) ?? GIFAnimationPose()
                     let rotation = CGAffineTransform(translationX: -local.midX, y: -local.midY)
-                        .concatenating(CGAffineTransform(rotationAngle: -overlay.rotation * .pi / 180))
-                        .concatenating(CGAffineTransform(translationX: target.midX, y: target.midY))
+                        .concatenating(CGAffineTransform(scaleX: pose.scale, y: pose.scale))
+                        .concatenating(CGAffineTransform(rotationAngle: -(overlay.rotation + pose.rotation) * .pi / 180))
+                        .concatenating(CGAffineTransform(translationX: target.midX + pose.x * (bounds.width + target.width),
+                                                          y: target.midY - pose.y * (bounds.height + target.height)))
                     foreground = foreground.transformed(by: rotation)
-                        .applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: overlay.opacity)])
+                        .applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: overlay.opacity * pose.opacity)])
                     if overlay.split != .none {
                         var remaining = bounds
                         switch overlay.split {

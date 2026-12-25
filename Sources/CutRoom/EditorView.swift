@@ -198,6 +198,8 @@ struct EditorView: View {
                 Button { if editor.add(media), let id = editor.selectedAudioID ?? editor.selectedClipID { editor.openLyrics(for: id) } } label: { Label("Add with Lyrics...", systemImage: "text.quote") }
             }
             if media.kind == .image {
+                Button { editor.addArt(media) } label: { Label("Add to Art Track", systemImage: "photo.badge.plus") }
+                    .disabled(editor.project.overlays.count >= 8)
                 Button { editor.addOverlay(media) } label: { Label("Add as Picture Overlay", systemImage: "rectangle.on.rectangle") }
                     .disabled(editor.project.duration <= 0 || editor.project.overlays.count >= 8)
             }
