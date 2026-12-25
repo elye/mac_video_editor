@@ -126,6 +126,39 @@ final class MediaSelectionTests: XCTestCase {
     }
 
     @MainActor
+    func testDropHighlightCoversOnlyTargetRowAndClears() throws {
+        _ = NSApplication.shared
+        var normal: [NSColor] = []
+        for target in [nil, 0, 1, 2, nil] as [Int?] {
+            let renderer = ImageRenderer(content: VStack(spacing: 0) {
+                ForEach(Array(["Art", "Text", "Audio"].enumerated()), id: \.offset) { index, title in
+                    TimelineTrackHint(title: title, width: 300, action: {})
+                        .timelineDropHighlight(target == index)
+                }
+            }.background(Color.black).preferredColorScheme(.dark))
+            let image = try XCTUnwrap(renderer.cgImage)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let scale = Double(image.width) / 300
+            let colors = try (0..<3).map { index in
+                try XCTUnwrap(bitmap.colorAt(x: Int(280 * scale), y: Int(Double(index * 32 + 16) * scale))?.usingColorSpace(.deviceRGB))
+            }
+            if normal.isEmpty { normal = colors }
+            for index in colors.indices {
+                if target == index {
+                    XCTAssertGreaterThan(colors[index].greenComponent, normal[index].greenComponent + 0.04,
+                                         "The target highlight must cover the lane's blank drop area")
+                    XCTAssertGreaterThan(colors[index].blueComponent, normal[index].blueComponent + 0.03)
+                } else {
+                    XCTAssertEqual(colors[index].redComponent, normal[index].redComponent, accuracy: 0.01)
+                    XCTAssertEqual(colors[index].greenComponent, normal[index].greenComponent, accuracy: 0.01)
+                    XCTAssertEqual(colors[index].blueComponent, normal[index].blueComponent, accuracy: 0.01,
+                                   "Unhovered rows and completed drags should keep the normal background")
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testEmptyTimelineTracksShareTextHintBackground() async throws {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

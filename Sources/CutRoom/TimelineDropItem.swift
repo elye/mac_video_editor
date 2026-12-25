@@ -1,5 +1,12 @@
 import CoreTransferable
 import Foundation
+import SwiftUI
+
+extension View {
+    func timelineDropHighlight(_ targeted: Bool) -> some View {
+        overlay((targeted ? studioAccent.opacity(0.15) : Color.clear).allowsHitTesting(false))
+    }
+}
 
 /// A lane accepts both Finder files and the editor's existing media/clip drag tokens.
 enum TimelineDropItem: Transferable {

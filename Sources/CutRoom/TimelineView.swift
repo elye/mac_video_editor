@@ -7,6 +7,10 @@ struct TimelineView: View {
     @Environment(\.displayScale) private var displayScale
     @State private var pixelsPerSecond = 65.0
     @State private var isFileDropTarget = false
+    @State private var isEmptyArtDropTarget = false
+    @State private var isEmptyAudioDropTarget = false
+    @State private var targetedArtLayers: Set<UUID> = []
+    @State private var targetedAudioRows: Set<UUID> = []
     @State private var clipEdgeFrames: [ClipScrollTarget: CGRect] = [:]
     @State private var timelineFrame = CGRect.zero
     @State private var audioDragRows: [[UUID]]?
@@ -367,19 +371,21 @@ struct TimelineView: View {
                 ForEach(Array(editor.project.overlays.reversed())) { overlay in overlayStrip(overlay, width: width) }
                 if emptyArtHeight > 0 {
                     TimelineTrackHint(title: "Add GIF or Picture at Playhead", width: width, action: editor.importArt)
+                        .timelineDropHighlight(isEmptyArtDropTarget)
                         .contentShape(Rectangle())
                         .dropDestination(for: TimelineDropItem.self) { items, location in
                             acceptArtDrop(items, at: location.x / pixelsPerSecond)
-                        }
+                        } isTargeted: { isEmptyArtDropTarget = $0 }
                 }
                 TextTimelineTrack(editor: editor, rows: textRows, pixelsPerSecond: pixelsPerSecond, width: width)
                 ForEach(audioRows.indices, id: \.self) { index in audioRow(audioRows[index], width: width) }
                 if audioRows.isEmpty {
                     TimelineTrackHint(title: "Add Audio at Playhead", width: width, action: editor.importAndInsertAudio)
+                        .timelineDropHighlight(isEmptyAudioDropTarget)
                         .contentShape(Rectangle())
                         .dropDestination(for: TimelineDropItem.self) { items, location in
                             acceptLaneDrop(items, at: location.x / pixelsPerSecond, audio: true)
-                        }
+                        } isTargeted: { isEmptyAudioDropTarget = $0 }
                 }
                 ForEach(editor.project.lyrics) { track in lyricStrip(track, width: width) }
                 Color.clear.frame(height: 28)
@@ -438,7 +444,7 @@ struct TimelineView: View {
                                     ForEach(Array(editor.project.clips.dropLast())) { clip in boundaryControl(after: clip) }
                                 }.frame(width: width, height: mainVideoLaneHeight, alignment: .leading)
                                     .background(editor.project.clips.isEmpty ? Color.clear : TimelineTrackHint.background)
-                                    .overlay((isFileDropTarget ? studioAccent.opacity(0.15) : Color.clear).allowsHitTesting(false))
+                                    .timelineDropHighlight(isFileDropTarget)
                                     .contentShape(Rectangle())
                                     .dropDestination(for: TimelineDropItem.self) { items, location in
                                         acceptLaneDrop(items, at: location.x / pixelsPerSecond, audio: false)
@@ -496,10 +502,15 @@ struct TimelineView: View {
                                         Spacer(minLength: 0)
                                     }.frame(width: width, height: overlayLaneHeight(overlay), alignment: .leading)
                                         .background(TimelineTrackHint.background).clipped()
+                                        .timelineDropHighlight(targetedArtLayers.contains(overlay.id))
                                         .contentShape(Rectangle())
                                         .dropDestination(for: TimelineDropItem.self) { items, location in
                                             guard overlay.gifAnimation != nil else { return false }
                                             return acceptArtDrop(items, at: location.x / pixelsPerSecond)
+                                        } isTargeted: { targeted in
+                                            guard overlay.gifAnimation != nil else { return }
+                                            if targeted { targetedArtLayers.insert(overlay.id) }
+                                            else { targetedArtLayers.remove(overlay.id) }
                                         }
     }
 
@@ -593,9 +604,15 @@ struct TimelineView: View {
                 }.frame(width: width, height: 80, alignment: .leading)
             }
         }.frame(width: width, height: 80, alignment: .leading).background(TimelineTrackHint.background).clipped()
+            .timelineDropHighlight(clips.first.map { targetedAudioRows.contains($0.id) } == true ||
+                                   (audioDragRows != nil && clips.contains { $0.id == editor.selectedAudioID }))
             .contentShape(Rectangle())
             .dropDestination(for: TimelineDropItem.self) { items, location in
                 acceptLaneDrop(items, at: location.x / pixelsPerSecond, audio: true)
+            } isTargeted: { targeted in
+                guard let id = clips.first?.id else { return }
+                if targeted { targetedAudioRows.insert(id) }
+                else { targetedAudioRows.remove(id) }
             }
     }
 

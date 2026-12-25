@@ -69,6 +69,8 @@ Up and Down move between populated video, overlay, text, and audio rows, selecti
 
 Empty Canvas, Art, Text, Audio, and existing empty Lyrics lanes use the same small plus-button hint and subtle Text-style background. The empty Canvas lane is not a black timeline strip; the movie's actual background remains black.
 
+Canvas, Art, and Audio highlight the destination lane while a Finder or Media item is dragged over it, including empty lanes and occupied Art/Audio rows. Only the hovered row highlights, and the highlight clears when the drag leaves or ends. Moving a Text or Audio clip also highlights its row while its position is previewed.
+
 GIFs added as ordinary pictures or picture overlays still use only their first frame; use **Add to Art Track** for animation.
 
 ### Animated Text Track

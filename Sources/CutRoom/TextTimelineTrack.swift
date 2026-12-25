@@ -86,6 +86,7 @@ struct TextTimelineTrack: View {
                             .id(TimelineView.ClipScrollTarget.clip(.text(clip.id)))
                             Spacer(minLength: 0).allowsHitTesting(false)
                         }.frame(width: width, height: Self.rowHeight, alignment: .leading)
+                            .timelineDropHighlight(rows[index].contains { $0.id == draggedID })
                     }
                 }.frame(width: width, height: Self.rowHeight, alignment: .leading)
             }
