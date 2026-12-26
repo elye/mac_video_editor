@@ -10,6 +10,126 @@ import XCTest
 
 final class MediaSelectionTests: XCTestCase {
     @MainActor
+    func testSecondaryClipMovementAndResizingStayInsideVideo() throws {
+        let editor = EditorStore()
+        defer { editor.reset(Project(), url: nil) }
+        let video = MediaItem(name: "Video", path: "/fixture.mov", duration: 20, kind: .video)
+        let image = MediaItem(name: "Art", path: "/fixture.png", duration: 5, kind: .image)
+        var art = OverlayClip(mediaID: image.id, sourceOut: 2)
+        art.start = 1
+        var audio = AudioClip(mediaID: video.id, sourceOut: 4)
+        audio.sourceIn = 2
+        audio.start = 1
+        let text = TextClip(start: 1, duration: 2)
+        editor.edit("Bounds fixture") {
+            $0.media = [video, image]
+            $0.clips = [Clip(mediaID: video.id, sourceOut: 5)]
+            $0.overlays = [art]
+            $0.audio = [audio]
+            $0.textClips = [text]
+        }
+        for selection in [TimelineClipSelection.overlay(art.id), .audio(audio.id), .text(text.id)] {
+            editor.beginVolumeGesture()
+            XCTAssertTrue(editor.moveTimelineClip(selection, to: 100))
+            XCTAssertEqual(editor.timelineClipRange(selection), 3...5)
+            editor.beginVolumeGesture()
+            XCTAssertTrue(editor.moveTimelineClip(selection, to: -100))
+            XCTAssertEqual(editor.timelineClipRange(selection), 0...2)
+            editor.beginVolumeGesture()
+            XCTAssertTrue(editor.resizeTimelineClip(selection, leading: true, to: 1))
+            XCTAssertEqual(editor.timelineClipRange(selection), 1...2)
+            editor.beginVolumeGesture()
+            XCTAssertTrue(editor.resizeTimelineClip(selection, leading: false, to: 100))
+            XCTAssertEqual(editor.timelineClipRange(selection), 1...5)
+            editor.beginVolumeGesture()
+            XCTAssertTrue(editor.resizeTimelineClip(selection, leading: true, to: -100))
+            XCTAssertEqual(editor.timelineClipRange(selection), 0...5)
+            let before = editor.project
+            editor.beginVolumeGesture()
+            XCTAssertTrue(editor.resizeTimelineClip(selection, leading: false, to: -100))
+            let shrunk = editor.project
+            let range = try XCTUnwrap(editor.timelineClipRange(selection))
+            XCTAssertEqual(range.lowerBound, 0)
+            XCTAssertEqual(range.upperBound, 1.0 / 600, accuracy: 1e-9)
+            editor.undo()
+            XCTAssertEqual(editor.project, before)
+            editor.redo()
+            XCTAssertEqual(editor.project, shrunk)
+        }
+        XCTAssertEqual(editor.project.duration, 5)
+        XCTAssertNil(editor.error)
+        let before = editor.project
+        XCTAssertFalse(editor.moveTimelineClip(.text(text.id), to: .nan))
+        XCTAssertNotNil(editor.error)
+        XCTAssertEqual(editor.project, before)
+    }
+
+    @MainActor
+    func testResizeRespectsSourceMediaAndReversedOverlaySpeed() throws {
+        let editor = EditorStore()
+        defer { editor.reset(Project(), url: nil) }
+        let video = MediaItem(name: "Video", path: "/fixture.mov", duration: 20, kind: .video)
+        var overlay = OverlayClip(mediaID: video.id, sourceOut: 8)
+        overlay.start = 1
+        overlay.clip.sourceIn = 4
+        overlay.clip.speed = 2
+        overlay.clip.isReversed = true
+        var audio = AudioClip(mediaID: video.id, sourceOut: 4)
+        audio.start = 1
+        audio.sourceIn = 2
+        audio.volumePoints = [VolumePoint(time: 2, gain: 0.5), VolumePoint(time: 4, gain: 1)]
+        editor.edit("Source bounds fixture") {
+            $0.media = [video]
+            $0.clips = [Clip(mediaID: video.id, sourceOut: 5)]
+            $0.overlays = [overlay]
+            $0.audio = [audio]
+        }
+        XCTAssertTrue(editor.resizeTimelineClip(.overlay(overlay.id), leading: true, to: 2))
+        XCTAssertEqual(editor.project.overlays[0].clip.sourceOut, 6)
+        XCTAssertEqual(editor.project.overlays[0].clip.sourceIn, 4)
+        XCTAssertTrue(editor.resizeTimelineClip(.overlay(overlay.id), leading: false, to: 100))
+        XCTAssertEqual(editor.timelineClipRange(.overlay(overlay.id)), 2...5)
+        XCTAssertEqual(editor.project.overlays[0].clip.sourceIn, 0)
+        XCTAssertTrue(editor.resizeTimelineClip(.audio(audio.id), leading: true, to: -100))
+        XCTAssertEqual(editor.project.audio[0].sourceIn, 1)
+        XCTAssertTrue(editor.resizeTimelineClip(.audio(audio.id), leading: false, to: 100))
+        XCTAssertEqual(editor.timelineClipRange(.audio(audio.id)), 0...5)
+        XCTAssertEqual(editor.project.audio[0].sourceOut, 6)
+        XCTAssertEqual(editor.project.audio[0].volumePoints, audio.volumePoints)
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
+    func testOverlongClipsFitWhenMovedAndNoVideoDoesNotLimitTitles() {
+        let editor = EditorStore()
+        defer { editor.reset(Project(), url: nil) }
+        let video = MediaItem(name: "Video", path: "/fixture.mov", duration: 20, kind: .video)
+        let image = MediaItem(name: "Art", path: "/fixture.png", duration: 5, kind: .image)
+        var art = OverlayClip(mediaID: image.id, sourceOut: 10)
+        art.start = 1
+        var audio = AudioClip(mediaID: video.id, sourceOut: 10)
+        audio.start = 1
+        let text = TextClip(start: 1, duration: 10)
+        editor.edit("Overlong fixture") {
+            $0.media = [video, image]
+            $0.clips = [Clip(mediaID: video.id, sourceOut: 5)]
+            $0.overlays = [art]
+            $0.audio = [audio]
+            $0.textClips = [text]
+        }
+        for selection in [TimelineClipSelection.overlay(art.id), .audio(audio.id), .text(text.id)] {
+            XCTAssertTrue(editor.moveTimelineClip(selection, to: 100))
+            XCTAssertEqual(editor.timelineClipRange(selection), 0...5)
+        }
+        editor.edit("No video") { $0.clips = [] }
+        XCTAssertTrue(editor.moveTimelineClip(.text(text.id), to: 100))
+        XCTAssertEqual(editor.timelineClipRange(.text(text.id)), 100...105)
+        XCTAssertTrue(editor.resizeTimelineClip(.text(text.id), leading: false, to: 200))
+        XCTAssertEqual(editor.timelineClipRange(.text(text.id)), 100...200)
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
     func testGIFInsertionSelectionAnimationUndoAndInvalidImport() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

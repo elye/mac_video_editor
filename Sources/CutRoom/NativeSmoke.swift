@@ -1239,7 +1239,8 @@ enum NativeSmoke {
         let picture = directory.appendingPathComponent("Movement-\(UUID().uuidString).png")
         try png.write(to: picture)
         await editor.importArtURLs([picture], at: 1)
-        guard let art = editor.selectedOverlay else { throw ProjectError.invalid("Art movement fixture missing") }
+        guard var art = editor.selectedOverlay else { throw ProjectError.invalid("Art movement fixture missing") }
+        art.clip.sourceOut = art.clip.sourceIn + 2
         let audioURL = directory.appendingPathComponent("Movement-\(UUID().uuidString).caf")
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 132_300),
@@ -1253,21 +1254,23 @@ enum NativeSmoke {
             try file.write(from: buffer)
         }
         let music = MediaItem(name: "Movement audio", path: audioURL.path, duration: 3, kind: .audio)
-        var audio = AudioClip(mediaID: music.id, sourceOut: 3)
+        var audio = AudioClip(mediaID: music.id, sourceOut: 2)
         audio.start = 1
         audio.volume = 1
         audio.volumePoints = [VolumePoint(time: 0, gain: 1), VolumePoint(time: audio.sourceOut, gain: 1)]
+        let text = TextClip(start: 1, duration: 2)
         editor.edit("Movement fixture") {
             $0.media.append(music)
             $0.overlays = [art]
             $0.audio = [audio]
-            $0.textClips = []
+            $0.textClips = [text]
             $0.lyrics = []
         }
         try await ready(editor)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 500),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.acceptsMouseMovedEvents = true
         let host = NSHostingView(rootView: TimelineView(editor: editor))
         window.contentView = host
         window.makeKeyAndOrderFront(nil)
@@ -1297,37 +1300,79 @@ enum NativeSmoke {
             try await mouse(window, type: .leftMouseDragged, at: end)
             try await mouse(window, type: .leftMouseUp, at: end)
         }
-        for selection in [TimelineClipSelection.overlay(art.id), .audio(audio.id)] {
+        func dragEdge(_ selection: TimelineClipSelection, leading: Bool, by delta: Double) async throws {
+            editor.setTimelineSelection(selection)
+            try await Task.sleep(for: .milliseconds(150))
+            guard let frame = surface.clipFrames[.clip(selection)] else {
+                throw ProjectError.invalid("Resize clip rectangle missing")
+            }
+            let point = CGPoint(x: leading ? frame.minX + 3 : frame.maxX - 3, y: frame.midY)
+            let local = CGPoint(x: point.x, y: surface.isFlipped ? point.y : surface.bounds.height - point.y)
+            let start = surface.convert(local, to: nil)
+            let end = CGPoint(x: start.x + delta, y: start.y)
+            window.resetCursorRects()
+            try await mouse(window, type: .mouseMoved, at: start)
+            try await mouse(window, type: .leftMouseDown, at: start)
+            try await mouse(window, type: .leftMouseDragged, at: end)
+            try await mouse(window, type: .leftMouseUp, at: end)
+        }
+        for selection in [TimelineClipSelection.overlay(art.id), .audio(audio.id), .text(text.id)] {
             let before = editor.project
             let playhead = editor.playhead
             try await dragBody(selection, by: 32)
             let after = editor.project
-            let movedStart = selection == .overlay(art.id) ? after.overlays[0].start : after.audio[0].start
-            let oldStart = selection == .overlay(art.id) ? before.overlays[0].start : before.audio[0].start
+            guard let moved = editor.timelineClipRange(selection) else { throw ProjectError.invalid("Moved clip missing") }
+            let movedStart = moved.lowerBound
+            let oldStart = 1.0
             try require(abs(movedStart - oldStart - 32 / surface.pixelsPerSecond) < 0.001,
                         "Dragging \(selection) body right moves the clip")
             var expected = before
             if selection == .overlay(art.id) { expected.overlays[0].start = movedStart }
-            else { expected.audio[0].start = movedStart }
+            else if selection == .audio(audio.id) { expected.audio[0].start = movedStart }
+            else { expected.textClips[0].start = movedStart }
             try require(after == expected, "Body movement preserves other clips, source trims and settings")
-            try require(editor.navigableTimelineSelection == selection && editor.playhead == playhead,
+            try require(editor.navigableTimelineSelection == selection &&
+                        (selection == .text(text.id) || editor.playhead == playhead),
                         "Body movement selects the clip without seeking")
             editor.undo()
             try require(editor.project == before, "One undo restores body movement")
             editor.redo()
             try require(editor.project == after, "Redo restores body movement")
             try await dragBody(selection, by: -24)
-            let leftStart = selection == .overlay(art.id) ? editor.project.overlays[0].start : editor.project.audio[0].start
+            let leftStart = editor.timelineClipRange(selection)!.lowerBound
             try require(abs(leftStart - movedStart + 24 / surface.pixelsPerSecond) < 0.001,
                         "Dragging the body left moves the clip")
             try await dragBody(selection, by: -(leftStart + 0.25) * surface.pixelsPerSecond)
-            let zeroStart = selection == .overlay(art.id) ? editor.project.overlays[0].start : editor.project.audio[0].start
+            let zeroStart = editor.timelineClipRange(selection)!.lowerBound
             try require(zeroStart == 0, "Body movement clamps at zero")
             let pastEnd = editor.project.duration + 0.5
             try await dragBody(selection, by: pastEnd * surface.pixelsPerSecond)
-            let extendedStart = selection == .overlay(art.id) ? editor.project.overlays[0].start : editor.project.audio[0].start
-            try require(abs(extendedStart - pastEnd) < 0.001, "Body movement can pass the movie's end like Text")
+            let bounded = editor.timelineClipRange(selection)!
+            try require(abs(bounded.upperBound - editor.project.duration) < 0.001,
+                        "Body movement keeps the entire clip inside the movie")
+            try await dragEdge(selection, leading: false, by: 100)
+            try require(editor.timelineClipRange(selection)!.upperBound <= editor.project.duration + 1e-9,
+                        "Edge expansion stops at the movie's end")
             editor.undo()
+            let beforeResize = editor.project
+            let originalRange = editor.timelineClipRange(selection)!
+            try await dragEdge(selection, leading: false, by: -16)
+            let resized = editor.timelineClipRange(selection)!
+            try require(abs(resized.upperBound - originalRange.upperBound + 16 / surface.pixelsPerSecond) < 0.001 &&
+                        resized.lowerBound == originalRange.lowerBound, "Right-edge drag shrinks without moving the clip")
+            editor.undo()
+            try require(editor.project == beforeResize, "Edge resizing is one undo step")
+            try await dragEdge(selection, leading: false, by: 1000)
+            let maximumEnd = selection == .audio(audio.id) ? min(3, editor.project.duration) : editor.project.duration
+            try require(abs(editor.timelineClipRange(selection)!.upperBound - maximumEnd) < 0.001,
+                        "Right-edge expansion respects video and source limits")
+            editor.undo()
+            try await dragEdge(selection, leading: true, by: 16)
+            let leftTrimmed = editor.timelineClipRange(selection)!
+            try require(abs(leftTrimmed.lowerBound - originalRange.lowerBound - 16 / surface.pixelsPerSecond) < 0.001 &&
+                        leftTrimmed.upperBound == originalRange.upperBound, "Left-edge drag preserves the right edge")
+            try await dragEdge(selection, leading: true, by: -1000)
+            try require(editor.timelineClipRange(selection)!.lowerBound == 0, "Left-edge expansion stops at zero")
         }
         try await Task.sleep(for: .milliseconds(150))
         guard let graph = volumeViews[audio.id], graph.window === window else {
@@ -1365,7 +1410,7 @@ enum NativeSmoke {
                     editor.project.audio[0].volumePoints?.first?.gain != beforePoint.volumePoints?.first?.gain,
                     "Volume-point drag edits time and gain without moving the clip")
         try require(editor.error == nil, "Movement checks produce no editor errors")
-        print("TIMELINE MOVEMENT PASS: full Art/Audio bodies, left/right, zero clamp, undo/redo, horizontal line, vertical volume and point editing")
+        print("TIMELINE MOVEMENT PASS: Art/Text/Audio bodies and resize edges, zero/video/source limits, undo/redo, volume and point editing")
     }
 
     private static func timelineMouseChecks(_ editor: EditorStore, window: NSWindow) async throws {

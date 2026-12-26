@@ -22,6 +22,8 @@ struct TextTimelineTrack: View {
     let pixelsPerSecond: Double
     let width: Double
     static let rowHeight = TimelineTrackHint.rowHeight
+    var resizeStarted: () -> Void = {}
+    var resizeEnded: () -> Void = {}
     @State private var draggedID: UUID?
     @State private var translation = 0.0
 
@@ -37,12 +39,15 @@ struct TextTimelineTrack: View {
             ForEach(rows.indices, id: \.self) { index in
                 ZStack(alignment: .leading) {
                     ForEach(rows[index]) { clip in
-                        let start = max(0, clip.start + (draggedID == clip.id ? translation / pixelsPerSecond : 0))
+                        let duration = draggedID == clip.id ? min(clip.duration, editor.timelineVideoEnd ?? clip.duration) : clip.duration
+                        let start = draggedID == clip.id
+                            ? editor.clampedTimelineStart(clip.start + translation / pixelsPerSecond, duration: duration)
+                            : clip.start
                         HStack(spacing: 0) {
                             Color.clear.frame(width: start * pixelsPerSecond).allowsHitTesting(false)
                             Text(clip.text.isEmpty ? "Text" : clip.text)
                             .font(.caption).lineLimit(1).padding(.horizontal, 4)
-                            .frame(width: max(1, clip.duration * pixelsPerSecond), height: 24, alignment: .leading)
+                            .frame(width: max(1, duration * pixelsPerSecond), height: 24, alignment: .leading)
                             .background(Color.purple.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
                             .overlay(alignment: .bottomLeading) {
                                 ZStack(alignment: .leading) {
@@ -67,6 +72,8 @@ struct TextTimelineTrack: View {
                                     if abs(value.translation.width) < 3 { editor.selectText(clip.id, at: value.location.x / pixelsPerSecond) }
                                     else { editor.moveText(clip.id, to: max(0, clip.start + value.translation.width / pixelsPerSecond)) }
                                 })
+                            .timelineClipResizeHandles(editor: editor, selection: .text(clip.id), pixelsPerSecond: pixelsPerSecond,
+                                                       dragStarted: resizeStarted, dragEnded: resizeEnded)
                             .accessibilityLabel("Text: \(clip.text), at \(timecode(clip.start))")
                             .help("Click to edit text; drag to move it. \(timecode(clip.start)) – \(timecode(clip.start + clip.duration))")
                             .background {

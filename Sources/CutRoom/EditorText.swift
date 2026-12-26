@@ -37,17 +37,17 @@ extension EditorStore {
     }
 
     func moveText(_ id: UUID, to start: Double) {
-        if atomicEdit("Move text", { project in
-            guard let index = project.textClips.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text clip no longer exists.") }
-            project.textClips[index].start = start
-        }) { selectText(id) }
+        beginVolumeGesture()
+        if moveTimelineClip(.text(id), to: start) { selectText(id) }
     }
 
     func resizeText(_ id: UUID, duration: Double) {
-        atomicEdit("Text duration") { project in
-            guard let i = project.textClips.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text clip no longer exists.") }
-            try project.textClips[i].resize(to: duration)
+        guard duration.isFinite, duration >= 1.0 / 600, let clip = project.textClips.first(where: { $0.id == id }) else {
+            error = "Choose a valid text clip and duration."
+            return
         }
+        beginVolumeGesture()
+        resizeTimelineClip(.text(id), leading: false, to: clip.start + duration)
     }
 
     func duplicateText(_ id: UUID) {

@@ -14,6 +14,7 @@ struct TimelineView: View {
     @State private var clipEdgeFrames: [ClipScrollTarget: CGRect] = [:]
     @State private var timelineFrame = CGRect.zero
     @State private var audioDragRows: [[UUID]]?
+    @State private var textDragRows: [[UUID]]?
 
     enum ClipScrollTarget: Hashable {
         case clip(TimelineClipSelection)
@@ -53,7 +54,7 @@ struct TimelineView: View {
                         let audioEnd = editor.project.audio.map { $0.start + $0.duration }.max() ?? 0
                         let overlayEnd = editor.project.overlays.map { $0.start + $0.duration }.max() ?? 0
                         let width = max(geometry.size.width - 90, max(textEnd, audioEnd, overlayEnd, editor.project.duration) * pixelsPerSecond + 120)
-                        let rows = TextTimelineTrack.rows(for: editor.project.textClips)
+                        let rows = displayedTextRows
                         let audioRows = displayedAudioRows
                         let textHeight = Double(max(1, rows.count)) * TextTimelineTrack.rowHeight
                         HStack(alignment: .top, spacing: 0) {
@@ -358,6 +359,12 @@ struct TimelineView: View {
             + AudioClip.timelineRows(editor.project.audio.filter { !assigned.contains($0.id) })
     }
 
+    private var displayedTextRows: [[TextClip]] {
+        guard let frozen = textDragRows else { return TextClip.timelineRows(editor.project.textClips) }
+        let clips = Dictionary(uniqueKeysWithValues: editor.project.textClips.map { ($0.id, $0) })
+        return frozen.map { $0.compactMap { clips[$0] } }
+    }
+
     private func laneLabels(textTrackHeight: Double, audioRowCount: Int) -> some View {
                         VStack(alignment: .leading, spacing: 0) {
                             Color.clear.frame(height: 30)
@@ -393,7 +400,9 @@ struct TimelineView: View {
                             acceptArtDrop(items, at: location.x / pixelsPerSecond)
                         } isTargeted: { isEmptyArtDropTarget = $0 }
                 }
-                TextTimelineTrack(editor: editor, rows: textRows, pixelsPerSecond: pixelsPerSecond, width: width)
+                TextTimelineTrack(editor: editor, rows: textRows, pixelsPerSecond: pixelsPerSecond, width: width,
+                                  resizeStarted: { textDragRows = textRows.map { $0.map(\.id) } },
+                                  resizeEnded: { textDragRows = nil })
                 ForEach(audioRows.indices, id: \.self) { index in audioRow(audioRows[index], width: width) }
                 if audioRows.isEmpty {
                     TimelineTrackHint(title: "Add Audio at Playhead", width: width, action: editor.importAndInsertAudio)
@@ -752,8 +761,7 @@ struct ClipStrip: View {
     }
 
     private func trimHandle(leading: Bool) -> some View {
-        RoundedRectangle(cornerRadius: 2).fill(Color.yellow).frame(width: 7)
-            .overlay(Rectangle().fill(.black.opacity(0.5)).frame(width: 1, height: 20))
+        TimelineResizeGrip()
             .help(leading ? "Trim start" : "Trim end")
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("timeline"))
                 .onChanged { value in
@@ -848,6 +856,7 @@ private struct OverlayTimelineStrip: View {
                     if horizontalDrag == true { move(value.translation.width) }
                 }
                 .onEnded { _ in finishMove() })
+            .timelineClipResizeHandles(editor: editor, selection: .overlay(overlay.id), pixelsPerSecond: pixelsPerSecond)
             .contextMenu {
                 Button { selected { showSettings = true } } label: { Label("Overlay Settings", systemImage: "slider.horizontal.3") }
                 Button { selected { editor.openFramingEditor() } } label: { Label("Edit Pan, Zoom & Rotation…", systemImage: "viewfinder") }
@@ -888,7 +897,7 @@ private struct OverlayTimelineStrip: View {
             editor.beginVolumeGesture()
         }
         guard let dragStart else { return }
-        editor.updateOverlay(\.start, max(0, dragStart + translation / pixelsPerSecond), label: "Move overlay")
+        editor.moveTimelineClip(.overlay(overlay.id), to: dragStart + translation / pixelsPerSecond)
     }
 
     private func finishMove() { dragStart = nil; horizontalDrag = nil }
@@ -933,6 +942,8 @@ struct AudioTimelineStrip: View {
                     if horizontalDrag == true { move(value.translation.width) }
                 }
                 .onEnded { _ in finishMove() })
+            .timelineClipResizeHandles(editor: editor, selection: .audio(clip.id), pixelsPerSecond: pixelsPerSecond,
+                                       dragStarted: dragStarted, dragEnded: dragEnded)
             .accessibilityLabel("Audio: \(editor.media(clip.mediaID)?.name ?? "Audio"), at \(timecode(clip.start))")
             .contextMenu { TimelineClipMenu(editor: editor, id: clip.id, video: false) { showSettings = true } }
             .popover(isPresented: $showSettings) { InspectorView(editor: editor).frame(width: 310, height: 540) }
@@ -950,7 +961,7 @@ struct AudioTimelineStrip: View {
             editor.beginVolumeGesture()
         }
         guard let dragStart else { return }
-        editor.updateAudio(\.start, max(0, dragStart + translation / pixelsPerSecond), label: "Move audio")
+        editor.moveTimelineClip(.audio(clip.id), to: dragStart + translation / pixelsPerSecond)
     }
 
     private func finishMove() {

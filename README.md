@@ -49,7 +49,7 @@ Click a timeline clip before using Left or Right to select its neighbor on the s
 
 Canvas, Art, Text, and Audio clips share the same bold yellow selection outline. The first mouse press anywhere inside a clip selects it, including the Art item's animation area below its header. Delete (Backspace), Forward Delete, Command-Delete, and the toolbar trash button remove only the selected clip; Art uses the same deletion and undo/redo behavior as the other tracks. While a text field is active, ordinary Delete edits text instead.
 
-Drag an Art or Audio strip's body left or right to move it, just like Text; starts cannot go below zero. Art's animation area is draggable too. On an audio envelope, horizontal line drags move the strip, vertical line drags adjust volume, and dot drags continue to edit their time and level. Art strips show their full duration, including past the movie's end; this does not extend a main video's playback/export duration.
+Drag an Art or Audio strip's body left or right to move it, just like Text. Selected Canvas, Art, Text, and Audio clips show a horizontal resize cursor at their yellow edge handles; drag either edge to shrink or expand. Body and edge drags on Art, Text, and Audio keep the entire clip between zero and the main video's end. Existing overlong clips are shortened to fit when moved. Without a main video, these tracks can still define the canvas duration; audio/video trims also respect their source media limits. Art's animation area is draggable too. On an audio envelope, horizontal line drags move the strip, vertical line drags adjust volume, and dot drags continue to edit their time and level.
 
 Up and Down move between populated video, overlay, text, and audio rows, selecting the closest clip in time. Reversing direction returns to the previously selected clip on that row until you select a different clip horizontally or click elsewhere. The timeline scrolls only when the selected clip is entirely out of view. At the top or bottom row, the system alert sounds.
 
@@ -255,7 +255,9 @@ open -n -W --env CUTROOM_SMOKE_DIRECTORY="$PWD/.build/NativeSmoke" --stdout "$PW
 
 Check `.build/native-smoke.log` for `NATIVE SMOKE PASS`; `open` itself does not relay the application's test exit code. This creates a separate test instance and leaves the existing editor intact.
 
-Add `--env CUTROOM_SMOKE_MOVEMENT_ONLY=1` to the `open` command for focused Art/Audio body-drag checks: left/right movement, zero clamping, movement past the movie end, undo/redo, horizontal envelope-line movement, and preserved vertical volume/point editing.
+Add `--env CUTROOM_SMOKE_MOVEMENT_ONLY=1` to the `open` command for focused Art/Text/Audio body and edge-drag checks: left/right movement, zero and video-end clamping, resizing, undo/redo, horizontal envelope-line movement, and preserved vertical volume/point editing.
+
+Synthetic mouse events verify edge drags but do not move the system pointer; resize-cursor appearance on actual hover requires manual acceptance.
 
 Automated checks cover source-aware split timing, invalid state, JSON round trips, portable save/reopen, failed-save preservation, path traversal rejection, real video/audio export, visible titles, monochrome pixels, portrait orientation, preview/export agreement, and short-clip fades. The native smoke checks import, editing history, duplicate/reorder/delete, save/reopen, actual advancing playback, a nonblank player frame, and window snapshots at standard and minimum sizes.
 
