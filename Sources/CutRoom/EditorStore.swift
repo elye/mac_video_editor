@@ -48,7 +48,13 @@ final class EditorStore: ObservableObject {
     @Published var selectedClipID: UUID?
     @Published var selectedAudioID: UUID?
     @Published var selectedOverlayID: UUID? {
-        didSet { if selectedOverlayID != oldValue { selectedArtKeyID = nil; artPoseDraft = nil } }
+        didSet {
+            if selectedOverlayID != oldValue {
+                if let oldValue { setPreviewArtPose(nil, for: oldValue) }
+                selectedArtKeyID = nil
+                artPoseDraft = nil
+            }
+        }
     }
     @Published var selectedArtKeyID: UUID?
     @Published var artPoseDraft: ArtPose?
@@ -119,6 +125,17 @@ final class EditorStore: ObservableObject {
     var selectedOverlay: OverlayClip? { project.overlays.first { $0.id == selectedOverlayID } }
     var selectedText: TextClip? { project.textClips.first { $0.id == selectedTextID } }
     var selectedTransition: ClipTransition? { project.transitions.first { $0.from == selectedBoundaryFrom } }
+
+    func setPreviewArtPose(_ pose: ArtPose?, for id: UUID) {
+        previewBundle?.setOverlayPosePreview(pose, for: id)
+        guard !isPlaying, sourceName == nil, let item = player.currentItem, previewBundle != nil else { return }
+        guard let composition = item.videoComposition?.mutableCopy() as? AVMutableVideoComposition else {
+            error = "Cannot refresh the art preview."
+            return
+        }
+        // A same-time seek reuses the paused frame; replacing the composition invalidates it.
+        item.videoComposition = composition
+    }
 
     var previewPresentationTime: Double {
         guard sourceName == nil, !isPlaying, project.duration > 0 else { return playhead }

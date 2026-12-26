@@ -50,11 +50,10 @@ struct ArtFrameControls: View {
         return FramingNumberControl(title: title, value: (editor.artPoseDraft ?? frame.pose)[keyPath: path] * factor,
                                     range: (range.lowerBound * factor)...(range.upperBound * factor), preview: { value in
             if editor.artPoseDraft == nil { editor.selectArtFrame(overlay, frame: frame) }
-            editor.artPoseDraft = pose(value)
+            editor.previewArtPose(pose(value))
         }) { value in
             if editor.artPoseDraft == nil { editor.selectArtFrame(overlay, frame: frame) }
-            editor.artPoseDraft = nil
-            editor.editArtPose(pose(value))
+            editor.commitArtPosePreview(pose(value))
         }
     }
 

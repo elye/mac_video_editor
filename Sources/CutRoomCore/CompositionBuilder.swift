@@ -8,12 +8,17 @@ public struct RenderBundle {
     fileprivate let project: Project
     fileprivate let includeTextLayers: Bool
     fileprivate let audioTracks: [AudioTrackBinding]
+    fileprivate let overlayPosePreview: OverlayPosePreview?
 
     @MainActor
     public func updatedAudioMix(for project: Project) throws -> AVMutableAudioMix? {
         guard self.project.canReusePreview(for: project, includeTextLayers: includeTextLayers) else { return nil }
         try project.validate()
         return CompositionBuilder.audioMix(for: project, tracks: audioTracks)
+    }
+
+    public func setOverlayPosePreview(_ pose: ArtPose?, for id: UUID) {
+        overlayPosePreview?.set(pose, for: id)
     }
 
     public func playerItem() -> AVPlayerItem {
@@ -66,6 +71,7 @@ public enum CompositionBuilder {
         let schedule = project.schedule
         var sources: [FrameSource] = []
         var instructions: [FrameInstruction] = []
+        let overlayPosePreview: OverlayPosePreview? = includeTextLayers ? nil : OverlayPosePreview()
         var audioTracks: [AudioTrackBinding] = []
         var pictures: [UUID: CIImage] = [:]
         func picture(_ media: MediaItem) throws -> CIImage {
@@ -78,7 +84,7 @@ public enum CompositionBuilder {
             try await insertCanvas(into: firstTrack, at: .zero, duration: time(project.duration))
             let range = CMTimeRange(start: .zero, duration: time(project.duration))
             let canvas = FrameSource(trackID: firstTrack.trackID, transform: .identity, clip: Clip(mediaID: UUID(), sourceOut: project.duration), timeRange: range, titleImage: nil)
-            instructions.append(FrameInstruction(timeRange: range, sources: [canvas]))
+            instructions.append(FrameInstruction(timeRange: range, sources: [canvas], overlayPosePreview: overlayPosePreview))
         }
         for (index, timing) in schedule.enumerated() {
             try Task.checkCancellation()
@@ -131,11 +137,13 @@ public enum CompositionBuilder {
             let exclusiveStart = timing.start + (timing.incoming?.duration ?? 0)
             let exclusiveEnd = timing.end - (timing.outgoing?.duration ?? 0)
             if exclusiveEnd - exclusiveStart > 0.0001 {
-                instructions.append(FrameInstruction(timeRange: CMTimeRange(start: time(exclusiveStart), end: time(exclusiveEnd)), sources: [sources[index]]))
+                instructions.append(FrameInstruction(timeRange: CMTimeRange(start: time(exclusiveStart), end: time(exclusiveEnd)),
+                                                      sources: [sources[index]], overlayPosePreview: overlayPosePreview))
             }
             if let boundary = timing.outgoing {
                 instructions.append(FrameInstruction(timeRange: CMTimeRange(start: time(exclusiveEnd), duration: time(boundary.duration)),
-                                                     sources: [sources[index], sources[index + 1]], transition: boundary))
+                                                     sources: [sources[index], sources[index + 1]], transition: boundary,
+                                                     overlayPosePreview: overlayPosePreview))
             }
         }
         var overlayFrames: [OverlayFrame] = []
@@ -218,7 +226,8 @@ public enum CompositionBuilder {
                     let midpoint = CMTime(value: (left + right) / 2, timescale: 600)
                     let active = overlayFrames.filter { CMTimeRangeContainsTime($0.source.timeRange, time: midpoint) }
                     return FrameInstruction(timeRange: CMTimeRange(start: CMTime(value: left, timescale: 600), end: CMTime(value: right, timescale: 600)),
-                                            sources: instruction.sources, transition: instruction.transition, transitionRange: instruction.transitionRange, overlays: active)
+                                            sources: instruction.sources, transition: instruction.transition, transitionRange: instruction.transitionRange,
+                                            overlays: active, overlayPosePreview: overlayPosePreview)
                 }
             }
         }
@@ -253,7 +262,8 @@ public enum CompositionBuilder {
         }
         try Task.checkCancellation()
         return RenderBundle(composition: composition, videoComposition: video, audioMix: audioMix(for: project, tracks: audioTracks),
-                            project: project, includeTextLayers: includeTextLayers, audioTracks: audioTracks)
+                            project: project, includeTextLayers: includeTextLayers, audioTracks: audioTracks,
+                            overlayPosePreview: overlayPosePreview)
     }
 
     private static func insertCanvas(into track: AVMutableCompositionTrack, at start: CMTime, duration: CMTime) async throws {

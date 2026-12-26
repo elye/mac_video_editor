@@ -60,7 +60,7 @@ final class ArtPreviewOverlayView: NSView {
         var pose = drag.original
         pose.x = min(1, max(0, pose.x + (point.x - drag.start.x) / bounds.width))
         pose.y = min(1, max(0, pose.y + (point.y - drag.start.y) / bounds.height))
-        editor?.artPoseDraft = pose
+        editor?.previewArtPose(pose)
         needsDisplay = true
     }
 
@@ -70,16 +70,15 @@ final class ArtPreviewOverlayView: NSView {
         self.drag = nil
         guard let editor else { return }
         let pose = editor.artPoseDraft
-        editor.artPoseDraft = nil
-        if let pose, pose != drag.original, !editor.locked, editor.selectedOverlayID == drag.id, editor.selectedArtKeyID == drag.key {
-            editor.editArtPose(pose)
+        if let pose, !editor.locked, editor.selectedOverlayID == drag.id, editor.selectedArtKeyID == drag.key {
+            editor.commitArtPosePreview(pose)
         }
         needsDisplay = true
     }
 
     override func cancelOperation(_ sender: Any?) {
         drag = nil
-        editor?.artPoseDraft = nil
+        editor?.previewArtPose(nil)
         needsDisplay = true
     }
 }

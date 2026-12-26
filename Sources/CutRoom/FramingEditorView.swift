@@ -401,15 +401,18 @@ struct FramingTimelineView: View {
     let clip: Clip
 
     var body: some View {
-        FramingTimeRail(editor: editor, clip: clip) { point in
+        FramingTimeRail(editor: editor, clip: clip, select: { point in
             if editor.project.overlays.contains(where: { $0.id == clip.id }) { editor.selectOverlay(clip.id) }
             else { editor.selectClip(clip.id) }
             editor.openFramingEditor(keyframeID: point.id)
-        }
-        .overlay(alignment: .leading) {
-            if (clip.framingKeyframes ?? []).isEmpty {
-                Text("Picture · \(timecode(clip.duration))").font(.system(size: 10)).foregroundStyle(.secondary).allowsHitTesting(false)
+        }, selectBoundary: { time in
+            if editor.project.overlays.contains(where: { $0.id == clip.id }) { editor.selectOverlay(clip.id) }
+            else { editor.selectClip(clip.id) }
+            editor.openFramingEditor()
+            if let point = editor.visualClip(clip.id)?.framingKeyframes?.first(where: { abs($0.time - time) < 0.000001 }) {
+                editor.selectedFramingID = point.id
+                editor.seekFraming(clip.id, sourceTime: point.time)
             }
-        }
+        })
     }
 }

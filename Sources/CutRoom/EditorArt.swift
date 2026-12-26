@@ -2,6 +2,18 @@ import Foundation
 import CutRoomCore
 
 extension EditorStore {
+    func previewArtPose(_ pose: ArtPose?) {
+        artPoseDraft = pose
+        guard let id = selectedOverlayID else { return }
+        setPreviewArtPose(pose, for: id)
+    }
+
+    func commitArtPosePreview(_ pose: ArtPose) {
+        if let id = selectedOverlayID { setPreviewArtPose(pose, for: id) }
+        artPoseDraft = nil
+        editArtPose(pose)
+    }
+
     func selectArtFrame(_ overlay: OverlayClip, frame: ArtKeyframe) {
         player.pause()
         isPlaying = false

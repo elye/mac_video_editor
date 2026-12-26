@@ -56,7 +56,7 @@ struct TimelineView: View {
                         let width = max(geometry.size.width - 90, max(textEnd, audioEnd, overlayEnd, editor.project.duration) * pixelsPerSecond + 120)
                         let rows = displayedTextRows
                         let audioRows = displayedAudioRows
-                        let textHeight = Double(max(1, rows.count)) * TextTimelineTrack.rowHeight
+                        let textHeight = rows.isEmpty ? TimelineTrackHint.rowHeight : Double(rows.count) * TextTimelineTrack.rowHeight
                         HStack(alignment: .top, spacing: 0) {
                             laneLabels(textTrackHeight: textHeight, audioRowCount: audioRows.count)
                             timelineLanes(width: width, textRows: rows, textTrackHeight: textHeight, audioRows: audioRows)
@@ -330,7 +330,7 @@ struct TimelineView: View {
     }
 
     private func overlayLaneHeight(_ overlay: OverlayClip) -> Double {
-        editor.media(overlay.clip.mediaID)?.kind != .image && !(overlay.clip.framingKeyframes ?? []).isEmpty ? 108 : 80
+        editor.media(overlay.clip.mediaID)?.kind != .image ? 108 : 80
     }
 
     private var mainVideoLaneHeight: Double {
@@ -733,7 +733,7 @@ struct ClipStrip: View {
                     if editor.media(clip.mediaID)?.kind != .image { Text("\(Int(clip.volume * 100))%").monospacedDigit() }
                     if clip.speed != 1 { Text("\(clip.speed, specifier: "%.2g")x") }
                 }.font(.system(size: 10, weight: .medium)).padding(.horizontal, 10)
-                    .frame(height: editor.media(clip.mediaID)?.kind != .image && !(clip.framingKeyframes ?? []).isEmpty ? 24 : 52)
+                    .frame(height: editor.media(clip.mediaID)?.kind != .image ? 24 : 52)
                     .frame(maxWidth: .infinity, alignment: .leading).background(.black.opacity(0.45))
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) { editor.selectClip(clip.id, preservingPlayhead: true); showSettings = true }
@@ -742,9 +742,7 @@ struct ClipStrip: View {
                     FramingTimelineView(editor: editor, clip: clip).frame(height: 44).padding(.horizontal, 8)
                 } else {
                     VStack(spacing: 0) {
-                        if !(clip.framingKeyframes ?? []).isEmpty {
-                            FramingTimelineView(editor: editor, clip: clip).frame(height: 28)
-                        }
+                        FramingTimelineView(editor: editor, clip: clip).frame(height: 28)
                         TimelineVolumeView(editor: editor, clip: clip.audioEnvelope) { editor.selectClip(clip.id, preservingPlayhead: true) }
                             .frame(height: 44)
                     }.padding(.horizontal, 8)
@@ -792,7 +790,7 @@ struct ClipStrip: View {
     }
 }
 
-private struct OverlayTimelineStrip: View {
+struct OverlayTimelineStrip: View {
     @ObservedObject var editor: EditorStore
     let overlay: OverlayClip
     let pixelsPerSecond: Double
@@ -833,14 +831,22 @@ private struct OverlayTimelineStrip: View {
                     Text("In: \(animation.entrance.rawValue)")
                     Text("Spotlight: \(animation.emphasis.rawValue)")
                     Text("Out: \(animation.exit.rawValue)")
-                }.font(.system(size: 9)).lineLimit(1).frame(height: 44).padding(.horizontal, 8)
+                }.font(.system(size: 9)).lineLimit(1).frame(height: 16).padding(.horizontal, 8)
+                TimelinePositionDots(dots: overlay.editableArtFrames.map {
+                    TimelinePositionDot(id: $0.id, fraction: $0.time)
+                }, selectedID: editor.selectedOverlayID == overlay.id ? editor.selectedArtKeyID : nil,
+                   duration: overlay.duration, select: { id in
+                    if let frame = overlay.editableArtFrames.first(where: { $0.id == id }) { editor.selectArtFrame(overlay, frame: frame) }
+                }, move: { id, fraction in
+                    if let frame = overlay.editableArtFrames.first(where: { $0.id == id }) {
+                        editor.moveArtFrame(overlay, frame: frame, to: fraction)
+                    }
+                }).frame(height: 28).padding(.horizontal, 3)
             } else if editor.media(overlay.clip.mediaID)?.kind == .image {
                 FramingTimelineView(editor: editor, clip: overlay.clip).frame(height: 44).padding(.horizontal, 3)
             } else {
                 VStack(spacing: 0) {
-                    if !(overlay.clip.framingKeyframes ?? []).isEmpty {
-                        FramingTimelineView(editor: editor, clip: overlay.clip).frame(height: 28)
-                    }
+                    FramingTimelineView(editor: editor, clip: overlay.clip).frame(height: 28)
                     TimelineVolumeView(editor: editor, clip: visibleEnvelope,
                                        moveClip: move, finishClipMove: finishMove) { editor.selectOverlay(overlay.id) }
                         .frame(height: 44)

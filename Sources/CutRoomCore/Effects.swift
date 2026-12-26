@@ -90,6 +90,23 @@ struct OverlayFrame: Sendable {
     let overlay: OverlayClip
 }
 
+final class OverlayPosePreview: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active: (id: UUID, pose: ArtPose)?
+
+    func set(_ pose: ArtPose?, for id: UUID) {
+        lock.lock()
+        active = pose.map { (id, $0) }
+        lock.unlock()
+    }
+
+    func pose(for id: UUID) -> ArtPose? {
+        lock.lock()
+        defer { lock.unlock() }
+        return active?.id == id ? active?.pose : nil
+    }
+}
+
 final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let timeRange: CMTimeRange
     let enablePostProcessing = true
@@ -100,16 +117,19 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let transition: ClipTransition?
     let transitionRange: CMTimeRange
     let overlays: [OverlayFrame]
+    let overlayPosePreview: OverlayPosePreview?
     var textClips: [TextClip] = []
     var lyrics: [TimedLyric] = []
     var fillCanvas = false
 
-    init(timeRange: CMTimeRange, sources: [FrameSource], transition: ClipTransition? = nil, transitionRange: CMTimeRange? = nil, overlays: [OverlayFrame] = []) {
+    init(timeRange: CMTimeRange, sources: [FrameSource], transition: ClipTransition? = nil, transitionRange: CMTimeRange? = nil,
+         overlays: [OverlayFrame] = [], overlayPosePreview: OverlayPosePreview? = nil) {
         self.timeRange = timeRange
         self.sources = sources
         self.transition = transition
         self.transitionRange = transitionRange ?? timeRange
         self.overlays = overlays
+        self.overlayPosePreview = overlayPosePreview
     }
 }
 
@@ -172,7 +192,7 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                         return
                     }
                     let overlay = layer.overlay
-                    let placement = overlay.artPose(at: elapsed / overlay.duration)
+                    let placement = instruction.overlayPosePreview?.pose(for: overlay.id) ?? overlay.artPose(at: elapsed / overlay.duration)
                     let target = CGRect(x: placement.x * bounds.width, y: (1 - placement.y - placement.height) * bounds.height,
                                         width: placement.width * bounds.width, height: placement.height * bounds.height)
                     let local = CGRect(origin: .zero, size: target.size)

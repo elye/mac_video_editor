@@ -118,7 +118,7 @@ final class TimelineClickTests: XCTestCase {
             XCTAssertEqual(fixture.editor.playhead, 6, accuracy: 0.02, "A delayed clip-selection gesture must not undo the click seek")
         }
         try await MainActor.run {
-            try fixture.click(time: 3, y: 30 + 110 + 32 + 10)
+            try fixture.click(time: 3, y: 30 + 110 + 32 + TextTimelineTrack.rowHeight + 10)
             fixture.editor.selectAudio(fixture.audio.id)
         }
         try await Task.sleep(for: .milliseconds(200))

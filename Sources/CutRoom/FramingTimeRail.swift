@@ -14,6 +14,7 @@ struct FramingTimeRail: View {
     var cursor: Double?
     let select: (FramingKeyframe) -> Void
     var seek: ((Double) -> Void)?
+    var selectBoundary: ((Double) -> Void)?
     @State private var draggingID: UUID?
     @State private var draggingTime: Double?
 
@@ -42,6 +43,19 @@ struct FramingTimeRail: View {
                     Rectangle().fill(Color.white).frame(width: 2, height: 24)
                         .offset(x: max(0, hitWidth / 2 - 1 + min(1, max(0, cursor / clip.duration)) * width))
                         .allowsHitTesting(false)
+                }
+                if let selectBoundary {
+                    ForEach([clip.sourceIn, clip.sourceOut], id: \.self) { time in
+                        if !points.contains(where: { abs($0.time - time) < 0.000001 }) {
+                            Button { selectBoundary(time) } label: {
+                                Circle().fill(studioAccent).frame(width: min(10, hitWidth), height: 10)
+                                    .frame(width: hitWidth, height: 28).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .offset(x: min(1, max(0, clip.clipTime(atSourceTime: time) / max(0.0001, clip.duration))) * width)
+                                .accessibilityLabel(time == clip.sourceIn ? "Start framing point" : "End framing point")
+                                .help("Click to edit this boundary frame.")
+                        }
+                    }
                 }
                 ForEach(points) { point in
                     let time = draggingID == point.id ? (draggingTime ?? point.time) : point.time

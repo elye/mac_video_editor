@@ -104,6 +104,8 @@ Timed text uses absolute project seconds and insertion order, independent of med
 
 ## Concurrency And Rendering
 
+- Art drag and pose-control drafts update a lock-protected pose shared by the preview compositor. Assigning a copied video composition to the existing player item invalidates its cached paused frame; a same-time seek alone does not redraw changed art pixels. Drafts do not alter project/history, cancellation or deselection restores the original pixels, and mouse-up commits once. `MediaSelectionTests.testArtDragMovesPausedPlayerPixelsBeforeMouseUp` sends native mouse events and checks actual player output pixels before release, cancellation, deselection, and one-step undo.
+
 - `EditorStore` and composition assembly are main-actor isolated. Asset metadata is loaded asynchronously; package copying runs in a detached task with a value snapshot.
 - The compositor renders on its own serial queue. Instructions contain immutable snapshots. Cancellation generations prevent already-queued obsolete requests from rendering. Core Image owns the frame math and AVFoundation owns decoding, encoding, and audio processing.
 - Long-lived app state never becomes mutable shared render state. Cache expensive effect resources within the render subsystem if future effects need them.

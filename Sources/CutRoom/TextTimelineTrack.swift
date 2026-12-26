@@ -21,7 +21,7 @@ struct TextTimelineTrack: View {
     let rows: [[TextClip]]
     let pixelsPerSecond: Double
     let width: Double
-    static let rowHeight = TimelineTrackHint.rowHeight
+    static let rowHeight = 80.0
     var resizeStarted: () -> Void = {}
     var resizeEnded: () -> Void = {}
     @State private var draggedID: UUID?
@@ -45,19 +45,23 @@ struct TextTimelineTrack: View {
                             : clip.start
                         HStack(spacing: 0) {
                             Color.clear.frame(width: start * pixelsPerSecond).allowsHitTesting(false)
-                            Text(clip.text.isEmpty ? "Text" : clip.text)
-                            .font(.caption).lineLimit(1).padding(.horizontal, 4)
-                            .frame(width: max(1, duration * pixelsPerSecond), height: 24, alignment: .leading)
-                            .background(Color.purple.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
-                            .overlay(alignment: .bottomLeading) {
-                                ZStack(alignment: .leading) {
-                                    ForEach(clip.editableFrames) { key in
-                                        Image(systemName: "diamond.fill").font(.system(size: 6))
-                                            .foregroundStyle(editor.selectedTextID == clip.id && editor.selectedTextKeyID == key.id ? .yellow : .white)
-                                            .offset(x: min(max(0, clip.duration * pixelsPerSecond - 7), max(0, key.time * pixelsPerSecond - 3.5)))
+                            VStack(spacing: 0) {
+                                Text(clip.text.isEmpty ? "Text" : clip.text)
+                                    .font(.caption).lineLimit(1).padding(.horizontal, 8)
+                                    .frame(maxWidth: .infinity, alignment: .leading).frame(height: 26)
+                                TimelinePositionDots(dots: clip.editableFrames.map {
+                                    TimelinePositionDot(id: $0.id, fraction: $0.time / clip.duration)
+                                }, selectedID: editor.selectedTextID == clip.id ? editor.selectedTextKeyID : nil,
+                                   duration: clip.duration, select: { id in
+                                    if let key = clip.editableFrames.first(where: { $0.id == id }) { editor.selectTextFrame(clip, key: key) }
+                                }, move: { id, fraction in
+                                    if let key = clip.editableFrames.first(where: { $0.id == id }) {
+                                        editor.moveTextFrame(clip, key: key, to: fraction * clip.duration)
                                     }
-                                }.allowsHitTesting(false)
+                                }).frame(height: 44).padding(.horizontal, 3)
                             }
+                            .frame(width: max(1, duration * pixelsPerSecond), height: Self.rowHeight - 8)
+                            .background(Color.purple.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                             .timelineClipSelection(editor: editor, selection: .text(clip.id), tint: .purple)
                             .contentShape(Rectangle())
@@ -106,7 +110,7 @@ struct TextTimelineTrack: View {
                     let time = max(0, point.x / pixelsPerSecond)
                     let row = Int(floor(point.y / Self.rowHeight))
                     let stripY = point.y - Double(row) * Self.rowHeight
-                    let clip = rows.indices.contains(row) && (4..<28).contains(stripY)
+                    let clip = rows.indices.contains(row) && (4..<(Self.rowHeight - 4)).contains(stripY)
                         ? rows[row].first { $0.start <= time && time < $0.end } : nil
                     let menu = NSMenu()
                     menu.autoenablesItems = false

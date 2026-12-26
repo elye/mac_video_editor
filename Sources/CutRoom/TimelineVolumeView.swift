@@ -63,6 +63,19 @@ struct TimelineVolumeView: View {
                 ForEach((displayed.volumePoints ?? []).filter { $0.time >= clip.sourceIn && $0.time <= clip.sourceOut }) { point in
                     pointHandle(point, size: geometry.size)
                 }
+                ForEach([clip.sourceIn, clip.sourceOut], id: \.self) { time in
+                    if !(displayed.volumePoints ?? []).contains(where: { abs($0.time - time) < 1.0 / 1200 }) {
+                        Button {
+                            select()
+                            editor.setVolumePoint(time: time, gain: clip.envelopeGain(at: time))
+                        } label: {
+                            Circle().fill(studioAccent).frame(width: 10, height: 10)
+                        }.buttonStyle(.plain)
+                            .position(location(time: time, gain: displayed.envelopeGain(at: time), size: geometry.size))
+                            .accessibilityLabel(time == clip.sourceIn ? "Start volume point" : "End volume point")
+                            .help("Click to edit this endpoint's volume.")
+                    }
+                }
             }.coordinateSpace(name: clip.id)
         }.clipped()
             .onChange(of: draggingLine) { _, active in

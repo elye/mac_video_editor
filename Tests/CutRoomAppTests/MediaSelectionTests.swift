@@ -10,6 +10,176 @@ import XCTest
 
 final class MediaSelectionTests: XCTestCase {
     @MainActor
+    func testArtDragMovesPausedPlayerPixelsBeforeMouseUp() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("art.png")
+        let context = try XCTUnwrap(CGContext(data: nil, width: 40, height: 40, bitsPerComponent: 8,
+                                             bytesPerRow: 160, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 40, height: 40))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let media = try StillImage.importMedia(from: url)
+        var art = OverlayClip(mediaID: media.id, sourceOut: 4)
+        art.x = 0.1; art.y = 0.3; art.width = 0.2; art.height = 0.2
+        var animation = GIFAnimation()
+        animation.entrance = .none; animation.exit = .none
+        art.gifAnimation = animation
+        var project = Project()
+        project.media = [media]; project.overlays = [art]
+        let editor = EditorStore(recoveryDirectory: directory)
+        defer { editor.reset(Project(), url: nil) }
+        editor.reset(project, url: nil)
+        for _ in 0..<300 {
+            if !editor.isBuilding { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(editor.isBuilding)
+        XCTAssertNil(editor.error)
+        editor.selectOverlay(art.id)
+        let item = try XCTUnwrap(editor.player.currentItem)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        item.add(output)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let surface = ArtPreviewOverlayView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        window.contentView = surface
+        surface.update(editor)
+
+        func send(_ type: NSEvent.EventType, x: Double) throws {
+            let point = surface.convert(CGPoint(x: x * surface.bounds.width, y: 0.4 * surface.bounds.height), to: nil)
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: window.windowNumber, context: nil,
+                                                       eventNumber: 1, clickCount: 1, pressure: 1))
+            switch type {
+            case .leftMouseDown: surface.mouseDown(with: event)
+            case .leftMouseDragged: surface.mouseDragged(with: event)
+            case .leftMouseUp: surface.mouseUp(with: event)
+            default: XCTFail("Unexpected mouse event")
+            }
+        }
+        func waitForPixels(moved: Bool) async throws {
+            let renderer = CIContext()
+            for _ in 0..<120 {
+                let time = editor.player.currentTime()
+                if output.hasNewPixelBuffer(forItemTime: time),
+                   let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
+                    let image = CIImage(cvPixelBuffer: buffer)
+                    let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.createCGImage(image, from: image.extent)))
+                    let old = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 5, y: bitmap.pixelsHigh * 2 / 5)?.usingColorSpace(.deviceRGB))
+                    let new = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * 3 / 5, y: bitmap.pixelsHigh * 2 / 5)?.usingColorSpace(.deviceRGB))
+                    if moved ? (old.redComponent < 0.1 && new.redComponent > 0.9) :
+                        (old.redComponent > 0.9 && new.redComponent < 0.1) { return }
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTFail(moved ? "Art pixels did not move while the mouse was held down" : "Art pixels did not return to the original position")
+        }
+
+        try send(.leftMouseDown, x: 0.2)
+        try await waitForPixels(moved: false)
+        let pausedTime = editor.player.currentTime().seconds
+        try send(.leftMouseDragged, x: 0.6)
+        XCTAssertEqual(try XCTUnwrap(editor.artPoseDraft).x, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(editor.project, project, "Dragging must not mutate the project before release")
+        XCTAssertTrue(editor.player.currentItem === item, "Dragging must not replace the player item")
+        XCTAssertFalse(editor.isBuilding)
+        try await waitForPixels(moved: true)
+        XCTAssertEqual(editor.player.currentTime().seconds, pausedTime, accuracy: 1.0 / 600)
+        surface.cancelOperation(nil)
+        try await waitForPixels(moved: false)
+        XCTAssertNil(editor.artPoseDraft)
+        XCTAssertEqual(editor.project, project)
+
+        try send(.leftMouseDown, x: 0.2)
+        try send(.leftMouseDragged, x: 0.6)
+        try await waitForPixels(moved: true)
+        editor.selectedOverlayID = nil
+        surface.update(editor)
+        try await waitForPixels(moved: false)
+        XCTAssertNil(editor.artPoseDraft)
+        editor.selectOverlay(art.id)
+        surface.update(editor)
+
+        try send(.leftMouseDown, x: 0.2)
+        try send(.leftMouseDragged, x: 0.6)
+        try await waitForPixels(moved: true)
+        try send(.leftMouseUp, x: 0.6)
+        XCTAssertEqual(try XCTUnwrap(editor.selectedOverlay).artPose(at: 0).x, 0.5, accuracy: 1e-9)
+        XCTAssertNil(editor.artPoseDraft)
+        editor.undo()
+        XCTAssertEqual(editor.project, project, "The entire drag must undo in one step")
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
+    func testTimelinePositionDotsStayVisibleWithoutSelectionOrStoredEndpoints() throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let editor = EditorStore(recoveryDirectory: directory)
+        let picture = MediaItem(name: "Picture", path: "/fixture.png", duration: 4, kind: .image)
+        let sound = MediaItem(name: "Sound", path: "/fixture.caf", duration: 4, kind: .audio)
+        let canvas = Clip(mediaID: picture.id, sourceOut: 4)
+        var text = TextClip(start: 0, duration: 4)
+        _ = try text.setKeyframe(at: 2, pose: text.pose(at: 2))
+        var art = OverlayClip(mediaID: picture.id, sourceOut: 4)
+        art.gifAnimation = GIFAnimation()
+        art.setArtFrame(ArtKeyframe(time: 0.5, pose: art.artPose))
+        let audio = AudioClip(mediaID: sound.id, sourceOut: 4)
+        editor.edit("Dot fixture") {
+            $0.media = [picture, sound]; $0.clips = [canvas]
+            $0.textClips = [text]; $0.overlays = [art]; $0.audio = [audio]
+        }
+        XCTAssertNil(editor.error)
+        let original = editor.project
+
+        func render<V: View>(_ view: V) throws -> NSBitmapImageRep {
+            let renderer = ImageRenderer(content: view.background(Color.black).preferredColorScheme(.dark))
+            renderer.scale = 1
+            return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        }
+        func hasDot(_ image: NSBitmapImageRep, x: Int, y: Int) -> Bool {
+            let scale = Double(image.pixelsWide) / 300
+            for row in max(0, Int(Double(y - 6) * scale))...min(image.pixelsHigh - 1, Int(Double(y + 6) * scale)) {
+                for column in max(0, Int(Double(x - 6) * scale))...min(image.pixelsWide - 1, Int(Double(x + 6) * scale)) {
+                    guard let color = image.colorAt(x: column, y: row)?.usingColorSpace(.deviceRGB) else { continue }
+                    if color.greenComponent > 0.7, color.greenComponent > color.redComponent + 0.15,
+                       color.blueComponent > 0.5 { return true }
+                }
+            }
+            return false
+        }
+        let textView = TextTimelineTrack(editor: editor, rows: [[text]], pixelsPerSecond: 75, width: 300)
+            .background(Color.black).preferredColorScheme(.dark)
+        let titleRenderer = ImageRenderer(content: textView)
+        XCTAssertEqual(try XCTUnwrap(titleRenderer.cgImage).height, 80, "Populated Text rows must match the Art and Audio row height.")
+        // The text track's native context-menu surface requires a hosting view for pixel capture.
+        let host = NSHostingView(rootView: textView)
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 80)
+        host.layoutSubtreeIfNeeded()
+        let title = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: title)
+        for x in [11, 150, 289] { XCTAssertTrue(hasDot(title, x: x, y: 52), "Missing Text dot at \(x)") }
+        let artwork = try render(OverlayTimelineStrip(editor: editor, overlay: art, pixelsPerSecond: 75).frame(width: 300, height: 72))
+        for x in [11, 150, 289] { XCTAssertTrue(hasDot(artwork, x: x, y: 56), "Missing Art dot at \(x)") }
+        let music = try render(TimelineVolumeView(editor: editor, clip: audio, select: {}).frame(width: 300, height: 44))
+        for x in [6, 294] { XCTAssertTrue(hasDot(music, x: x, y: 22), "Missing Audio endpoint at \(x)") }
+        let camera = try render(FramingTimelineView(editor: editor, clip: canvas).frame(width: 300, height: 44))
+        for x in [8, 292] { XCTAssertTrue(hasDot(camera, x: x, y: 22), "Missing Canvas endpoint at \(x)") }
+        XCTAssertEqual(editor.project, original, "Displaying endpoint dots must not create saved keyframes or undo entries.")
+        editor.reset(Project(), url: nil)
+    }
+
+    @MainActor
     func testArtFrameEditingRetimeAndUndo() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
