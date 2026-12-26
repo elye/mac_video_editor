@@ -4,7 +4,11 @@ import CutRoomCore
 struct TimelineVolumeView: View {
     @ObservedObject var editor: EditorStore
     let clip: AudioClip
+    var moveClip: ((Double) -> Void)? = nil
+    var finishClipMove: (() -> Void)? = nil
     let select: () -> Void
+    @State private var movingClip: Bool?
+    @GestureState private var draggingLine = false
     @State private var draftVolume: Double?
     @State private var draftPoint: VolumePoint?
 
@@ -32,27 +36,51 @@ struct TimelineVolumeView: View {
                 curve(size: geometry.size).stroke(studioAccent, lineWidth: 2).allowsHitTesting(false)
                 curve(size: geometry.size).stroke(Color.white.opacity(0.001), lineWidth: 12)
                     .gesture(SpatialTapGesture(count: 2).onEnded { value in add(at: value.location, size: geometry.size) })
-                    .simultaneousGesture(DragGesture(minimumDistance: 3).onChanged { value in
-                        if draftVolume == nil { select(); editor.beginVolumeGesture() }
-                        let sourceTime = sourceTime(at: value.startLocation.x, width: geometry.size.width)
-                        let multiplier = max(0.1, clip.envelopeGain(at: sourceTime))
-                        draftVolume = min(2, max(0, clip.volume - value.translation.height / max(1, geometry.size.height - 12) * maximum / multiplier))
-                    }.onEnded { _ in
-                        if let draftVolume { editor.setSelectedVolume(draftVolume) }
-                        draftVolume = nil
-                    })
-                    .help("Drag the line to adjust volume. Double-click to add a volume point.")
+                    .simultaneousGesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("timeline"))
+                        .updating($draggingLine) { _, active, _ in active = true }
+                        .onChanged { value in
+                            if movingClip == nil {
+                                movingClip = moveClip != nil && abs(value.translation.width) > abs(value.translation.height)
+                            }
+                            if movingClip == true {
+                                moveClip?(value.translation.width)
+                                return
+                            }
+                            if draftVolume == nil { select(); editor.beginVolumeGesture() }
+                            let localStart = geometry.frame(in: .named("timeline"))
+                            let sourceTime = sourceTime(at: value.startLocation.x - localStart.minX, width: geometry.size.width)
+                            let multiplier = max(0.1, clip.envelopeGain(at: sourceTime))
+                            draftVolume = min(2, max(0, clip.volume - value.translation.height / max(1, geometry.size.height - 12) * maximum / multiplier))
+                        }.onEnded { _ in
+                            if movingClip == true { finishClipMove?() }
+                            else if let draftVolume { editor.setSelectedVolume(draftVolume) }
+                            movingClip = nil
+                            draftVolume = nil
+                        })
+                    .help(moveClip == nil
+                          ? "Drag the line to adjust volume. Double-click to add a volume point."
+                          : "Drag horizontally to move the clip, or vertically to adjust volume. Double-click to add a volume point.")
                 ForEach((displayed.volumePoints ?? []).filter { $0.time >= clip.sourceIn && $0.time <= clip.sourceOut }) { point in
                     pointHandle(point, size: geometry.size)
                 }
             }.coordinateSpace(name: clip.id)
         }.clipped()
+            .onChange(of: draggingLine) { _, active in
+                if !active { cancelLineDrag() }
+            }
+            .onDisappear { cancelLineDrag() }
             .background {
                 if ProcessInfo.processInfo.arguments.contains("--smoke-test") { TimelineVolumeProbe(id: clip.id) }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Clip volume envelope")
             .accessibilityIdentifier("timeline-volume-\(clip.id)")
+    }
+
+    private func cancelLineDrag() {
+        if movingClip == true { finishClipMove?() }
+        movingClip = nil
+        draftVolume = nil
     }
 
     private func curve(size: CGSize) -> Path {

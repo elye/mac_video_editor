@@ -991,6 +991,13 @@ enum NativeSmoke {
             await editor.importURLs([source])
             guard let media = editor.project.media.last else { throw ProjectError.invalid("Import did not add media") }
             editor.add(media)
+            if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_MOVEMENT_ONLY"] == "1" {
+                try await ready(editor)
+                try await timelineMovementChecks(editor)
+                print("NATIVE SMOKE PASS: Art and Audio body movement, volume gestures, undo/redo")
+                fflush(stdout)
+                exit(0)
+            }
             if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_MEDIA_ONLY"] == "1" {
                 try await mediaRemovalChecks(editor, media: media)
                 fflush(stdout)
@@ -1149,6 +1156,7 @@ enum NativeSmoke {
             try capture(window, to: directory.appendingPathComponent("music-compact.png"))
             try await musicInspectorRangeChecks(editor, window: window)
             try await timelineMouseChecks(editor, window: window)
+            try await timelineMovementChecks(editor)
             try await overlayChecks(editor, window: window)
             try await lyricChecks(editor, window: window)
             try await exportChecks(editor, window: window)
@@ -1212,6 +1220,152 @@ enum NativeSmoke {
         editor.selectAudio(original.audio[0].id)
         try await ready(editor)
         print("MUSIC INSPECTOR RANGE PASS: mouse insertion uses visible range with delayed/trimmed music; source and offscreen points preserved; undo/redo")
+    }
+
+    private static func timelineMovementChecks(_ editor: EditorStore) async throws {
+        let original = editor.project
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32,
+                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                            isPlanar: false, colorSpaceName: .deviceRGB,
+                                            bytesPerRow: 128, bitsPerPixel: 32) else {
+            throw ProjectError.invalid("Cannot create Art movement fixture")
+        }
+        for y in 0..<32 {
+            for x in 0..<32 { bitmap.setColor(NSColor(deviceRed: 1, green: 0, blue: 1, alpha: 1), atX: x, y: y) }
+        }
+        guard let png = bitmap.representation(using: .png, properties: [:]) else {
+            throw ProjectError.invalid("Cannot encode Art movement fixture")
+        }
+        let picture = directory.appendingPathComponent("Movement-\(UUID().uuidString).png")
+        try png.write(to: picture)
+        await editor.importArtURLs([picture], at: 1)
+        guard let art = editor.selectedOverlay else { throw ProjectError.invalid("Art movement fixture missing") }
+        let audioURL = directory.appendingPathComponent("Movement-\(UUID().uuidString).caf")
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 132_300),
+              let samples = buffer.floatChannelData?[0] else {
+            throw ProjectError.invalid("Cannot create Audio movement fixture")
+        }
+        buffer.frameLength = buffer.frameCapacity
+        samples.update(repeating: 0, count: Int(buffer.frameLength))
+        do {
+            let file = try AVAudioFile(forWriting: audioURL, settings: format.settings)
+            try file.write(from: buffer)
+        }
+        let music = MediaItem(name: "Movement audio", path: audioURL.path, duration: 3, kind: .audio)
+        var audio = AudioClip(mediaID: music.id, sourceOut: 3)
+        audio.start = 1
+        audio.volume = 1
+        audio.volumePoints = [VolumePoint(time: 0, gain: 1), VolumePoint(time: audio.sourceOut, gain: 1)]
+        editor.edit("Movement fixture") {
+            $0.media.append(music)
+            $0.overlays = [art]
+            $0.audio = [audio]
+            $0.textClips = []
+            $0.lyrics = []
+        }
+        try await ready(editor)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 500),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: TimelineView(editor: editor))
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.close()
+            editor.edit("Restore movement fixture") { $0 = original }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        func findSurface(_ view: NSView) -> TimelineView.TimelineKeyboardShortcuts.Surface? {
+            if let surface = view as? TimelineView.TimelineKeyboardShortcuts.Surface { return surface }
+            for child in view.subviews {
+                if let surface = findSurface(child) { return surface }
+            }
+            return nil
+        }
+        guard let surface = findSurface(host) else { throw ProjectError.invalid("Movement timeline surface missing") }
+        func dragBody(_ selection: TimelineClipSelection, by delta: Double) async throws {
+            try await Task.sleep(for: .milliseconds(150))
+            guard let frame = surface.clipFrames[.clip(selection)] else {
+                throw ProjectError.invalid("Movement clip rectangle missing")
+            }
+            let point = CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.82)
+            let local = CGPoint(x: point.x, y: surface.isFlipped ? point.y : surface.bounds.height - point.y)
+            let start = surface.convert(local, to: nil)
+            let end = CGPoint(x: start.x + delta, y: start.y)
+            try await mouse(window, type: .leftMouseDown, at: start)
+            try await mouse(window, type: .leftMouseDragged, at: end)
+            try await mouse(window, type: .leftMouseUp, at: end)
+        }
+        for selection in [TimelineClipSelection.overlay(art.id), .audio(audio.id)] {
+            let before = editor.project
+            let playhead = editor.playhead
+            try await dragBody(selection, by: 32)
+            let after = editor.project
+            let movedStart = selection == .overlay(art.id) ? after.overlays[0].start : after.audio[0].start
+            let oldStart = selection == .overlay(art.id) ? before.overlays[0].start : before.audio[0].start
+            try require(abs(movedStart - oldStart - 32 / surface.pixelsPerSecond) < 0.001,
+                        "Dragging \(selection) body right moves the clip")
+            var expected = before
+            if selection == .overlay(art.id) { expected.overlays[0].start = movedStart }
+            else { expected.audio[0].start = movedStart }
+            try require(after == expected, "Body movement preserves other clips, source trims and settings")
+            try require(editor.navigableTimelineSelection == selection && editor.playhead == playhead,
+                        "Body movement selects the clip without seeking")
+            editor.undo()
+            try require(editor.project == before, "One undo restores body movement")
+            editor.redo()
+            try require(editor.project == after, "Redo restores body movement")
+            try await dragBody(selection, by: -24)
+            let leftStart = selection == .overlay(art.id) ? editor.project.overlays[0].start : editor.project.audio[0].start
+            try require(abs(leftStart - movedStart + 24 / surface.pixelsPerSecond) < 0.001,
+                        "Dragging the body left moves the clip")
+            try await dragBody(selection, by: -(leftStart + 0.25) * surface.pixelsPerSecond)
+            let zeroStart = selection == .overlay(art.id) ? editor.project.overlays[0].start : editor.project.audio[0].start
+            try require(zeroStart == 0, "Body movement clamps at zero")
+            let pastEnd = editor.project.duration + 0.5
+            try await dragBody(selection, by: pastEnd * surface.pixelsPerSecond)
+            let extendedStart = selection == .overlay(art.id) ? editor.project.overlays[0].start : editor.project.audio[0].start
+            try require(abs(extendedStart - pastEnd) < 0.001, "Body movement can pass the movie's end like Text")
+            editor.undo()
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        guard let graph = volumeViews[audio.id], graph.window === window else {
+            throw ProjectError.invalid("Movement audio envelope probe missing")
+        }
+        let frame = graph.convert(graph.bounds, to: nil)
+        let line = CGPoint(x: frame.midX, y: frame.midY)
+        let beforeLine = editor.project.audio[0]
+        try await mouse(window, type: .leftMouseDown, at: line)
+        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: line.x + 32, y: line.y))
+        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: line.x + 32, y: line.y))
+        try require(abs(editor.project.audio[0].start - beforeLine.start - 32 / surface.pixelsPerSecond) < 0.001 &&
+                    editor.project.audio[0].volume == beforeLine.volume &&
+                    editor.project.audio[0].volumePoints == beforeLine.volumePoints,
+                    "Horizontal audio-line drag moves only the clip")
+        let movedFrame = graph.convert(graph.bounds, to: nil)
+        let movedLine = CGPoint(x: movedFrame.midX, y: movedFrame.midY)
+        let beforeVolume = editor.project.audio[0]
+        try await mouse(window, type: .leftMouseDown, at: movedLine)
+        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: movedLine.x + 2, y: movedLine.y + 8))
+        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: movedLine.x + 2, y: movedLine.y + 8))
+        try require(editor.project.audio[0].volume > beforeVolume.volume &&
+                    editor.project.audio[0].start == beforeVolume.start,
+                    "Vertical audio-line drag changes volume without moving the clip")
+        editor.undo()
+        try await Task.sleep(for: .milliseconds(150))
+        let pointFrame = graph.convert(graph.bounds, to: nil)
+        let point = CGPoint(x: pointFrame.minX + 6, y: pointFrame.midY)
+        let beforePoint = editor.project.audio[0]
+        try await mouse(window, type: .leftMouseDown, at: point)
+        try await mouse(window, type: .leftMouseDragged, at: CGPoint(x: point.x + 16, y: point.y + 6))
+        try await mouse(window, type: .leftMouseUp, at: CGPoint(x: point.x + 16, y: point.y + 6))
+        try require(editor.project.audio[0].start == beforePoint.start &&
+                    editor.project.audio[0].volumePoints?.first?.time != beforePoint.volumePoints?.first?.time &&
+                    editor.project.audio[0].volumePoints?.first?.gain != beforePoint.volumePoints?.first?.gain,
+                    "Volume-point drag edits time and gain without moving the clip")
+        try require(editor.error == nil, "Movement checks produce no editor errors")
+        print("TIMELINE MOVEMENT PASS: full Art/Audio bodies, left/right, zero clamp, undo/redo, horizontal line, vertical volume and point editing")
     }
 
     private static func timelineMouseChecks(_ editor: EditorStore, window: NSWindow) async throws {

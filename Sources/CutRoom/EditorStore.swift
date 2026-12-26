@@ -135,6 +135,37 @@ final class EditorStore: ObservableObject {
         selectedBoundaryFrom = nil
     }
 
+    func setTimelineSelection(_ selection: TimelineClipSelection, at time: Double? = nil) {
+        let ids: (video: UUID?, overlay: UUID?, text: UUID?, audio: UUID?)
+        switch selection {
+        case .video(let id): ids = (id, nil, nil, nil)
+        case .overlay(let id): ids = (nil, id, nil, nil)
+        case .text(let id): ids = (nil, nil, id, nil)
+        case .audio(let id): ids = (nil, nil, nil, id)
+        }
+        selectedClipID = ids.video
+        selectedOverlayID = ids.overlay
+        selectedTextID = ids.text
+        selectedAudioID = ids.audio
+        selectedBoundaryFrom = nil
+        selectedMediaID = nil
+        if let clip = selectedText, !clip.editableFrames.contains(where: { $0.id == selectedTextKeyID }) {
+            let position = (time ?? playhead) - clip.start
+            selectedTextKeyID = clip.editableFrames.min { abs($0.time - position) < abs($1.time - position) }?.id
+        }
+    }
+
+    func selectTimelineClip(_ selection: TimelineClipSelection) {
+        switch selection {
+        case .video(let id): selectClip(id, preservingPlayhead: true)
+        case .overlay(let id): selectOverlay(id)
+        case .text(let id): selectText(id)
+        case .audio(let id): selectAudio(id)
+        }
+    }
+
+    var hasTimelineSelection: Bool { navigableTimelineSelection != nil || selectedTransition != nil }
+
     private func selectDisplayedTimelineItem() {
         let time = min(max(0, playhead), max(0, project.duration - 1.0 / 600))
         if let clip = project.clip(at: time) {
@@ -397,11 +428,7 @@ final class EditorStore: ObservableObject {
 
     func selectOverlay(_ id: UUID) {
         guard let overlay = project.overlays.first(where: { $0.id == id }) else { return }
-        selectedTextID = nil
-        selectedOverlayID = id
-        selectedClipID = nil
-        selectedAudioID = nil
-        selectedBoundaryFrom = nil
+        setTimelineSelection(.overlay(id))
         if sourceName != nil {
             playhead = overlay.start
             rebuild()
@@ -564,11 +591,7 @@ final class EditorStore: ObservableObject {
         } else {
             position = start
         }
-        selectedTextID = nil
-        selectedOverlayID = nil
-        selectedBoundaryFrom = nil
-        selectedClipID = id
-        selectedAudioID = nil
+        setTimelineSelection(.video(id))
         if sourceName != nil {
             playhead = position
             rebuild()
@@ -636,11 +659,7 @@ final class EditorStore: ObservableObject {
 
     func selectAudio(_ id: UUID) {
         guard let clip = project.audio.first(where: { $0.id == id }) else { return }
-        selectedTextID = nil
-        selectedOverlayID = nil
-        selectedBoundaryFrom = nil
-        selectedAudioID = id
-        selectedClipID = nil
+        setTimelineSelection(.audio(id))
         if sourceName != nil {
             playhead = clip.start
             rebuild()
@@ -820,20 +839,25 @@ final class EditorStore: ObservableObject {
     }
 
     func deleteSelection() {
-        if let id = selectedTextID {
-            deleteText(id)
-            return
-        }
         if let from = selectedBoundaryFrom {
             guard selectedTransition != nil, let next = nextClip(after: from) else { return }
             setTransition(nil)
             if selectedTransition == nil { selectClip(next.id) }
             return
         }
+        guard let selection = navigableTimelineSelection else { return }
+        deleteTimelineClip(selection)
+    }
+
+    func deleteTimelineClip(_ selection: TimelineClipSelection) {
+        lastEdit = ""
         edit("Delete") { project in
-            project.clips.removeAll { $0.id == selectedClipID }
-            project.audio.removeAll { $0.id == selectedAudioID }
-            project.overlays.removeAll { $0.id == selectedOverlayID }
+            switch selection {
+            case .video(let id): project.clips.removeAll { $0.id == id }
+            case .overlay(let id): project.overlays.removeAll { $0.id == id }
+            case .text(let id): project.textClips.removeAll { $0.id == id }
+            case .audio(let id): project.audio.removeAll { $0.id == id }
+            }
         }
     }
 

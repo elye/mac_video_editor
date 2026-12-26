@@ -22,16 +22,9 @@ extension EditorStore {
 
     func selectText(_ id: UUID, at time: Double? = nil) {
         guard let clip = project.textClips.first(where: { $0.id == id }) else { return }
-        selectedClipID = nil
-        selectedOverlayID = nil
-        selectedAudioID = nil
-        selectedBoundaryFrom = nil
-        selectedTextID = id
         let visibleEnd = min(project.duration, clip.start + clip.duration)
         let position = time ?? min(project.duration, (clip.start + visibleEnd) / 2)
-        if !clip.editableFrames.contains(where: { $0.id == selectedTextKeyID }) {
-            selectedTextKeyID = clip.editableFrames.min { abs($0.time - (position - clip.start)) < abs($1.time - (position - clip.start)) }?.id
-        }
+        setTimelineSelection(.text(id), at: position)
         if sourceName != nil { playhead = position; rebuild() }
         else { seek(position) }
     }
@@ -65,7 +58,7 @@ extension EditorStore {
     }
 
     func deleteText(_ id: UUID) {
-        atomicEdit("Delete text") { $0.textClips.removeAll { $0.id == id } }
+        deleteTimelineClip(.text(id))
     }
 
     func canSplitText(_ clip: TextClip, at time: Double) -> Bool {

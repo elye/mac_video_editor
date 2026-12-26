@@ -54,18 +54,20 @@ struct TextTimelineTrack: View {
                                 }.allowsHitTesting(false)
                             }
                             .clipShape(RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedTextID == clip.id ? Color.yellow : Color.purple))
+                            .timelineClipSelection(editor: editor, selection: .text(clip.id), tint: .purple)
                             .contentShape(Rectangle())
                             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("timeline"))
-                                .onChanged { value in draggedID = clip.id; translation = value.translation.width }
+                                .onChanged { value in
+                                    if draggedID != clip.id { editor.setTimelineSelection(.text(clip.id), at: value.location.x / pixelsPerSecond) }
+                                    draggedID = clip.id
+                                    translation = value.translation.width
+                                }
                                 .onEnded { value in
                                     draggedID = nil; translation = 0
                                     if abs(value.translation.width) < 3 { editor.selectText(clip.id, at: value.location.x / pixelsPerSecond) }
                                     else { editor.moveText(clip.id, to: max(0, clip.start + value.translation.width / pixelsPerSecond)) }
                                 })
-                            .accessibilityAddTraits(.isButton)
                             .accessibilityLabel("Text: \(clip.text), at \(timecode(clip.start))")
-                            .accessibilityAction { editor.selectText(clip.id) }
                             .help("Click to edit text; drag to move it. \(timecode(clip.start)) – \(timecode(clip.start + clip.duration))")
                             .background {
                                 if ProcessInfo.processInfo.arguments.contains("--smoke-test") {

@@ -1,11 +1,107 @@
 import AppKit
 import AVFoundation
+import CoreImage
 import CutRoomCore
 import SwiftUI
 import XCTest
 @testable import CutRoom
 
 final class TimelineKeyboardTests: XCTestCase {
+    @MainActor
+    func testFirstMouseDownSelectsWholeClipsAndDeleteWorksForEveryTrack() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let videoURL = directory.appendingPathComponent("video.mov")
+        try await DemoMedia.create(at: videoURL, seconds: 2, width: 64, height: 64)
+        let pictureURL = directory.appendingPathComponent("art.png")
+        let bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
+        let pixels = try XCTUnwrap(CIContext().createCGImage(CIImage(color: .red).cropped(to: bounds), from: bounds))
+        try XCTUnwrap(NSBitmapImageRep(cgImage: pixels).representation(using: .png, properties: [:])).write(to: pictureURL)
+        let audioURL = directory.appendingPathComponent("audio.caf")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 88_200))
+        buffer.frameLength = 88_200
+        try AVAudioFile(forWriting: audioURL, settings: format.settings).write(from: buffer)
+        let videoMedia = MediaItem(name: "Video", path: videoURL.path, duration: 2, kind: .video)
+        let artMedia = try StillImage.importMedia(from: pictureURL)
+        let audioMedia = MediaItem(name: "Audio", path: audioURL.path, duration: 2, kind: .audio)
+        let video = Clip(mediaID: videoMedia.id, sourceOut: 2)
+        var art = OverlayClip(mediaID: artMedia.id, sourceOut: 2)
+        art.gifAnimation = GIFAnimation()
+        let text = TextClip(start: 0, duration: 2)
+        let audio = AudioClip(mediaID: audioMedia.id, sourceOut: 2)
+        var project = Project()
+        project.media = [videoMedia, artMedia, audioMedia]
+        project.clips = [video]; project.overlays = [art]; project.textClips = [text]; project.audio = [audio]
+        let editor = EditorStore(recoveryDirectory: directory)
+        editor.reset(project, url: nil)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 500),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { editor.reset(Project(), url: nil); window.close() }
+        let host = NSHostingView(rootView: CutRoom.TimelineView(editor: editor))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 500))
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        window.contentView = container
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        func findSurface(_ view: NSView) -> CutRoom.TimelineView.TimelineKeyboardShortcuts.Surface? {
+            if let surface = view as? CutRoom.TimelineView.TimelineKeyboardShortcuts.Surface { return surface }
+            return view.subviews.lazy.compactMap { findSurface($0) }.first
+        }
+        let surface = try XCTUnwrap(findSurface(host))
+        let selections: [TimelineClipSelection] = [.video(video.id), .overlay(art.id), .text(text.id), .audio(audio.id), .overlay(art.id)]
+        for (index, selection) in selections.enumerated() {
+            editor.reset(project, url: nil)
+            editor.selectedClipID = nil
+            try await Task.sleep(for: .milliseconds(50))
+            editor.playhead = 1
+            let frame = try XCTUnwrap(surface.clipFrames[.clip(selection)])
+            let point = NSPoint(x: frame.midX, y: frame.maxY - 8)
+            let local = NSPoint(x: point.x, y: surface.isFlipped ? point.y : surface.bounds.height - point.y)
+            let down = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: surface.convert(local, to: nil),
+                                                       modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                       context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            _ = surface.handle(down)
+            XCTAssertEqual(editor.navigableTimelineSelection, selection, "Select on the first press, including the Art body below its header")
+            XCTAssertEqual(editor.playhead, 1, "Selection must not turn a drag into a seek")
+            XCTAssertEqual([editor.selectedClipID, editor.selectedOverlayID, editor.selectedTextID, editor.selectedAudioID].compactMap { $0 }.count, 1)
+            let code: UInt16 = index % 2 == 0 ? 51 : 117
+            func deleteKey(repeated: Bool = false) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                               windowNumber: window.windowNumber, context: nil, characters: "\u{7f}",
+                                               charactersIgnoringModifiers: "\u{7f}", isARepeat: repeated, keyCode: code))
+            }
+            let textField = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+            container.addSubview(textField)
+            XCTAssertTrue(window.makeFirstResponder(textField))
+            XCTAssertNotNil(surface.handle(try deleteKey()), "Delete must edit an active text field, not remove a clip")
+            XCTAssertEqual(editor.project, project)
+            textField.removeFromSuperview()
+            window.makeFirstResponder(nil)
+            XCTAssertNil(surface.handle(try deleteKey(repeated: true)))
+            XCTAssertEqual(editor.project, project, "Key repeats must not remove additional clips")
+            XCTAssertNil(surface.handle(try deleteKey()))
+            var expected = project
+            switch selection {
+            case .video: expected.clips = []
+            case .overlay: expected.overlays = []
+            case .text: expected.textClips = []
+            case .audio: expected.audio = []
+            }
+            XCTAssertEqual(editor.project, expected, "Delete should remove only the selected clip")
+            XCTAssertNil(editor.navigableTimelineSelection)
+            editor.undo()
+            XCTAssertEqual(editor.project, project)
+            editor.redo()
+            XCTAssertEqual(editor.project, expected)
+        }
+    }
+
     func testDeleteTransitionSelectsRightClipAtItsNewStart() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -152,7 +248,12 @@ final class TimelineKeyboardTests: XCTestCase {
             }
             let surface = try XCTUnwrap(find(CutRoom.TimelineView.TimelineKeyboardShortcuts.Surface.self, in: host))
             let scroll = try XCTUnwrap(find(NSScrollView.self, in: host))
-            let location = surface.convert(NSPoint(x: surface.bounds.midX, y: surface.bounds.midY), to: nil)
+            let clipFrame = try XCTUnwrap(surface.clipFrames[.clip(.video(second.id))])
+                .intersection(CGRect(origin: .zero, size: surface.bounds.size))
+            XCTAssertFalse(clipFrame.isEmpty)
+            let point = NSPoint(x: clipFrame.midX, y: clipFrame.midY)
+            let local = NSPoint(x: point.x, y: surface.isFlipped ? point.y : surface.bounds.height - point.y)
+            let location = surface.convert(local, to: nil)
             let mouse = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [],
                                                          timestamp: 0, windowNumber: window.windowNumber,
                                                          context: nil, eventNumber: 1, clickCount: 1, pressure: 1))

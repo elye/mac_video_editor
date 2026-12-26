@@ -126,6 +126,50 @@ final class MediaSelectionTests: XCTestCase {
     }
 
     @MainActor
+    func testAllTimelineSelectionsUseTheSameBoldYellowOutline() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let editor = EditorStore(recoveryDirectory: directory)
+        let media = MediaItem(name: "Media", path: "/fixture.mov", duration: 5, kind: .video)
+        let video = Clip(mediaID: media.id, sourceOut: 5)
+        let art = OverlayClip(mediaID: media.id, sourceOut: 5)
+        let text = TextClip(start: 0, duration: 5)
+        let audio = AudioClip(mediaID: media.id, sourceOut: 5)
+        editor.edit("Outline fixture") {
+            $0.media = [media]; $0.clips = [video]; $0.overlays = [art]; $0.textClips = [text]; $0.audio = [audio]
+        }
+        let selections: [TimelineClipSelection] = [.video(video.id), .overlay(art.id), .text(text.id), .audio(audio.id)]
+        func outline(_ selection: TimelineClipSelection) throws -> NSBitmapImageRep {
+            let renderer = ImageRenderer(content: Color.black.frame(width: 300, height: 72)
+                .timelineClipSelection(editor: editor, selection: selection, tint: .blue))
+            return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        }
+        var counts: [Int] = []
+        for selection in selections {
+            editor.setTimelineSelection(selection)
+            let bitmap = try outline(selection)
+            func yellow(_ x: Int, _ y: Int) -> Bool {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                return color.redComponent > 0.8 && color.greenComponent > 0.8 && color.blueComponent < 0.3
+            }
+            let count = (0..<bitmap.pixelsHigh).reduce(0) { total, y in
+                total + (0..<bitmap.pixelsWide).filter { yellow($0, y) }.count
+            }
+            XCTAssertGreaterThan(count, 1000, "The outline must be bold, not the old one-pixel border")
+            XCTAssertTrue(yellow(150, 0))
+            XCTAssertTrue(yellow(150, 1))
+            XCTAssertFalse(yellow(150, 2), "All selection borders should be two pixels at 1x")
+            counts.append(count)
+            let other = try XCTUnwrap(selections.first { $0 != selection })
+            let inactive = try outline(other)
+            let color = try XCTUnwrap(inactive.colorAt(x: 150, y: 0)?.usingColorSpace(.deviceRGB))
+            XCTAssertGreaterThan(color.blueComponent, 0.8, "Only the selected clip should get the yellow outline")
+        }
+        XCTAssertEqual(Set(counts).count, 1, "Canvas, Art, Text and Audio must render the same outline")
+        editor.reset(Project(), url: nil)
+    }
+
+    @MainActor
     func testDropHighlightCoversOnlyTargetRowAndClears() throws {
         _ = NSApplication.shared
         var normal: [NSColor] = []

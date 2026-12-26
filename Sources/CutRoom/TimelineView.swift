@@ -51,7 +51,8 @@ struct TimelineView: View {
                     ScrollView([.horizontal, .vertical]) {
                         let textEnd = editor.project.textClips.map { $0.start + $0.duration }.max() ?? 0
                         let audioEnd = editor.project.audio.map { $0.start + $0.duration }.max() ?? 0
-                        let width = max(geometry.size.width - 90, max(textEnd, audioEnd, editor.project.duration) * pixelsPerSecond + 120)
+                        let overlayEnd = editor.project.overlays.map { $0.start + $0.duration }.max() ?? 0
+                        let width = max(geometry.size.width - 90, max(textEnd, audioEnd, overlayEnd, editor.project.duration) * pixelsPerSecond + 120)
                         let rows = TextTimelineTrack.rows(for: editor.project.textClips)
                         let audioRows = displayedAudioRows
                         let textHeight = Double(max(1, rows.count)) * TextTimelineTrack.rowHeight
@@ -63,7 +64,7 @@ struct TimelineView: View {
                     .coordinateSpace(name: "timelineViewport")
                     .onPreferenceChange(ClipEdgeFrameKey.self) { clipEdgeFrames = $0 }
                     .onPreferenceChange(TimelineFrameKey.self) { timelineFrame = $0 }
-                    .background(TimelineKeyboardShortcuts(editor: editor, timelineFrame: timelineFrame,
+                    .background(TimelineKeyboardShortcuts(editor: editor, timelineFrame: timelineFrame, clipFrames: clipEdgeFrames,
                                                           pixelsPerSecond: pixelsPerSecond) { target, mode in
                         // Scroll positions are rounded to the nearest display pixel.
                         let pixelRounding = 0.5 / max(displayScale, 1) + 1e-6
@@ -113,6 +114,7 @@ struct TimelineView: View {
     struct TimelineKeyboardShortcuts: NSViewRepresentable {
         let editor: EditorStore
         let timelineFrame: CGRect
+        var clipFrames: [ClipScrollTarget: CGRect] = [:]
         let pixelsPerSecond: Double
         let revealClip: (ClipScrollTarget, ClipRevealMode) -> Bool
 
@@ -120,6 +122,7 @@ struct TimelineView: View {
             let view = Surface()
             view.editor = editor
             view.timelineFrame = timelineFrame
+            view.clipFrames = clipFrames
             view.pixelsPerSecond = pixelsPerSecond
             view.revealClip = revealClip
             return view
@@ -128,6 +131,7 @@ struct TimelineView: View {
         func updateNSView(_ view: Surface, context: Context) {
             view.editor = editor
             view.timelineFrame = timelineFrame
+            view.clipFrames = clipFrames
             view.pixelsPerSecond = pixelsPerSecond
             view.revealClip = revealClip
         }
@@ -135,6 +139,7 @@ struct TimelineView: View {
         final class Surface: NSView {
             weak var editor: EditorStore?
             var timelineFrame = CGRect.zero
+            var clipFrames: [ClipScrollTarget: CGRect] = [:]
             var pixelsPerSecond = 65.0
             var revealClip: ((ClipScrollTarget, ClipRevealMode) -> Bool)?
             var boundaryAlert = { NSSound.beep() }
@@ -216,6 +221,18 @@ struct TimelineView: View {
                        window.firstResponder is NSTextView || window.firstResponder is NSTextField {
                         window.makeFirstResponder(nil)
                     }
+                    if let pending = pendingClick,
+                       let hit = clipFrames.first(where: { target, frame in
+                           if case .clip = target { return frame.contains(viewportPoint) }
+                           return false
+                       }), case .clip(let selection) = hit.key {
+                        if editor.sourceName != nil,
+                           let item = editor.timelineNavigationRows.joined().first(where: { $0.selection == selection }) {
+                            editor.selectTimelineItem(item, at: pending.time)
+                        } else {
+                            editor.setTimelineSelection(selection, at: pending.time)
+                        }
+                    }
                     return event
                 }
 
@@ -241,8 +258,7 @@ struct TimelineView: View {
                     if !event.isARepeat { editor.togglePlayback() }
                     return nil
                 case 51, 117:
-                    guard editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedOverlay != nil ||
-                            editor.selectedText != nil || editor.selectedTransition != nil else { return event }
+                    guard editor.hasTimelineSelection else { return event }
                     if !event.isARepeat { editor.deleteSelection() }
                     return nil
                 case 123, 124:
@@ -486,7 +502,7 @@ struct TimelineView: View {
                                     HStack(spacing: 0) {
                                         Color.clear.frame(width: min(overlay.start * pixelsPerSecond, width - 24))
                                         OverlayTimelineStrip(editor: editor, overlay: overlay, pixelsPerSecond: pixelsPerSecond)
-                                            .frame(width: max(24, min(overlay.duration, max(0, editor.project.duration - overlay.start)) * pixelsPerSecond), height: overlayLaneHeight(overlay) - 8)
+                                            .frame(width: max(24, overlay.duration * pixelsPerSecond), height: overlayLaneHeight(overlay) - 8)
                                             .overlay(alignment: .leading) {
                                                 ClipEdge(target: .leadingEdge(.overlay(overlay.id)), selected: editor.selectedOverlayID == overlay.id)
                                             }
@@ -514,7 +530,7 @@ struct TimelineView: View {
                                         }
     }
 
-    private var hasSelection: Bool { editor.selectedText != nil || editor.selectedClip != nil || editor.selectedAudio != nil || editor.selectedOverlay != nil || editor.selectedTransition != nil }
+    private var hasSelection: Bool { editor.hasTimelineSelection }
 
     private func lyricStrip(_ track: LyricTrack, width: Double) -> some View {
         let lyrics = editor.project.timedLyrics.filter { $0.trackID == track.id }
@@ -712,7 +728,6 @@ struct ClipStrip: View {
                     .frame(maxWidth: .infinity, alignment: .leading).background(.black.opacity(0.45))
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) { editor.selectClip(clip.id, preservingPlayhead: true); showSettings = true }
-                    .onTapGesture { editor.selectClip(clip.id, preservingPlayhead: true) }
                     .draggable("clip:\(clip.id.uuidString)")
                 if editor.media(clip.mediaID)?.kind == .image {
                     FramingTimelineView(editor: editor, clip: clip).frame(height: 44).padding(.horizontal, 8)
@@ -728,10 +743,9 @@ struct ClipStrip: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedClipID == clip.id ? Color.yellow : Color.blue.opacity(0.7), lineWidth: 2))
+        .timelineClipSelection(editor: editor, selection: .video(clip.id), tint: Color.blue.opacity(0.7))
         .overlay(alignment: .leading) { if editor.selectedClipID == clip.id { trimHandle(leading: true) } }
         .overlay(alignment: .trailing) { if editor.selectedClipID == clip.id { trimHandle(leading: false) } }
-        .contentShape(Rectangle()).onTapGesture { editor.selectClip(clip.id, preservingPlayhead: true) }
         .contextMenu { TimelineClipMenu(editor: editor, id: clip.id, video: true) { showSettings = true } }
         .popover(isPresented: $showSettings) { InspectorView(editor: editor).frame(width: 310, height: 540) }
         .help("\(editor.media(clip.mediaID)?.name ?? "Clip") - \(timecode(clip.duration))")
@@ -775,6 +789,8 @@ private struct OverlayTimelineStrip: View {
     let overlay: OverlayClip
     let pixelsPerSecond: Double
     @State private var dragStart: Double?
+    @GestureState private var dragging = false
+    @State private var horizontalDrag: Bool?
     @State private var showSettings = false
 
     private var visibleEnvelope: AudioClip {
@@ -804,12 +820,6 @@ private struct OverlayTimelineStrip: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { editor.selectOverlay(overlay.id); showSettings = true }
-                .onTapGesture { editor.selectOverlay(overlay.id) }
-                .gesture(DragGesture(minimumDistance: 5, coordinateSpace: .named("timeline"))
-                    .onChanged { value in
-                        if dragStart == nil { dragStart = overlay.start; editor.selectOverlay(overlay.id); editor.beginVolumeGesture() }
-                        editor.updateOverlay(\.start, max(0, min(editor.project.duration, (dragStart ?? 0) + value.translation.width / pixelsPerSecond)), label: "Move overlay")
-                    }.onEnded { _ in dragStart = nil })
             if let animation = overlay.gifAnimation {
                 HStack(spacing: 8) {
                     Text("In: \(animation.entrance.rawValue)")
@@ -823,13 +833,21 @@ private struct OverlayTimelineStrip: View {
                     if !(overlay.clip.framingKeyframes ?? []).isEmpty {
                         FramingTimelineView(editor: editor, clip: overlay.clip).frame(height: 28)
                     }
-                    TimelineVolumeView(editor: editor, clip: visibleEnvelope) { editor.selectOverlay(overlay.id) }
+                    TimelineVolumeView(editor: editor, clip: visibleEnvelope,
+                                       moveClip: move, finishClipMove: finishMove) { editor.selectOverlay(overlay.id) }
                         .frame(height: 44)
                 }.padding(.horizontal, 3)
             }
         }.background(Color.cyan.opacity(0.22), in: RoundedRectangle(cornerRadius: 4))
             .clipShape(RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedOverlayID == overlay.id ? Color.yellow : Color.cyan.opacity(0.65)))
+            .timelineClipSelection(editor: editor, selection: .overlay(overlay.id), tint: Color.cyan.opacity(0.65))
+            .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("timeline"))
+                .updating($dragging) { _, active, _ in active = true }
+                .onChanged { value in
+                    if horizontalDrag == nil { horizontalDrag = abs(value.translation.width) > abs(value.translation.height) }
+                    if horizontalDrag == true { move(value.translation.width) }
+                }
+                .onEnded { _ in finishMove() })
             .contextMenu {
                 Button { selected { showSettings = true } } label: { Label("Overlay Settings", systemImage: "slider.horizontal.3") }
                 Button { selected { editor.openFramingEditor() } } label: { Label("Edit Pan, Zoom & Rotation…", systemImage: "viewfinder") }
@@ -857,7 +875,23 @@ private struct OverlayTimelineStrip: View {
                 Button(role: .destructive) { selected { editor.deleteSelection() } } label: { Label("Delete", systemImage: "trash") }
             }
             .popover(isPresented: $showSettings) { InspectorView(editor: editor).frame(width: 310, height: 540) }
+            .onChange(of: dragging) { _, active in
+                if !active { finishMove() }
+            }
+            .onDisappear { finishMove() }
     }
+
+    private func move(_ translation: Double) {
+        if dragStart == nil {
+            dragStart = overlay.start
+            editor.setTimelineSelection(.overlay(overlay.id))
+            editor.beginVolumeGesture()
+        }
+        guard let dragStart else { return }
+        editor.updateOverlay(\.start, max(0, dragStart + translation / pixelsPerSecond), label: "Move overlay")
+    }
+
+    private func finishMove() { dragStart = nil; horizontalDrag = nil }
 
     private func selected(_ action: () -> Void) {
         editor.selectOverlay(overlay.id)
@@ -873,6 +907,7 @@ struct AudioTimelineStrip: View {
     let dragEnded: () -> Void
     @State private var dragStart: Double?
     @GestureState private var dragging = false
+    @State private var horizontalDrag: Bool?
     @State private var showSettings = false
 
     var body: some View {
@@ -885,25 +920,43 @@ struct AudioTimelineStrip: View {
             }.font(.system(size: 10)).padding(.horizontal, 8).frame(height: 26)
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { editor.selectAudio(clip.id); showSettings = true }
-                .onTapGesture { editor.selectAudio(clip.id) }
-                .gesture(DragGesture(minimumDistance: 5, coordinateSpace: .named("timeline"))
-                    .updating($dragging) { _, active, _ in active = true }
-                    .onChanged { value in
-                        if dragStart == nil { dragStart = clip.start; dragStarted(); editor.selectAudio(clip.id) }
-                        editor.updateAudio(\.start, max(0, min(editor.project.duration, (dragStart ?? 0) + value.translation.width / pixelsPerSecond)), label: "Move audio")
-                    }.onEnded { _ in dragStart = nil; dragEnded() })
-            TimelineVolumeView(editor: editor, clip: clip) { editor.selectAudio(clip.id) }
+            TimelineVolumeView(editor: editor, clip: clip,
+                               moveClip: move, finishClipMove: finishMove) { editor.selectAudio(clip.id) }
                 .frame(height: 44).padding(.horizontal, 3)
         }.background(studioAccent.opacity(0.25), in: RoundedRectangle(cornerRadius: 4))
             .clipShape(RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(editor.selectedAudioID == clip.id ? Color.yellow : studioAccent.opacity(0.6)))
+            .timelineClipSelection(editor: editor, selection: .audio(clip.id), tint: studioAccent.opacity(0.6))
+            .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("timeline"))
+                .updating($dragging) { _, active, _ in active = true }
+                .onChanged { value in
+                    if horizontalDrag == nil { horizontalDrag = abs(value.translation.width) > abs(value.translation.height) }
+                    if horizontalDrag == true { move(value.translation.width) }
+                }
+                .onEnded { _ in finishMove() })
             .accessibilityLabel("Audio: \(editor.media(clip.mediaID)?.name ?? "Audio"), at \(timecode(clip.start))")
-            .accessibilityAction { editor.selectAudio(clip.id) }
             .contextMenu { TimelineClipMenu(editor: editor, id: clip.id, video: false) { showSettings = true } }
             .popover(isPresented: $showSettings) { InspectorView(editor: editor).frame(width: 310, height: 540) }
             .onChange(of: dragging) { _, active in
-                if !active, dragStart != nil { dragStart = nil; dragEnded() }
+                if !active { finishMove() }
             }
-            .onDisappear { if dragStart != nil { dragStart = nil; dragEnded() } }
+            .onDisappear { finishMove() }
+    }
+
+    private func move(_ translation: Double) {
+        if dragStart == nil {
+            dragStart = clip.start
+            dragStarted()
+            editor.setTimelineSelection(.audio(clip.id))
+            editor.beginVolumeGesture()
+        }
+        guard let dragStart else { return }
+        editor.updateAudio(\.start, max(0, dragStart + translation / pixelsPerSecond), label: "Move audio")
+    }
+
+    private func finishMove() {
+        horizontalDrag = nil
+        guard dragStart != nil else { return }
+        dragStart = nil
+        dragEnded()
     }
 }
