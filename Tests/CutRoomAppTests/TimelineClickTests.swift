@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import CoreImage
 import CutRoomCore
 import SwiftUI
 import XCTest
@@ -80,6 +81,64 @@ private final class TimelineClickFixture {
 }
 
 final class TimelineClickTests: XCTestCase {
+    func testTimelineBackgroundSeekDoesNotOverridePositionDotSelection() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let videoURL = directory.appendingPathComponent("video.mov")
+        try await DemoMedia.create(at: videoURL, seconds: 10, width: 64, height: 64)
+        let audioURL = directory.appendingPathComponent("audio.caf")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 441_000))
+        buffer.frameLength = 441_000
+        try AVAudioFile(forWriting: audioURL, settings: format.settings).write(from: buffer)
+        let imageURL = directory.appendingPathComponent("art.png")
+        try CIContext().writePNGRepresentation(of: CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 40, height: 40)),
+                                               to: imageURL, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        let media = try StillImage.importMedia(from: imageURL)
+        let fixture = try await MainActor.run {
+            try TimelineClickFixture(directory: directory, videoURL: videoURL, audioURL: audioURL)
+        }
+        let art: OverlayClip = {
+            var art = OverlayClip(mediaID: media.id, sourceOut: 4)
+            art.start = 1.745673076923077
+            art.gifAnimation = GIFAnimation()
+            art.setArtFrame(ArtKeyframe(time: 0.5, pose: art.artPose))
+            return art
+        }()
+        await MainActor.run {
+            fixture.editor.edit("Art fixture") { $0.media.append(media); $0.overlays.append(art) }
+        }
+        for frame in art.editableArtFrames {
+            let keyTime = art.start + frame.time * art.duration
+            try await MainActor.run {
+                let point = fixture.position(time: keyTime + 11 / fixture.surface.pixelsPerSecond, y: 30 + 110 + 16)
+                try fixture.send(.leftMouseDown, at: point)
+                try fixture.send(.leftMouseUp, at: point)
+                // SwiftUI's dot gesture runs after the local event monitor queues its background seek.
+                fixture.editor.selectArtFrame(art, frame: frame)
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            await MainActor.run {
+                XCTAssertEqual(fixture.editor.selectedArtKeyID, frame.id)
+                XCTAssertNil(fixture.editor.error)
+                XCTAssertTrue(fixture.editor.inspectingArtFrame, "Background clicks must not cancel art-dot inspection")
+                XCTAssertEqual(fixture.editor.playhead, min(keyTime, art.start + art.duration - 1.0 / 600), accuracy: 1e-9)
+            }
+        }
+        try await MainActor.run {
+            let point = fixture.position(time: 2.5, y: 30 + 110 + 16)
+            try fixture.send(.leftMouseDown, at: point)
+            try fixture.send(.leftMouseUp, at: point)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        await MainActor.run {
+            XCTAssertEqual(fixture.editor.playhead, 2.5, accuracy: 1e-9)
+            XCTAssertFalse(fixture.editor.inspectingArtFrame, "An ordinary timeline click must still scrub")
+            fixture.editor.reset(Project(), url: nil)
+        }
+    }
+
     func testTimelineMouseMonitorSeeksClicksButNotDragsOrModifiedClicks() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

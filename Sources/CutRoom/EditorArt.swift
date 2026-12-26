@@ -2,10 +2,27 @@ import Foundation
 import CutRoomCore
 
 extension EditorStore {
+    var artPreviewPose: ArtPose? {
+        guard !isPlaying, sourceName == nil else { return nil }
+        let frame = inspectingArtFrame ? selectedOverlay?.editableArtFrames.first { $0.id == selectedArtKeyID } : nil
+        return artPoseDraft ?? frame?.pose
+    }
+
+    func refreshArtPosePreview() {
+        guard let id = selectedOverlayID else { return }
+        setPreviewArtPose(artPreviewPose, for: id)
+    }
+
+    func stopInspectingArtFrame() {
+        guard inspectingArtFrame || artPoseDraft != nil else { return }
+        inspectingArtFrame = false
+        artPoseDraft = nil
+        refreshArtPosePreview()
+    }
+
     func previewArtPose(_ pose: ArtPose?) {
         artPoseDraft = pose
-        guard let id = selectedOverlayID else { return }
-        setPreviewArtPose(pose, for: id)
+        refreshArtPosePreview()
     }
 
     func commitArtPosePreview(_ pose: ArtPose) {
@@ -21,6 +38,8 @@ extension EditorStore {
         seek(min(overlay.start + max(0, overlay.duration - 1.0 / 600),
                  overlay.start + frame.time * overlay.duration))
         selectedArtKeyID = frame.id
+        inspectingArtFrame = true
+        refreshArtPosePreview()
     }
 
     func addArtFrame(_ overlay: OverlayClip, at time: Double) {

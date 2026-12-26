@@ -53,11 +53,13 @@ final class EditorStore: ObservableObject {
                 if let oldValue { setPreviewArtPose(nil, for: oldValue) }
                 selectedArtKeyID = nil
                 artPoseDraft = nil
+                inspectingArtFrame = false
             }
         }
     }
     @Published var selectedArtKeyID: UUID?
     @Published var artPoseDraft: ArtPose?
+    @Published var inspectingArtFrame = false
     @Published var selectedTextID: UUID? {
         didSet { if selectedTextID != oldValue { selectedTextKeyID = nil; textPoseDraft = nil; inspectingTextFrame = false; showTextEffects = false } }
     }
@@ -98,7 +100,7 @@ final class EditorStore: ObservableObject {
     private var readyProjectGeneration: UUID?
     private var readyTimelineProject: Project?
     private var previewError: String?
-    private var seekRevision = 0
+    private(set) var seekRevision = 0
     private var exportTask: Task<Void, Never>?
     private var lyricTask: Task<Void, Never>?
     private let lyricTranscriber = OfflineLyricTranscriber()
@@ -146,6 +148,11 @@ final class EditorStore: ObservableObject {
             return max(item.start, item.end - 1.0 / 30)
         }
         return playhead >= project.duration ? max(0, project.duration - 1.0 / 30) : playhead
+    }
+
+    private func previewTime(_ seconds: Double) -> CMTime {
+        // Match composition boundaries instead of truncating to the preceding tick.
+        CMTime(value: Int64((seconds * 600).rounded()), timescale: 600)
     }
 
     private func clearTimelineSelection() {
@@ -973,6 +980,7 @@ final class EditorStore: ObservableObject {
                 try await Task.sleep(for: .milliseconds(150))
                 let bundle = try await CompositionBuilder.build(snapshot, includeTextLayers: false)
                 try checkPreview(generation)
+                if let id = selectedOverlayID { bundle.setOverlayPosePreview(artPreviewPose, for: id) }
                 let item = bundle.playerItem()
                 try await installPreview(item, generation: generation, duration: snapshot.duration)
                 // Mix-only edits during assembly/readiness do not invalidate the video build.
@@ -980,6 +988,7 @@ final class EditorStore: ObservableObject {
                 item.audioMix = mix
                 previewBundle = bundle
                 finishPreview()
+                refreshArtPosePreview()
             } catch is CancellationError {
             } catch { failPreview(error, generation: generation) }
         }
@@ -1025,7 +1034,7 @@ final class EditorStore: ObservableObject {
             let lastPosition = max(0, duration - (sourceName == nil ? 1.0 / 600 : 1.0 / 30))
             let position = min(max(0, presentationTime), lastPosition)
             let completion = SeekCompletion()
-            item.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+            item.seek(to: previewTime(position), toleranceBefore: .zero, toleranceAfter: .zero) { finished in
                 Task { @MainActor in completion.finished = finished }
             }
             while completion.finished == nil {
@@ -1138,22 +1147,24 @@ final class EditorStore: ObservableObject {
     func seek(_ seconds: Double) {
         guard seconds.isFinite else { return }
         if inspectingTextFrame { inspectingTextFrame = false }
+        stopInspectingArtFrame()
         let position = max(0, min(seconds, previewDuration))
         playhead = position
         seekRevision += 1
         guard !isBuilding else { return }
-        player.seek(to: CMTime(seconds: previewPresentationTime, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: previewTime(previewPresentationTime), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func togglePlayback() {
         guard !isBuilding, player.currentItem?.status == .readyToPlay else { return }
         if inspectingTextFrame { inspectingTextFrame = false }
+        stopInspectingArtFrame()
         if player.rate != 0 { player.pause(); isPlaying = false }
         else {
             if playhead >= previewDuration - 0.04 { seek(0) }
             else if previewPresentationTime != playhead {
                 seekRevision += 1
-                player.seek(to: CMTime(seconds: playhead, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                player.seek(to: previewTime(playhead), toleranceBefore: .zero, toleranceAfter: .zero)
             }
             player.play()
             isPlaying = true

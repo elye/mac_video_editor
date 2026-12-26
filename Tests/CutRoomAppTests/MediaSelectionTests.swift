@@ -11,6 +11,29 @@ import XCTest
 final class MediaSelectionTests: XCTestCase {
     @MainActor
     func testArtDragMovesPausedPlayerPixelsBeforeMouseUp() async throws {
+        try await checkArtDragAtFirstDot(entrance: .none)
+    }
+
+    @MainActor
+    func testArtFirstDotRemainsEditableWithFlyOrFadeEntrance() async throws {
+        try await checkArtDragAtFirstDot(entrance: .flyLeft)
+        try await checkArtDragAtFirstDot(entrance: .fade)
+        try await checkArtDragAtFirstDot(entrance: .none, fadeIn: 0.5)
+    }
+
+    @MainActor
+    func testArtFirstDotOnFractionalDelayedOverlay() async throws {
+        try await checkArtDragAtFirstDot(entrance: .none, start: 1.745673076923077)
+    }
+
+    @MainActor
+    func testArtFirstDotInVideoTimeline() async throws {
+        try await checkArtDragAtFirstDot(entrance: .none, start: 5.789963942307693, duration: 0.8728, withVideo: true)
+    }
+
+    @MainActor
+    private func checkArtDragAtFirstDot(entrance: GIFEdgeAnimation, fadeIn: Double = 0, start: Double = 0,
+                                      duration: Double = 4, withVideo: Bool = false) async throws {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -25,13 +48,23 @@ final class MediaSelectionTests: XCTestCase {
         CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         let media = try StillImage.importMedia(from: url)
-        var art = OverlayClip(mediaID: media.id, sourceOut: 4)
+        var art = OverlayClip(mediaID: media.id, sourceOut: duration)
+        art.start = start
         art.x = 0.1; art.y = 0.3; art.width = 0.2; art.height = 0.2
         var animation = GIFAnimation()
-        animation.entrance = .none; animation.exit = .none
+        animation.entrance = entrance; animation.exit = .none
         art.gifAnimation = animation
+        art.clip.fadeIn = fadeIn
+        art.setArtFrame(ArtKeyframe(time: 0.5, pose: art.artPose))
         var project = Project()
         project.media = [media]; project.overlays = [art]
+        if withVideo {
+            let videoURL = directory.appendingPathComponent("background.mov")
+            try await DemoMedia.create(at: videoURL, seconds: 7, width: 64, height: 64, solidBlack: true)
+            let video = MediaItem(name: "Background", path: videoURL.path, duration: 7, kind: .video)
+            project.media.append(video)
+            project.clips = [Clip(mediaID: video.id, sourceOut: 7)]
+        }
         let editor = EditorStore(recoveryDirectory: directory)
         defer { editor.reset(Project(), url: nil) }
         editor.reset(project, url: nil)
@@ -43,7 +76,7 @@ final class MediaSelectionTests: XCTestCase {
         XCTAssertNil(editor.error)
         editor.selectOverlay(art.id)
         let item = try XCTUnwrap(editor.player.currentItem)
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        var output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
         item.add(output)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -51,6 +84,7 @@ final class MediaSelectionTests: XCTestCase {
         defer { window.close() }
         let surface = ArtPreviewOverlayView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
         window.contentView = surface
+        editor.selectArtFrame(art, frame: try XCTUnwrap(art.editableArtFrames.first))
         surface.update(editor)
 
         func send(_ type: NSEvent.EventType, x: Double) throws {
@@ -66,7 +100,7 @@ final class MediaSelectionTests: XCTestCase {
             default: XCTFail("Unexpected mouse event")
             }
         }
-        func waitForPixels(moved: Bool) async throws {
+        func waitForPixels(moved: Bool?) async throws {
             let renderer = CIContext()
             for _ in 0..<120 {
                 let time = editor.player.currentTime()
@@ -76,16 +110,26 @@ final class MediaSelectionTests: XCTestCase {
                     let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.createCGImage(image, from: image.extent)))
                     let old = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 5, y: bitmap.pixelsHigh * 2 / 5)?.usingColorSpace(.deviceRGB))
                     let new = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide * 3 / 5, y: bitmap.pixelsHigh * 2 / 5)?.usingColorSpace(.deviceRGB))
-                    if moved ? (old.redComponent < 0.1 && new.redComponent > 0.9) :
-                        (old.redComponent > 0.9 && new.redComponent < 0.1) { return }
+                    let matches: Bool
+                    switch moved {
+                    case true: matches = old.redComponent < 0.1 && new.redComponent > 0.9
+                    case false: matches = old.redComponent > 0.9 && new.redComponent < 0.1
+                    case nil: matches = old.redComponent < 0.1 && new.redComponent < 0.1
+                    }
+                    if matches { return }
                 }
                 try await Task.sleep(for: .milliseconds(25))
             }
-            XCTFail(moved ? "Art pixels did not move while the mouse was held down" : "Art pixels did not return to the original position")
+            XCTFail("Art pixels did not match \(String(describing: moved)) with \(entrance.rawValue) entrance and \(fadeIn)s fade-in at \(editor.playhead) (player \(editor.player.currentTime().seconds))")
         }
 
+        for frame in art.editableArtFrames.reversed() {
+            editor.selectArtFrame(art, frame: frame)
+            surface.update(editor)
+            try await waitForPixels(moved: false)
+        }
         try send(.leftMouseDown, x: 0.2)
-        try await waitForPixels(moved: false)
+        try await Task.sleep(for: .milliseconds(50))
         let pausedTime = editor.player.currentTime().seconds
         try send(.leftMouseDragged, x: 0.6)
         XCTAssertEqual(try XCTUnwrap(editor.artPoseDraft).x, 0.5, accuracy: 1e-9)
@@ -104,7 +148,7 @@ final class MediaSelectionTests: XCTestCase {
         try await waitForPixels(moved: true)
         editor.selectedOverlayID = nil
         surface.update(editor)
-        try await waitForPixels(moved: false)
+        try await waitForPixels(moved: entrance == .none && fadeIn == 0 ? false : nil)
         XCTAssertNil(editor.artPoseDraft)
         editor.selectOverlay(art.id)
         surface.update(editor)
@@ -115,8 +159,29 @@ final class MediaSelectionTests: XCTestCase {
         try send(.leftMouseUp, x: 0.6)
         XCTAssertEqual(try XCTUnwrap(editor.selectedOverlay).artPose(at: 0).x, 0.5, accuracy: 1e-9)
         XCTAssertNil(editor.artPoseDraft)
+        func attachToRebuiltPreview() async throws {
+            for _ in 0..<300 {
+                if !editor.isBuilding { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertFalse(editor.isBuilding)
+            output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+            try XCTUnwrap(editor.player.currentItem).add(output)
+            editor.refreshArtPosePreview()
+        }
+        try await attachToRebuiltPreview()
+        try await waitForPixels(moved: true)
         editor.undo()
         XCTAssertEqual(editor.project, project, "The entire drag must undo in one step")
+        try await attachToRebuiltPreview()
+        try await waitForPixels(moved: false)
+        editor.seek(art.start)
+        XCTAssertFalse(editor.inspectingArtFrame)
+        try await waitForPixels(moved: entrance == .none && fadeIn == 0 ? false : nil)
+        editor.selectArtFrame(art, frame: try XCTUnwrap(art.editableArtFrames.first))
+        editor.togglePlayback()
+        XCTAssertFalse(editor.inspectingArtFrame, "Playback must restore art animations")
+        editor.player.pause()
         XCTAssertNil(editor.error)
     }
 

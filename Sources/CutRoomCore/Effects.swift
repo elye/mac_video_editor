@@ -192,12 +192,15 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                         return
                     }
                     let overlay = layer.overlay
-                    let placement = instruction.overlayPosePreview?.pose(for: overlay.id) ?? overlay.artPose(at: elapsed / overlay.duration)
+                    let previewPose = instruction.overlayPosePreview?.pose(for: overlay.id)
+                    let placement = previewPose ?? overlay.artPose(at: elapsed / overlay.duration)
                     let target = CGRect(x: placement.x * bounds.width, y: (1 - placement.y - placement.height) * bounds.height,
                                         width: placement.width * bounds.width, height: placement.height * bounds.height)
                     let local = CGRect(origin: .zero, size: target.size)
-                    var foreground = prepare(pixels, source: layer.source, at: request.compositionTime, bounds: local, transparent: true, fill: overlay.fill)
-                    let pose = overlay.gifAnimation?.pose(at: elapsed, duration: layer.source.timeRange.duration.seconds) ?? GIFAnimationPose()
+                    var foreground = prepare(pixels, source: layer.source, at: request.compositionTime, bounds: local,
+                                             transparent: true, fill: overlay.fill, skipFades: previewPose != nil)
+                    let pose = previewPose != nil ? GIFAnimationPose() :
+                        overlay.gifAnimation?.pose(at: elapsed, duration: layer.source.timeRange.duration.seconds) ?? GIFAnimationPose()
                     let rotation = CGAffineTransform(translationX: -local.midX, y: -local.midY)
                         .concatenating(CGAffineTransform(scaleX: pose.scale, y: pose.scale))
                         .concatenating(CGAffineTransform(rotationAngle: -(placement.rotation + pose.rotation) * .pi / 180))
@@ -243,7 +246,8 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
         }
     }
 
-    private func prepare(_ pixels: CIImage, source: FrameSource, at time: CMTime, bounds: CGRect, transparent: Bool = false, fill: Bool = false) -> CIImage {
+    private func prepare(_ pixels: CIImage, source: FrameSource, at time: CMTime, bounds: CGRect,
+                         transparent: Bool = false, fill: Bool = false, skipFades: Bool = false) -> CIImage {
         var image = pixels.transformed(by: source.transform)
         image = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
         if (source.clip.framingKeyframes ?? []).isEmpty {
@@ -260,6 +264,7 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
         let background = CIImage(color: transparent ? .clear : .black).cropped(to: bounds)
         image = image.composited(over: background).cropped(to: bounds)
         if let title = source.titleImage { image = title.composited(over: image) }
+        if skipFades { return image }
         let elapsed = CMTimeSubtract(time, source.timeRange.start).seconds
         let incoming = min(source.clip.fadeIn, source.timeRange.duration.seconds / 2)
         let outgoing = min(source.clip.fadeOut, source.timeRange.duration.seconds / 2)

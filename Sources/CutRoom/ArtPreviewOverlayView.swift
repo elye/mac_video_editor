@@ -17,7 +17,7 @@ final class ArtPreviewOverlayView: NSView {
               editor.previewPresentationTime >= overlay.start,
               editor.previewPresentationTime < overlay.start + overlay.duration else { return nil }
         let fraction = (editor.previewPresentationTime - overlay.start) / overlay.duration
-        return (overlay, editor.artPoseDraft ?? overlay.artPose(at: fraction))
+        return (overlay, editor.artPreviewPose ?? overlay.artPose(at: fraction))
     }
 
     private func path(_ pose: ArtPose) -> NSBezierPath {

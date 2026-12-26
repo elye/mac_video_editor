@@ -149,7 +149,7 @@ struct TimelineView: View {
             private var verticalRows: [[TimelineNavigationItem]]?
             private var verticalSelections: [Int: TimelineClipSelection] = [:]
             private var lastVerticalSelection: TimelineClipSelection?
-            private var pendingClick: (location: NSPoint, time: Double)?
+            private var pendingClick: (location: NSPoint, time: Double, seekRevision: Int)?
 
             private func resetVerticalNavigation() {
                 verticalRows = nil
@@ -216,7 +216,7 @@ struct TimelineView: View {
                     pendingClick = nil
                     if timelineActive, timelineFrame.contains(viewportPoint),
                        event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
-                        pendingClick = (location, (viewportPoint.x - timelineFrame.minX) / pixelsPerSecond)
+                        pendingClick = (location, (viewportPoint.x - timelineFrame.minX) / pixelsPerSecond, editor.seekRevision)
                     }
                     if timelineActive,
                        window.firstResponder is NSTextView || window.firstResponder is NSTextField {
@@ -245,7 +245,10 @@ struct TimelineView: View {
                     } else if event.type == .leftMouseUp {
                         pendingClick = nil
                         DispatchQueue.main.async { [weak editor] in
-                            editor?.seekTimeline(pending.time)
+                            guard let editor else { return }
+                            if editor.seekRevision != pending.seekRevision,
+                               editor.inspectingArtFrame || editor.inspectingTextFrame { return }
+                            editor.seekTimeline(pending.time)
                         }
                     }
                     return event
