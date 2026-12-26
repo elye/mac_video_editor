@@ -47,7 +47,11 @@ final class EditorStore: ObservableObject {
     @Published private(set) var selectedMediaID: UUID?
     @Published var selectedClipID: UUID?
     @Published var selectedAudioID: UUID?
-    @Published var selectedOverlayID: UUID?
+    @Published var selectedOverlayID: UUID? {
+        didSet { if selectedOverlayID != oldValue { selectedArtKeyID = nil; artPoseDraft = nil } }
+    }
+    @Published var selectedArtKeyID: UUID?
+    @Published var artPoseDraft: ArtPose?
     @Published var selectedTextID: UUID? {
         didSet { if selectedTextID != oldValue { selectedTextKeyID = nil; textPoseDraft = nil; inspectingTextFrame = false; showTextEffects = false } }
     }
@@ -152,6 +156,11 @@ final class EditorStore: ObservableObject {
         if let clip = selectedText, !clip.editableFrames.contains(where: { $0.id == selectedTextKeyID }) {
             let position = (time ?? playhead) - clip.start
             selectedTextKeyID = clip.editableFrames.min { abs($0.time - position) < abs($1.time - position) }?.id
+        }
+        if let overlay = selectedOverlay, overlay.gifAnimation != nil,
+           !overlay.editableArtFrames.contains(where: { $0.id == selectedArtKeyID }) {
+            let position = ((time ?? playhead) - overlay.start) / overlay.duration
+            selectedArtKeyID = overlay.editableArtFrames.min { abs($0.time - position) < abs($1.time - position) }?.id
         }
     }
 
@@ -529,6 +538,11 @@ final class EditorStore: ObservableObject {
 
     func setOverlayPreset(_ preset: OverlayPreset) {
         guard let id = selectedOverlayID else { return }
+        if var overlay = selectedOverlay, overlay.gifAnimation != nil, selectedArtKeyID != nil {
+            overlay.apply(preset)
+            applyArtPreset(overlay)
+            return
+        }
         lastEdit = ""
         edit("Overlay preset") { project in
             guard let index = project.overlays.firstIndex(where: { $0.id == id }) else { return }
@@ -571,6 +585,12 @@ final class EditorStore: ObservableObject {
         if selectedTextID != nil && selectedText == nil { selectedTextID = nil }
         if let clip = selectedText, !clip.editableFrames.contains(where: { $0.id == selectedTextKeyID }) {
             selectedTextKeyID = clip.editableFrames.min { abs($0.time - (playhead - clip.start)) < abs($1.time - (playhead - clip.start)) }?.id
+        }
+        if let overlay = selectedOverlay, overlay.gifAnimation != nil,
+           !overlay.editableArtFrames.contains(where: { $0.id == selectedArtKeyID }) {
+            selectedArtKeyID = overlay.editableArtFrames.min {
+                abs($0.time - (playhead - overlay.start) / overlay.duration) < abs($1.time - (playhead - overlay.start) / overlay.duration)
+            }?.id
         }
         if framingClip == nil { showFramingEditor = false; selectedFramingID = nil }
         if let from = selectedBoundaryFrom, nextClip(after: from) == nil { selectedBoundaryFrom = nil }

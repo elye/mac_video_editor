@@ -275,11 +275,15 @@ struct InspectorView: View {
         section("Placement") {
             numeric("Start", value: overlayBinding(\.start, "Overlay start"), range: 0...max(0.01, editor.project.duration), suffix: "s")
             if overlay.start >= editor.project.duration { Label("Outside video duration", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            numeric("Horizontal", value: overlayBinding(\.x, "Overlay horizontal"), range: 0...1, suffix: "x")
-            numeric("Vertical", value: overlayBinding(\.y, "Overlay vertical"), range: 0...1, suffix: "x")
-            numeric("Width", value: overlayBinding(\.width, "Overlay width"), range: 0.05...1, suffix: "x")
-            numeric("Height", value: overlayBinding(\.height, "Overlay height"), range: 0.05...1, suffix: "x")
-            numeric("Rotation", value: overlayBinding(\.rotation, "Overlay rotation"), range: -180...180, suffix: "deg")
+            if overlay.gifAnimation != nil {
+                ArtFrameControls(editor: editor, overlay: overlay)
+            } else {
+                numeric("Horizontal", value: overlayBinding(\.x, "Overlay horizontal"), range: 0...1, suffix: "x")
+                numeric("Vertical", value: overlayBinding(\.y, "Overlay vertical"), range: 0...1, suffix: "x")
+                numeric("Width", value: overlayBinding(\.width, "Overlay width"), range: 0.05...1, suffix: "x")
+                numeric("Height", value: overlayBinding(\.height, "Overlay height"), range: 0.05...1, suffix: "x")
+                numeric("Rotation", value: overlayBinding(\.rotation, "Overlay rotation"), range: -180...180, suffix: "deg")
+            }
             Toggle("Fill frame", isOn: overlayBinding(\.fill, "Overlay fill"))
             if overlay.split != .none {
                 Button("Restore Full-Frame Background") { editor.updateOverlay(\.split, .none, label: "Overlay background") }

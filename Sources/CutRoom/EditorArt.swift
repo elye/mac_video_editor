@@ -1,0 +1,85 @@
+import Foundation
+import CutRoomCore
+
+extension EditorStore {
+    func selectArtFrame(_ overlay: OverlayClip, frame: ArtKeyframe) {
+        player.pause()
+        isPlaying = false
+        setTimelineSelection(.overlay(overlay.id), at: overlay.start + frame.time * overlay.duration)
+        seek(min(overlay.start + max(0, overlay.duration - 1.0 / 600),
+                 overlay.start + frame.time * overlay.duration))
+        selectedArtKeyID = frame.id
+    }
+
+    func addArtFrame(_ overlay: OverlayClip, at time: Double) {
+        guard time.isFinite, (0...1).contains(time) else { return }
+        if let frame = overlay.editableArtFrames.first(where: { abs($0.time - time) * overlay.duration < 1.0 / 1200 }) {
+            selectArtFrame(overlay, frame: frame)
+            return
+        }
+        let frame = ArtKeyframe(time: time, pose: overlay.artPose(at: time))
+        if atomicEdit("Add art frame", { project in
+            guard let index = project.overlays.firstIndex(where: { $0.id == overlay.id }) else {
+                throw ProjectError.invalid("Art clip no longer exists.")
+            }
+            if project.overlays[index].artKeyframes?.isEmpty != false {
+                project.overlays[index].artKeyframes = overlay.editableArtFrames
+            }
+            project.overlays[index].setArtFrame(frame)
+        }), let updated = selectedOverlay { selectArtFrame(updated, frame: frame) }
+    }
+
+    func editArtFrame(_ label: String, _ change: (inout ArtKeyframe) -> Void) {
+        guard let overlay = selectedOverlay, let frame = overlay.editableArtFrames.first(where: { $0.id == selectedArtKeyID }) else { return }
+        atomicEdit(label) { project in
+            guard let index = project.overlays.firstIndex(where: { $0.id == overlay.id }) else {
+                throw ProjectError.invalid("Art clip no longer exists.")
+            }
+            if project.overlays[index].artKeyframes?.isEmpty != false {
+                project.overlays[index].artKeyframes = overlay.editableArtFrames
+            }
+            var updated = frame
+            change(&updated)
+            project.overlays[index].setArtFrame(updated)
+        }
+    }
+
+    func editArtPose(_ pose: ArtPose) {
+        editArtFrame("Edit art frame") { $0.pose = pose }
+    }
+
+    func applyArtPreset(_ preset: OverlayClip) {
+        guard let overlay = selectedOverlay, let frame = overlay.editableArtFrames.first(where: { $0.id == selectedArtKeyID }) else { return }
+        atomicEdit("Overlay preset") { project in
+            guard let index = project.overlays.firstIndex(where: { $0.id == overlay.id }) else {
+                throw ProjectError.invalid("Art clip no longer exists.")
+            }
+            if project.overlays[index].artKeyframes?.isEmpty != false {
+                project.overlays[index].artKeyframes = overlay.editableArtFrames
+            }
+            var updated = frame
+            updated.pose = preset.artPose
+            project.overlays[index].setArtFrame(updated)
+            project.overlays[index].split = preset.split
+        }
+    }
+
+    func moveArtFrame(_ overlay: OverlayClip, frame: ArtKeyframe, to time: Double) {
+        guard frame.time > 0, frame.time < 1, time > 0, time < 1 else { return }
+        selectArtFrame(overlay, frame: frame)
+        editArtFrame("Move art frame") { $0.time = time }
+        if let updated = selectedOverlay, let moved = updated.editableArtFrames.first(where: { $0.id == frame.id }) {
+            selectArtFrame(updated, frame: moved)
+        }
+    }
+
+    func removeArtFrame(_ overlay: OverlayClip, frame: ArtKeyframe) {
+        guard frame.time > 0, frame.time < 1 else { return }
+        atomicEdit("Remove art frame") { project in
+            guard let index = project.overlays.firstIndex(where: { $0.id == overlay.id }) else {
+                throw ProjectError.invalid("Art clip no longer exists.")
+            }
+            project.overlays[index].artKeyframes?.removeAll { $0.id == frame.id }
+        }
+    }
+}

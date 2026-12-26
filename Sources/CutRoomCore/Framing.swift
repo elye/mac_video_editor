@@ -593,6 +593,9 @@ extension Project {
         var right = original
         right.clip.id = UUID()
         right.start = time
+        let fraction = (time - original.start) / original.duration
+        candidate.overlays[index].rebaseArtFrames(offset: 0, scale: fraction)
+        right.rebaseArtFrames(offset: fraction, scale: 1 - fraction)
         if original.clip.isReversed {
             right.clip.sourceOut = sourceTime
             right.clip.framingKeyframes = frames.left

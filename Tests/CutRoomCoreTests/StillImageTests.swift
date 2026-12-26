@@ -6,6 +6,58 @@ import UniformTypeIdentifiers
 @testable import CutRoomCore
 
 final class StillImageTests: XCTestCase {
+    @MainActor
+    func testArtPositionFramesRenderExportPersistAndSurviveSplit() async throws {
+        let directory = try fixtureDirectory(), url = directory.appendingPathComponent("moving.png")
+        try fixture(at: url, width: 40, height: 40)
+        let media = try StillImage.importMedia(from: url)
+        var art = OverlayClip(mediaID: media.id, sourceOut: 2)
+        var animation = GIFAnimation()
+        animation.entrance = .none; animation.exit = .none
+        art.gifAnimation = animation
+        let left = ArtPose(x: 0.05, y: 0.3, width: 0.2, height: 0.2, rotation: 0)
+        let middle = ArtPose(x: 0.4, y: 0.3, width: 0.2, height: 0.2, rotation: 0)
+        let right = ArtPose(x: 0.75, y: 0.3, width: 0.2, height: 0.2, rotation: 0)
+        art.artKeyframes = [ArtKeyframe(time: 0, pose: left, arrive: .linear, depart: .linear),
+                            ArtKeyframe(time: 0.5, pose: middle, arrive: .linear, depart: .linear),
+                            ArtKeyframe(time: 1, pose: right, arrive: .linear, depart: .linear)]
+        var project = Project()
+        project.media = [media]; project.overlays = [art]
+        XCTAssertEqual(art.artPose(at: 0.25).x, 0.225, accuracy: 1e-9)
+        let settings = ExportPreset.small.settings
+        let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+        let preview = generator(bundle), movie = directory.appendingPathComponent("moving.mp4")
+        try await MovieExporter().write(bundle, to: movie, settings: settings) { _ in }
+        let exported = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        exported.requestedTimeToleranceBefore = .zero; exported.requestedTimeToleranceAfter = .zero
+        for (time, x) in [(0.2, 0.22), (1.0, 0.5), (1.8, 0.78)] {
+            let image = try await frame(preview, at: time)
+            let encoded = try await frame(exported, at: time)
+            XCTAssertGreaterThan(pixel(image, x: x, y: 0.4).prefix(3).max() ?? 0, 100)
+            XCTAssertLessThan(difference(image, encoded), 4)
+        }
+        let package = directory.appendingPathComponent("moving.cutroom")
+        try ProjectStorage.save(project, to: package)
+        XCTAssertEqual(try ProjectStorage.load(from: package).overlays, project.overlays)
+        try project.splitOverlay(art.id, at: 0.7)
+        for t in [0.0, 0.3, 0.7, 1.0, 1.8] {
+            let split = t < 0.7 ? project.overlays[0] : project.overlays[1]
+            XCTAssertEqual(split.artPose(at: (t - split.start) / split.duration).x, art.artPose(at: t / art.duration).x, accuracy: 1e-9)
+        }
+        art.artKeyframes?[0].depart = .spring
+        art.artKeyframes?[1].arrive = .spring
+        var eased = Project()
+        eased.media = [media]; eased.overlays = [art]
+        try eased.splitOverlay(art.id, at: 0.7)
+        for t in [0.2, 0.6, 0.7, 0.9] {
+            let split = t < 0.7 ? eased.overlays[0] : eased.overlays[1]
+            XCTAssertEqual(split.artPose(at: (t - split.start) / split.duration).x, art.artPose(at: t / art.duration).x, accuracy: 1e-9)
+        }
+        var invalid = project
+        invalid.overlays[0].artKeyframes?[0].pose.x = 2
+        XCTAssertThrowsError(try invalid.validate())
+    }
+
     private func fixtureDirectory() throws -> URL {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let directory = root.appendingPathComponent(".build/framing-fixtures/\(UUID().uuidString)")

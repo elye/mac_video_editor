@@ -345,6 +345,13 @@ public struct Project: Codable, Equatable, Sendable {
                             guard media.contains(where: { $0.id == overlay.clip.mediaID && $0.kind == .image }) else {
                                 throw ProjectError.invalid("A GIF layer must reference image media.")
                             }
+                            if let frames = overlay.artKeyframes {
+                                guard frames.count <= 512, Set(frames.map(\.id)).count == frames.count,
+                                      frames.allSatisfy({ $0.time.isFinite && $0.pose.valid }),
+                                      zip(frames, frames.dropFirst()).allSatisfy({ $1.time - $0.time > 1e-10 }) else {
+                                    throw ProjectError.invalid("Art frames require distinct times and valid placement (maximum 512 frames).")
+                                }
+                            }
                         }
                         guard [overlay.start, overlay.x, overlay.y, overlay.width, overlay.height, overlay.opacity, overlay.rotation].allSatisfy(\.isFinite),
                                     overlay.start >= 0, (0...1).contains(overlay.x), (0...1).contains(overlay.y),

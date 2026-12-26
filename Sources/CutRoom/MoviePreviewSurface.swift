@@ -12,6 +12,7 @@ struct MoviePreviewSurface: NSViewRepresentable {
 final class MoviePreviewHost: NSView {
     private let movie = AVPlayerView()
     private let titles = TextPreviewOverlayView()
+    private let art = ArtPreviewOverlayView()
     private var canvas = CGSize.zero
 
     override init(frame: NSRect) {
@@ -21,6 +22,7 @@ final class MoviePreviewHost: NSView {
         movie.allowsVideoFrameAnalysis = false
         addSubview(movie)
         addSubview(titles)
+        addSubview(art)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -34,6 +36,8 @@ final class MoviePreviewHost: NSView {
         }
         titles.isHidden = size == .zero
         titles.update(editor, canvas: size)
+        art.isHidden = size == .zero
+        art.update(editor)
     }
 
     override func layout() {
@@ -42,5 +46,6 @@ final class MoviePreviewHost: NSView {
         let rect = canvas == .zero ? bounds : AVMakeRect(aspectRatio: canvas, insideRect: bounds)
         movie.frame = rect
         titles.frame = rect
+        art.frame = rect
     }
 }

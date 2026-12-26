@@ -172,14 +172,15 @@ public final class FrameCompositor: NSObject, AVVideoCompositing {
                         return
                     }
                     let overlay = layer.overlay
-                    let target = CGRect(x: overlay.x * bounds.width, y: (1 - overlay.y - overlay.height) * bounds.height,
-                                        width: overlay.width * bounds.width, height: overlay.height * bounds.height)
+                    let placement = overlay.artPose(at: elapsed / overlay.duration)
+                    let target = CGRect(x: placement.x * bounds.width, y: (1 - placement.y - placement.height) * bounds.height,
+                                        width: placement.width * bounds.width, height: placement.height * bounds.height)
                     let local = CGRect(origin: .zero, size: target.size)
                     var foreground = prepare(pixels, source: layer.source, at: request.compositionTime, bounds: local, transparent: true, fill: overlay.fill)
                     let pose = overlay.gifAnimation?.pose(at: elapsed, duration: layer.source.timeRange.duration.seconds) ?? GIFAnimationPose()
                     let rotation = CGAffineTransform(translationX: -local.midX, y: -local.midY)
                         .concatenating(CGAffineTransform(scaleX: pose.scale, y: pose.scale))
-                        .concatenating(CGAffineTransform(rotationAngle: -(overlay.rotation + pose.rotation) * .pi / 180))
+                        .concatenating(CGAffineTransform(rotationAngle: -(placement.rotation + pose.rotation) * .pi / 180))
                         .concatenating(CGAffineTransform(translationX: target.midX + pose.x * (bounds.width + target.width),
                                                           y: target.midY - pose.y * (bounds.height + target.height)))
                     foreground = foreground.transformed(by: rotation)

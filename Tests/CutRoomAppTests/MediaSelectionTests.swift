@@ -10,6 +10,51 @@ import XCTest
 
 final class MediaSelectionTests: XCTestCase {
     @MainActor
+    func testArtFrameEditingRetimeAndUndo() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let editor = EditorStore(recoveryDirectory: directory)
+        defer { editor.reset(Project(), url: nil) }
+        let media = MediaItem(name: "Art", path: "/fixture.png", duration: 5, kind: .image)
+        var art = OverlayClip(mediaID: media.id, sourceOut: 4)
+        art.gifAnimation = GIFAnimation()
+        editor.edit("Art fixture") { $0.media = [media]; $0.overlays = [art] }
+        XCTAssertNil(editor.error)
+        XCTAssertEqual(editor.project.overlays.count, 1)
+        editor.selectOverlay(art.id)
+        let initial = try XCTUnwrap(editor.selectedOverlay)
+        let start = try XCTUnwrap(initial.editableArtFrames.first)
+        editor.selectArtFrame(initial, frame: start)
+        var pose = start.pose
+        pose.x = 0.1
+        editor.editArtPose(pose)
+        let changed = try XCTUnwrap(editor.selectedOverlay)
+        XCTAssertEqual(changed.artPose(at: 0).x, 0.1, accuracy: 1e-9)
+        XCTAssertEqual(changed.artPose(at: 1).x, initial.x, accuracy: 1e-9)
+        editor.addArtFrame(changed, at: 0.5)
+        let withDot = try XCTUnwrap(editor.selectedOverlay)
+        let dot = try XCTUnwrap(withDot.editableArtFrames.first { $0.time == 0.5 })
+        editor.moveArtFrame(withDot, frame: dot, to: 0.75)
+        XCTAssertEqual(editor.selectedOverlay?.editableArtFrames.first { $0.id == dot.id }?.time, 0.75)
+        editor.undo()
+        XCTAssertEqual(editor.selectedOverlay?.editableArtFrames.first { $0.id == dot.id }?.time, 0.5)
+        editor.redo()
+        let moved = try XCTUnwrap(editor.selectedOverlay)
+        editor.removeArtFrame(moved, frame: try XCTUnwrap(moved.editableArtFrames.first { $0.id == dot.id }))
+        XCTAssertFalse(try XCTUnwrap(editor.selectedOverlay).editableArtFrames.contains { $0.id == dot.id })
+        let current = try XCTUnwrap(editor.selectedOverlay)
+        let end = try XCTUnwrap(current.editableArtFrames.last)
+        editor.selectArtFrame(current, frame: end)
+        editor.setOverlayPreset(.left)
+        let preset = try XCTUnwrap(editor.selectedOverlay)
+        XCTAssertEqual(preset.split, .left)
+        XCTAssertEqual(preset.artPose(at: 1).width, 0.5)
+        XCTAssertEqual(preset.artPose(at: 0).x, 0.1, accuracy: 1e-9)
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
     func testSecondaryClipMovementAndResizingStayInsideVideo() throws {
         let editor = EditorStore()
         defer { editor.reset(Project(), url: nil) }
