@@ -3,6 +3,79 @@ import CoreImage
 @testable import CutRoomCore
 
 final class TextClipTests: XCTestCase {
+    func testContentFramingIndicatorAndLegacyDecoding() throws {
+        var title = TextClip(start: 0, duration: 4)
+        var project = Project()
+        project.textClips = [title]
+        XCTAssertFalse(title.contentFramingClip.hasVisibleFramingChanges)
+        try project.setFramingKeyframe(clipID: title.id, at: 2, transform: FramingTransform())
+        XCTAssertFalse(project.textClips[0].contentFramingClip.hasVisibleFramingChanges)
+        try project.setFramingKeyframe(clipID: title.id, at: 2, transform: FramingTransform(centerX: 0.3, zoom: 2))
+        XCTAssertTrue(project.textClips[0].contentFramingClip.hasVisibleFramingChanges)
+        title.contentFramingZoom = 1.5
+        XCTAssertTrue(title.contentFramingClip.hasVisibleFramingChanges)
+        title.contentFramingZoom = nil
+        let legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(title)) as? [String: Any])
+        XCTAssertNil(legacy["contentFramingKeyframes"])
+        let decoded = try JSONDecoder().decode(TextClip.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertFalse(decoded.contentFramingClip.hasVisibleFramingChanges)
+        XCTAssertEqual(decoded.contentFramingClip.framingTransform(at: 1), FramingTransform())
+        var oldProject = Project()
+        oldProject.textClips = [decoded]
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(oldProject)) as? [String: Any])
+        json["version"] = 21
+        let migrated = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(migrated.version, Project.currentVersion)
+        XCTAssertEqual(migrated.textClips, oldProject.textClips)
+        try migrated.validate()
+    }
+
+    func testContentFramingSplitResizeLinksAndRoundTrip() throws {
+        var project = Project()
+        let first = TextClip(start: 0, duration: 4)
+        let next = TextClip(start: 4, duration: 2)
+        project.textClips = [first, next]
+        let start = try project.setFramingKeyframe(clipID: first.id, at: 0, transform: FramingTransform(centerX: 0.25, zoom: 1.5))
+        let end = try project.setFramingKeyframe(clipID: first.id, at: 4, transform: FramingTransform(centerX: 0.75, zoom: 2, rotation: 20))
+        try project.setFramingEasing(clipID: first.id, keyframeID: start, incoming: .spring, outgoing: .spring)
+        try project.setFramingEasing(clipID: first.id, keyframeID: end, incoming: .spring, outgoing: .spring)
+        try project.linkFramingBoundary(clipID: first.id, direction: .next, useOtherTransform: false)
+        let original = project.textClips[0].contentFramingClip
+        let split = try project.textClips[0].split(at: 1.5)
+        project.textClips.insert(split, at: 1)
+        project.normalizeFramingLinks()
+        XCTAssertEqual(project.textClips.count, 3)
+        let left = project.textClips[0].contentFramingClip
+        let right = project.textClips[1].contentFramingClip
+        XCTAssertEqual(left.framingKeyframes?.last?.linkID, right.framingKeyframes?.first?.linkID)
+        XCTAssertNotNil(left.framingKeyframes?.last?.linkID)
+        XCTAssertEqual(right.framingKeyframes?.last?.linkID, project.textClips[2].contentFramingClip.framingKeyframes?.first?.linkID)
+        for time in [0.0, 0.7, 1.5, 2.2, 4.0] {
+            let actual = time < 1.5 ? left.framingTransform(at: time) : right.framingTransform(at: time - 1.5)
+            let expected = original.framingTransform(at: time)
+            XCTAssertEqual(actual.centerX, expected.centerX, accuracy: 1e-8)
+            XCTAssertEqual(actual.zoom, expected.zoom, accuracy: 1e-8)
+            XCTAssertEqual(actual.rotation, expected.rotation, accuracy: 1e-8)
+        }
+        try project.validate()
+        let reopened = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(reopened.textClips, project.textClips)
+        let copied = right.independentFramingCopy()
+        XCTAssertTrue(try XCTUnwrap(copied.framingKeyframes).allSatisfy { $0.linkID == nil })
+        let linkedID = try XCTUnwrap(right.framingKeyframes?.first?.id)
+        let changed = FramingTransform(centerX: 0.4, zoom: 2)
+        try project.updateFramingKeyframe(clipID: right.id, keyframeID: linkedID, transform: changed)
+        XCTAssertEqual(project.textClips[0].contentFramingClip.framingTransform(at: 1.5), changed)
+        var resized = project.textClips[1]
+        let before = resized.contentFramingClip.framingTransform(at: 1)
+        try resized.resize(to: resized.duration * 2)
+        XCTAssertEqual(resized.contentFramingClip.framingTransform(at: 2), before)
+        resized.text = "A longer title"
+        resized.fontName = "Helvetica"
+        XCTAssertEqual(resized.contentFramingClip.framingTransform(at: 2), before)
+        resized.resetAppearance()
+        XCTAssertFalse(resized.contentFramingClip.hasVisibleFramingChanges)
+    }
     func testClipAnimationIsIndependentOfPositionFramesAndSurvivesSplit() throws {
         var title = TextClip(start: 3, duration: 4)
         title.resetAppearance()

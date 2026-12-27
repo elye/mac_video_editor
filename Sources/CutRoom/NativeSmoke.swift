@@ -2,7 +2,9 @@ import AppKit
 import AVFoundation
 import CoreImage
 import CoreTransferable
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 import CutRoomCore
 
 @MainActor
@@ -12,11 +14,16 @@ enum NativeSmoke {
     static var inspectorEnvelopeViews: [UUID: NSView] = [:]
     static weak var cameraFrameView: NSView?
     static weak var framingRailView: NSView?
+    static weak var framingPlayButton: NSView?
+    static var framingPlaybackTime = 0.0
+    static var framingPlaybackPlaying = false
+    static var framingSourceImage: CGImage?
     static var textStrips: [UUID: NSView] = [:]
     static weak var textMenuView: NSView?
     static var textFrameRails: [UUID: NSView] = [:]
     static weak var elementInspectorTabs: NSView?
     static weak var artContentFramingButton: NSView?
+    static weak var textContentFramingButton: NSView?
     static var framingSliderViews: [String: NSView] = [:]
     static var framingPreviewImage: CGImage?
     static var framingPreviewPose: FramingTransform?
@@ -547,7 +554,7 @@ enum NativeSmoke {
         try await Task.sleep(for: .milliseconds(700))
         try await scrubFramingChecks(editor, clipID: videoClip.id)
         editor.showFramingEditor = false
-        editor.add(picture)
+        editor.add(picture, at: editor.project.duration)
         let neighbor = editor.selectedClip!
         let beforeLink = editor.project
         editor.linkFramingBoundary(videoClip.id, direction: .next, useOther: false)
@@ -558,7 +565,7 @@ enum NativeSmoke {
         let neighborStart = editor.visualClip(neighbor.id)!.framingKeyframes!.first!
         editor.setFramingKeyframe(neighbor.id, id: neighborStart.id, time: neighborStart.time, transform: FramingTransform(zoom: 1.4))
         try require(editor.visualClip(videoClip.id)!.framingKeyframes!.last!.transform.zoom == 1.4, "Previous link propagates in reverse")
-        editor.add(picture)
+        editor.add(picture, at: editor.project.duration)
         let tail = editor.selectedClip!
         editor.linkFramingBoundary(neighbor.id, direction: .next, useOther: false)
         try require(editor.project.linkedFramingNeighbor(clipID: neighbor.id, direction: .previous)?.id == videoClip.id && editor.project.linkedFramingNeighbor(clipID: neighbor.id, direction: .next)?.id == tail.id, "Previous and next links have independent directional state")
@@ -667,6 +674,49 @@ enum NativeSmoke {
         print("LIVE FRAMING PASS: pan/zoom/rotation sliders update rendered pixels before release; rotation handle quarter-turn; atomic undo/redo")
     }
 
+    private static func framingPlaybackChecks(_ editor: EditorStore, checkEnd: Bool = false, checkSource: Bool = false) async throws {
+        for _ in 0..<80 where framingPlayButton?.window == nil || framingPreviewPose == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard let button = framingPlayButton, let window = button.window, let beforePose = framingPreviewPose else {
+            throw ProjectError.invalid("Framing playback controls are missing")
+        }
+        let project = editor.project
+        let source = framingSourceImage?.dataProvider?.data as Data?
+        let location = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        func clickPlay() async throws {
+            try await mouse(window, type: .leftMouseDown, at: location)
+            try await mouse(window, type: .leftMouseUp, at: location)
+        }
+        try await clickPlay()
+        try await Task.sleep(for: .milliseconds(500))
+        try require(framingPlaybackPlaying && framingPlaybackTime > 0.2 && framingPreviewPose != beforePose,
+                    "Framing playback advances the cursor and preview")
+        if checkSource {
+            try require(source != nil && framingSourceImage?.dataProvider?.data as Data? != source,
+                        "Framing playback advances the source image")
+        }
+        try require(editor.project == project && !editor.isPlaying, "Framing playback does not edit the project or play the movie")
+        try await clickPlay()
+        try await Task.sleep(for: .milliseconds(100))
+        let paused = framingPlaybackTime, pausedPose = framingPreviewPose
+        try await Task.sleep(for: .milliseconds(200))
+        try require(!framingPlaybackPlaying && abs(framingPlaybackTime - paused) < 0.001 && framingPreviewPose == pausedPose,
+                    "Framing playback pauses at the current position")
+        if checkEnd {
+            try await clickPlay()
+            for _ in 0..<100 where framingPlaybackPlaying { try await Task.sleep(for: .milliseconds(50)) }
+            guard let clip = editor.framingClip else { throw ProjectError.invalid("Framing clip missing") }
+            try require(!framingPlaybackPlaying && abs(framingPlaybackTime - clip.duration) < 0.001,
+                        "Framing playback stops at the clip end")
+            try await clickPlay()
+            try await Task.sleep(for: .milliseconds(200))
+            try require(framingPlaybackPlaying && framingPlaybackTime < clip.duration / 2,
+                        "Framing playback restarts after the end")
+            try await clickPlay()
+        }
+    }
+
     private static func scrubFramingChecks(_ editor: EditorStore, clipID: UUID) async throws {
         guard let rail = framingRailView, let window = rail.window else { throw ProjectError.invalid("Framing scrub rail is missing") }
         window.makeKeyAndOrderFront(nil)
@@ -680,7 +730,8 @@ enum NativeSmoke {
             try await mouse(window, type: .leftMouseDragged, at: location)
             try await Task.sleep(for: .milliseconds(500))
             let expected = clip.framingTransform(at: clip.sourceIn + fraction * (clip.sourceOut - clip.sourceIn))
-            try require(editor.selectedFramingID == nil && abs((framingPreviewPose?.zoom ?? 0) - expected.zoom) < 0.001, "Scrubbing shows the interpolated camera immediately")
+            try require(editor.selectedFramingID == nil && abs((framingPreviewPose?.zoom ?? 0) - expected.zoom) < 0.001,
+                        "Scrubbing shows the interpolated camera immediately (expected \(expected.zoom), actual \(framingPreviewPose?.zoom.description ?? "missing"), selection \(String(describing: editor.selectedFramingID)))")
             let pixels = try framingPreviewPixels()
             if let previous { try require(pixels != previous, "Scrubbing changes rendered picture/video pixels") }
             previous = pixels
@@ -983,6 +1034,19 @@ enum NativeSmoke {
             await editor.importURLs([source])
             guard let media = editor.project.media.last else { throw ProjectError.invalid("Import did not add media") }
             editor.add(media)
+            if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_FRAMING_PLAYBACK_ONLY"] == "1" {
+                try await ready(editor)
+                guard let clip = editor.selectedClip else { throw ProjectError.invalid("Video playback fixture missing") }
+                editor.openFramingEditor()
+                try require(editor.setFramingKeyframe(clip.id, time: clip.sourceOut, transform: FramingTransform(zoom: 2)) != nil,
+                            "Video framing playback fixture has an animated end")
+                try await Task.sleep(for: .milliseconds(700))
+                try await framingPlaybackChecks(editor, checkSource: true)
+                editor.showFramingEditor = false
+                print("NATIVE SMOKE PASS: video framing playback")
+                fflush(stdout)
+                exit(0)
+            }
             if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_MOVEMENT_ONLY"] == "1" {
                 try await ready(editor)
                 try await timelineMovementChecks(editor)
@@ -1216,20 +1280,36 @@ enum NativeSmoke {
 
     private static func timelineMovementChecks(_ editor: EditorStore) async throws {
         let original = editor.project
+        let playbackOnly = ProcessInfo.processInfo.environment["CUTROOM_SMOKE_ELEMENT_PLAYBACK_ONLY"] == "1"
         guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32,
                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                             isPlanar: false, colorSpaceName: .deviceRGB,
                                             bytesPerRow: 128, bitsPerPixel: 32) else {
             throw ProjectError.invalid("Cannot create Art movement fixture")
         }
-        for y in 0..<32 {
-            for x in 0..<32 { bitmap.setColor(NSColor(deviceRed: 1, green: 0, blue: 1, alpha: 1), atX: x, y: y) }
+        let picture = directory.appendingPathComponent("Movement-\(UUID().uuidString).\(playbackOnly ? "gif" : "png")")
+        if playbackOnly {
+            guard let destination = CGImageDestinationCreateWithURL(picture as CFURL, UTType.gif.identifier as CFString, 2, nil) else {
+                throw ProjectError.invalid("Cannot create Art movement fixture")
+            }
+            for (color, delay) in [(NSColor(deviceRed: 1, green: 0, blue: 1, alpha: 1), 0.25),
+                                   (NSColor(deviceRed: 0, green: 1, blue: 0, alpha: 1), 1.0)] {
+                for y in 0..<32 {
+                    for x in 0..<32 { bitmap.setColor(color, atX: x, y: y) }
+                }
+                guard let frame = bitmap.cgImage else { throw ProjectError.invalid("Cannot render Art movement fixture") }
+                CGImageDestinationAddImage(destination, frame, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary)
+            }
+            guard CGImageDestinationFinalize(destination) else { throw ProjectError.invalid("Cannot encode Art movement fixture") }
+        } else {
+            for y in 0..<32 {
+                for x in 0..<32 { bitmap.setColor(NSColor(deviceRed: 1, green: 0, blue: 1, alpha: 1), atX: x, y: y) }
+            }
+            guard let png = bitmap.representation(using: .png, properties: [:]) else {
+                throw ProjectError.invalid("Cannot encode Art movement fixture")
+            }
+            try png.write(to: picture)
         }
-        guard let png = bitmap.representation(using: .png, properties: [:]) else {
-            throw ProjectError.invalid("Cannot encode Art movement fixture")
-        }
-        let picture = directory.appendingPathComponent("Movement-\(UUID().uuidString).png")
-        try png.write(to: picture)
         await editor.importArtURLs([picture], at: 1)
         guard var art = editor.selectedOverlay else { throw ProjectError.invalid("Art movement fixture missing") }
         art.clip.sourceOut = art.clip.sourceIn + 2
@@ -1276,9 +1356,42 @@ enum NativeSmoke {
         try await mouse(inspectorWindow, type: .leftMouseUp, at: framingPoint)
         try require(editor.showFramingEditor && editor.framingClip?.id == art.id,
                     "Advanced content framing opens the selected Art editor")
+        if playbackOnly {
+            guard let artEnd = editor.framingClip?.framingKeyframes?.last else { throw ProjectError.invalid("Art framing endpoints missing") }
+            editor.setFramingKeyframe(art.id, id: artEnd.id, time: artEnd.time, transform: FramingTransform(zoom: 2))
+            try await framingPlaybackChecks(editor, checkSource: true)
+            editor.undo()
+        }
         editor.showFramingEditor = false
         editor.undo()
         try require(editor.project == beforeFraming, "Opening content framing remains undoable")
+        try await ready(editor)
+        editor.selectText(text.id)
+        editor.elementInspectorTab = .animation
+        for _ in 0..<50 where textContentFramingButton?.window == nil { try await Task.sleep(for: .milliseconds(50)) }
+        guard let textFramingButton = textContentFramingButton, let textWindow = textFramingButton.window else {
+            throw ProjectError.invalid("Text content framing is missing from Animation")
+        }
+        textFramingButton.scrollToVisible(textFramingButton.bounds)
+        try await Task.sleep(for: .milliseconds(150))
+        let textPoint = textFramingButton.convert(CGPoint(x: textFramingButton.bounds.midX, y: textFramingButton.bounds.midY), to: nil)
+        try await mouse(textWindow, type: .leftMouseDown, at: textPoint)
+        try await mouse(textWindow, type: .leftMouseUp, at: textPoint)
+        try require(editor.showFramingEditor && editor.framingClip?.id == text.id, "Text content framing opens its editor")
+        guard let textEnd = editor.framingClip?.framingKeyframes?.last else { throw ProjectError.invalid("Text framing endpoints missing") }
+        let edited = editor.setFramingKeyframe(text.id, id: textEnd.id, time: textEnd.time, transform: FramingTransform(zoom: 2))
+        try require(edited != nil && editor.framingClip?.hasVisibleFramingChanges == true, "Text framing edit activates the indicator")
+        if playbackOnly { try await framingPlaybackChecks(editor, checkEnd: true) }
+        editor.undo()
+        try require(editor.framingClip?.hasVisibleFramingChanges == false, "Undo clears the text framing indicator")
+        editor.showFramingEditor = false
+        editor.undo()
+        try require(editor.project == beforeFraming, "Undo restores text framing")
+        if playbackOnly {
+            print("NATIVE SMOKE PASS: Art and Text framing playback")
+            fflush(stdout)
+            exit(0)
+        }
         try await ready(editor)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 500),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)

@@ -93,12 +93,12 @@ public struct GIFAnimationPose: Equatable, Sendable {
 }
 
 /// Immutable decoded frames shared by composition instructions, never decoded during rendering.
-struct AnimatedGIF: Sendable {
+public struct AnimatedGIF: Sendable {
     let frames: [CIImage]
     let ends: [Double]
     let duration: Double
 
-    init(url: URL) throws {
+    public init(url: URL) throws {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               CGImageSourceGetType(source) as String? == UTType.gif.identifier,
               CGImageSourceGetCount(source) > 0 else {
@@ -136,7 +136,7 @@ struct AnimatedGIF: Sendable {
         duration = elapsed
     }
 
-    func frame(at time: Double) -> CIImage {
+    public func frame(at time: Double) -> CIImage {
         let remainder = max(0, time).truncatingRemainder(dividingBy: duration)
         let local = duration - remainder < 1e-9 ? 0 : remainder
         var low = 0, high = ends.count - 1

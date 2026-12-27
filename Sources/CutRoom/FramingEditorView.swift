@@ -11,6 +11,9 @@ struct FramingEditorView: View {
     @State private var imageError: String?
     @State private var cursor = 0.0
     @State private var draft: FramingTransform?
+    @State private var playing = false
+    @State private var animatedGIF: AnimatedGIF?
+    private static let imageContext = CIContext()
 
     private var clip: Clip? { editor.visualClip(clipID) }
     private var points: [FramingKeyframe] {
@@ -20,9 +23,17 @@ struct FramingEditorView: View {
     private var selected: FramingKeyframe? { points.first { $0.id == editor.selectedFramingID } }
     private var sourceTime: Double { selected?.time ?? clip?.sourceTime(atClipTime: cursor) ?? 0 }
     private var pose: FramingTransform { draft ?? selected?.transform ?? clip?.framingTransform(at: sourceTime) ?? FramingTransform() }
+    private var textClip: TextClip? { editor.project.textClips.first { $0.id == clipID } }
+    private var previewAspect: Double {
+        if textClip != nil, let image { return Double(image.width) / Double(image.height) }
+        return editor.framingAspect(clipID)
+    }
     private var imageKey: String {
+        if let text = textClip {
+            return "\(text.id):\(text.text):\(text.fontName):\(text.size):\(text.color):\(editor.project.format)"
+        }
         if let clip, editor.media(clip.mediaID)?.kind == .image { return clip.mediaID.uuidString }
-        return "\(clip?.mediaID.uuidString ?? "")-\(sourceTime)"
+        return "\(clip?.mediaID.uuidString ?? "")-\(playing ? "playing" : String(sourceTime))"
     }
 
     var body: some View {
@@ -42,7 +53,8 @@ struct FramingEditorView: View {
                             if let image {
                                 VStack(spacing: 8) {
                                     Text("Live framing preview").font(.caption).foregroundStyle(.secondary)
-                                    FramingPreview(image: image, pose: pose, aspect: editor.framingAspect(clipID), fill: editor.framingFill(clipID))
+                                    FramingPreview(image: image, pose: pose, aspect: previewAspect, fill: editor.framingFill(clipID),
+                                                   background: textClip == nil ? .black : CIColor(red: 0.3, green: 0.3, blue: 0.3))
                                     Text("Scrub or drag a control to see the result before releasing.").font(.caption2).foregroundStyle(.secondary)
                                 }.frame(width: 160)
                             }
@@ -50,16 +62,33 @@ struct FramingEditorView: View {
                         Text("Drag the frame to pan, a corner to zoom, or the round handle above it to rotate. Areas outside the image show the background.")
                             .font(.caption).foregroundStyle(.secondary)
                         HStack {
+                            Button(action: togglePlayback) {
+                                Image(systemName: playing ? "pause.fill" : "play.fill")
+                            }
+                            .accessibilityLabel(playing ? "Pause framing preview" : "Play framing preview")
+                            .help(playing ? "Pause framing preview" : "Play framing preview")
+                            .background {
+                                if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
+                                    FramingControlProbe {
+                                        NativeSmoke.framingPlayButton = $0
+                                        NativeSmoke.framingPlaybackTime = cursor
+                                        NativeSmoke.framingPlaybackPlaying = playing
+                                        NativeSmoke.framingSourceImage = image
+                                    }.allowsHitTesting(false)
+                                }
+                            }
                             Text(timecode(cursor)).monospacedDigit().frame(width: 72)
                             FramingTimeRail(editor: editor, clip: clip, cursor: cursor, select: { point in
+                                stopPlayback()
                                 editor.selectedFramingID = point.id
                                 cursor = clip.clipTime(atSourceTime: point.time)
                                 editor.seekFraming(clipID, sourceTime: point.time)
                             }, seek: { seconds in
+                                stopPlayback()
                                 cursor = seconds
                                 editor.selectedFramingID = nil
                                 editor.seekFraming(clipID, sourceTime: clip.sourceTime(atClipTime: seconds))
-                            })
+                            }, beginDragging: stopPlayback)
                             Text(timecode(clip.duration)).monospacedDigit()
                         }.font(.caption)
                         HStack {
@@ -90,15 +119,34 @@ struct FramingEditorView: View {
             cursor = clip.clipTime(atSourceTime: time)
             editor.seekFraming(clipID, sourceTime: time)
         }
+        .onChange(of: sourceTime) { _, time in
+            if let animatedGIF { showGIFFrame(animatedGIF, at: time) }
+        }
+        .onDisappear { stopPlayback() }
+        .task(id: playing) {
+            guard playing else { return }
+            let startTime = ProcessInfo.processInfo.systemUptime
+            let startCursor = cursor
+            while !Task.isCancelled, playing, let clip {
+                cursor = min(clip.duration, startCursor + ProcessInfo.processInfo.systemUptime - startTime)
+                if cursor >= clip.duration {
+                    stopPlayback()
+                    break
+                }
+                do { try await Task.sleep(for: .milliseconds(33)) }
+                catch is CancellationError { break }
+                catch { imageError = error.localizedDescription; stopPlayback(); break }
+            }
+        }
         .task(id: imageKey) { await loadImage() }
     }
 
     private var cameraCanvas: some View {
         GeometryReader { geometry in
             ZStack {
-                Color.black.opacity(0.7)
+                (textClip == nil ? Color.black.opacity(0.7) : Color(white: 0.3))
                 if let image {
-                    let aspect = editor.framingAspect(clipID)
+                    let aspect = previewAspect
                     let fill = editor.framingFill(clipID)
                     let source = CGSize(width: image.width, height: image.height)
                     let unitScale = fill ? max(aspect / source.width, 1 / source.height) : min(aspect / source.width, 1 / source.height)
@@ -126,6 +174,7 @@ struct FramingEditorView: View {
             HStack(spacing: 8) {
                 ForEach(points) { point in
                     Button {
+                        stopPlayback()
                         editor.selectedFramingID = point.id
                         if let clip { cursor = clip.clipTime(atSourceTime: point.time) }
                         editor.seekFraming(clipID, sourceTime: point.time)
@@ -147,7 +196,8 @@ struct FramingEditorView: View {
     @ViewBuilder
     private func controls(_ clip: Clip) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(editor.media(clip.mediaID)?.name ?? "Clip").font(.headline).lineLimit(2)
+            Text(textClip.map { $0.text.isEmpty ? "Untitled text" : $0.text } ?? editor.media(clip.mediaID)?.name ?? "Clip")
+                .font(.headline).lineLimit(2)
             if let point = selected {
                 Text(abs(point.time - (clip.isReversed ? clip.sourceOut : clip.sourceIn)) < 0.000001 ? "Start frame" : (abs(point.time - (clip.isReversed ? clip.sourceIn : clip.sourceOut)) < 0.000001 ? "End frame" : "Intermediate frame"))
                     .font(.subheadline).foregroundStyle(studioAccent)
@@ -179,7 +229,7 @@ struct FramingEditorView: View {
                 editor.resetFraming(clipID)
                 editor.showFramingEditor = false
             }
-            Text("Changes apply immediately. Close this panel to play the movie. Undo restores edits, including linked frames.").font(.caption).foregroundStyle(.secondary)
+            Text("Play previews content framing only. Close this panel to play the full movie. Undo restores edits, including linked frames.").font(.caption).foregroundStyle(.secondary)
         }.id(selected?.id)
     }
 
@@ -202,33 +252,89 @@ struct FramingEditorView: View {
     }
 
     private func addFrame() {
+        stopPlayback()
         guard let clip else { return }
         let time = clip.sourceTime(atClipTime: cursor)
         editor.selectedFramingID = editor.setFramingKeyframe(clipID, time: time, transform: clip.framingTransform(at: time))
     }
 
     private func selectBoundary(at time: Double) {
+        stopPlayback()
         guard let clip else { return }
         editor.selectedFramingID = editor.setFramingKeyframe(clipID, time: time, transform: clip.framingTransform(at: time))
         cursor = clip.clipTime(atSourceTime: time)
         editor.seekFraming(clipID, sourceTime: time)
     }
 
+    private func togglePlayback() {
+        guard let clip else { return }
+        if playing {
+            stopPlayback()
+        } else {
+            if cursor >= clip.duration { cursor = 0 }
+            draft = nil
+            editor.selectedFramingID = nil
+            playing = true
+        }
+    }
+
+    private func stopPlayback() {
+        guard playing else { return }
+        playing = false
+        if let clip { editor.seekFraming(clipID, sourceTime: clip.sourceTime(atClipTime: cursor)) }
+    }
+
+    private func showGIFFrame(_ gif: AnimatedGIF, at time: Double) {
+        let frame = gif.frame(at: time)
+        if let rendered = Self.imageContext.createCGImage(frame, from: frame.extent) {
+            image = rendered
+            imageError = nil
+        } else {
+            image = nil
+            imageError = "Cannot render the GIF frame."
+        }
+    }
+
     private func loadImage() async {
-        guard let clip, let media = editor.media(clip.mediaID) else { return }
+        guard let clip else { return }
         imageError = nil
+        animatedGIF = nil
         do {
             let cgImage: CGImage
-            if media.kind == .image {
+            if let text = textClip {
+                let canvas = CGSize(width: editor.project.format.width, height: editor.project.format.height)
+                let content = try TextLayerRenderer().contentImage(for: text, canvas: canvas)
+                guard let rendered = Self.imageContext.createCGImage(content, from: content.extent) else {
+                    throw ProjectError.invalid("Cannot render text for content framing.")
+                }
+                cgImage = rendered
+            } else if let media = editor.media(clip.mediaID), media.kind == .image {
+                if editor.project.overlays.contains(where: { $0.id == clipID && $0.gifAnimation != nil }),
+                   StillImage.isGIF(URL(fileURLWithPath: media.path)) {
+                    let gif = try await Task.detached { try AnimatedGIF(url: URL(fileURLWithPath: media.path)) }.value
+                    try Task.checkCancellation()
+                    animatedGIF = gif
+                    showGIFFrame(gif, at: sourceTime)
+                    return
+                }
                 cgImage = try await Task.detached { try StillImage.load(from: URL(fileURLWithPath: media.path), maximumDimension: 1600) }.value
-            } else {
+            } else if let media = editor.media(clip.mediaID) {
                 let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: media.path)))
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 1600, height: 1600)
                 generator.requestedTimeToleranceBefore = .zero
                 generator.requestedTimeToleranceAfter = .zero
-                let time = min(max(0, media.duration - 1.0 / 600), max(0, sourceTime))
-                cgImage = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+                repeat {
+                    let time = min(max(0, media.duration - 1.0 / 600), max(0, sourceTime))
+                    let frame = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+                    try Task.checkCancellation()
+                    image = frame
+                    if !playing { return }
+                    try await Task.sleep(for: .milliseconds(33))
+                } while !Task.isCancelled
+                return
+            } else {
+                throw ProjectError.invalid("The framing source is no longer available.")
             }
             try Task.checkCancellation()
             image = cgImage

@@ -15,6 +15,7 @@ struct FramingTimeRail: View {
     let select: (FramingKeyframe) -> Void
     var seek: ((Double) -> Void)?
     var selectBoundary: ((Double) -> Void)?
+    var beginDragging: (() -> Void)?
     @State private var draggingID: UUID?
     @State private var draggingTime: Double?
 
@@ -69,6 +70,7 @@ struct FramingTimeRail: View {
                         .gesture(DragGesture(minimumDistance: 0)
                             .onChanged { value in
                                 guard abs(value.translation.width) > 3, let range = moveRange(point) else { return }
+                                if draggingID == nil { beginDragging?() }
                                 draggingID = point.id
                                 let clipTime = clip.clipTime(atSourceTime: point.time) + value.translation.width / max(1, width) * clip.duration
                                 let sourceTime = clip.sourceTime(atClipTime: clipTime)
@@ -86,6 +88,7 @@ struct FramingTimeRail: View {
                         .accessibilityAction { select(point) }
                         .accessibilityAdjustableAction { direction in
                             guard let range = moveRange(point) else { return }
+                            beginDragging?()
                             let clipTime = clip.clipTime(atSourceTime: point.time) + (direction == .increment ? 0.1 : -0.1)
                             editor.moveFramingPoint(clip.id, keyframeID: point.id,
                                                     time: min(range.upperBound, max(range.lowerBound, clip.sourceTime(atClipTime: clipTime))))

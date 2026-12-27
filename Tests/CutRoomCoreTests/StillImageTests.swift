@@ -7,6 +7,45 @@ import UniformTypeIdentifiers
 
 final class StillImageTests: XCTestCase {
     @MainActor
+    func testTextContentFramingRendersInPreviewExportAndReopenedProject() async throws {
+        let directory = try fixtureDirectory()
+        var title = TextClip(start: 0, duration: 3)
+        title.text = "FRAMING TEST"; title.size = 0.2
+        title.resetAppearance()
+        var animation = GIFAnimation.noEffects
+        animation.entrance = .fade; animation.entranceDuration = 0.5
+        title.clipAnimation = animation
+        var project = Project()
+        project.textClips = [title]
+        try project.setFramingKeyframe(clipID: title.id, at: 0, transform: FramingTransform())
+        try project.setFramingKeyframe(clipID: title.id, at: 3, transform: FramingTransform(centerX: 0.25, zoom: 2, rotation: 20))
+        let settings = ExportPreset.small.settings
+        let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+        let preview = generator(bundle)
+        let movie = directory.appendingPathComponent("text-framing.mp4")
+        try await MovieExporter().write(bundle, to: movie, settings: settings) { _ in }
+        let exported = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        exported.requestedTimeToleranceBefore = .zero
+        exported.requestedTimeToleranceAfter = .zero
+        for time in [0.2, 1.0, 2.4] {
+            let live = try await frame(preview, at: time)
+            let encoded = try await frame(exported, at: time)
+            XCTAssertLessThan(difference(live, encoded), 4)
+        }
+        let framed = try await frame(preview, at: 2.4)
+        var unframed = project
+        unframed.textClips[0].contentFramingKeyframes = nil
+        let baseline = try await frame(generator(try await CompositionBuilder.build(unframed, exportSettings: settings)), at: 2.4)
+        XCTAssertGreaterThan(difference(framed, baseline), 0.05)
+        let package = directory.appendingPathComponent("framed-text.cutroom")
+        try ProjectStorage.save(project, to: package)
+        let reopened = try ProjectStorage.load(from: package)
+        XCTAssertEqual(reopened.textClips, project.textClips)
+        let restored = try await frame(generator(try await CompositionBuilder.build(reopened, exportSettings: settings)), at: 2.4)
+        XCTAssertLessThan(difference(framed, restored), 1)
+    }
+
+    @MainActor
     func testTextClipAnimationRendersInPreviewExportAndReopenedProject() async throws {
         let directory = try fixtureDirectory()
         var title = TextClip(start: 0, duration: 3)

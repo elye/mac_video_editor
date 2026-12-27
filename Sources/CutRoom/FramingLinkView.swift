@@ -47,7 +47,10 @@ struct FramingLinkView: View {
         let artwork = art ? editor.project.artNeighbor(clipID, direction: direction) : nil
         let name = title.map { $0.text.isEmpty ? "Untitled text" : $0.text }
             ?? artwork.map { editor.media($0.clip.mediaID)?.name ?? "Art" }
-            ?? neighbor.map { editor.media($0.mediaID)?.name ?? "Clip" }
+            ?? neighbor.map { other in
+                editor.project.textClips.first(where: { $0.id == other.id }).map { $0.text.isEmpty ? "Untitled text" : $0.text }
+                    ?? editor.media(other.mediaID)?.name ?? "Clip"
+            }
         let linked: Bool
         if text {
             linked = title.map { previous ? $0.linkedNextTextID == clipID : editor.selectedText?.linkedNextTextID == $0.id } ?? false

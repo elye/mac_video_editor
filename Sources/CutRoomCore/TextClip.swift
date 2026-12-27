@@ -224,6 +224,8 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
     public var keyframes: [TextKeyframe] = []
     public var linkedNextTextID: UUID?
     public var clipAnimation: GIFAnimation?
+    public var contentFramingKeyframes: [FramingKeyframe]?
+    public var contentFramingZoom: Double?
     private var pairEndpoints: Bool?
 
     // At a split retain the neighboring interpolation/effect spans, not a second entrance.
@@ -244,6 +246,14 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
     }
 
     public var end: Double { start + duration }
+
+    public var contentFramingClip: Clip {
+        var clip = Clip(mediaID: id, sourceOut: duration)
+        clip.id = id
+        clip.framingKeyframes = contentFramingKeyframes
+        clip.zoom = contentFramingZoom ?? 1
+        return clip
+    }
 
     // Only materialize missing endpoints on edit: inserting them into an existing
     // motion path on load would change the timing of old effects and eased splits.
@@ -280,6 +290,8 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         pairEndpoints = nil
         animation = .none
         clipAnimation = nil
+        contentFramingKeyframes = nil
+        contentFramingZoom = nil
         x = 0.5; y = 0.5; rotation = 0; zoom = 1; size = 0.08; color = .white; fontName = Self.defaultFontName
         keyframes = [TextKeyframe(time: 0, pose: TextPose()), TextKeyframe(time: duration, pose: TextPose())]
     }
@@ -413,6 +425,8 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         keyframes = try c.decodeIfPresent([TextKeyframe].self, forKey: .keyframes) ?? []
         linkedNextTextID = try c.decodeIfPresent(UUID.self, forKey: .linkedNextTextID)
         clipAnimation = try c.decodeIfPresent(GIFAnimation.self, forKey: .clipAnimation)
+        contentFramingKeyframes = try c.decodeIfPresent([FramingKeyframe].self, forKey: .contentFramingKeyframes)
+        contentFramingZoom = try c.decodeIfPresent(Double.self, forKey: .contentFramingZoom)
         pairEndpoints = try c.decodeIfPresent(Bool.self, forKey: .pairEndpoints)
         continuation = try c.decodeIfPresent(Continuation.self, forKey: .continuation)
     }
@@ -568,6 +582,11 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         }
         var copy = self
         copy.keyframes = scaled(keyframes)
+        copy.contentFramingKeyframes = contentFramingKeyframes?.map {
+            var frame = $0
+            frame.time = frame.time == duration ? newDuration : frame.time * factor
+            return frame
+        }
         if let c = continuation {
             copy.continuation = Continuation(lead: c.lead * factor, tail: c.tail * factor,
                                              before: scaled(c.before), after: scaled(c.after))
@@ -584,6 +603,15 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         let oldDuration = duration
         var right = self
         right.id = UUID()
+        if contentFramingKeyframes?.isEmpty == false {
+            let framing = contentFramingClip.splitFraming(at: cut)
+            contentFramingKeyframes = framing.left
+            right.contentFramingKeyframes = framing.right?.map {
+                var frame = $0
+                frame.time -= cut
+                return frame
+            }
+        }
         right.start += cut
         right.duration -= cut
         func shifted(_ keys: [TextKeyframe]) -> [TextKeyframe] {
@@ -619,6 +647,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
             }
         }
         guard TextPose(x: x, y: y, zoom: zoom, rotation: rotation).valid,
+              (1...3).contains(contentFramingZoom ?? 1),
               keys.count <= 256, Set(keys.map(\.id)).count == keys.count,
               keys.allSatisfy({ $0.time.isFinite && $0.pose.valid && [$0.enterDuration, $0.exitDuration].compactMap { $0 }.allSatisfy { (0...Self.maximumEnd).contains($0) } }),
               zip(keys, keys.dropFirst()).allSatisfy({ $0.time < $1.time }),

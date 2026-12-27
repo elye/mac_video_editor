@@ -10,6 +10,69 @@ import XCTest
 
 final class MediaSelectionTests: XCTestCase {
     @MainActor
+    func testFramingSeekUsesReversedClipTime() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MediaItem(name: "Video", path: directory.appendingPathComponent("video.mov").path, duration: 10, kind: .video)
+        var clip = Clip(mediaID: media.id, sourceOut: 10)
+        clip.sourceIn = 2; clip.speed = 2; clip.isReversed = true
+        var project = Project()
+        project.media = [media]; project.clips = [clip]
+        let editor = EditorStore(recoveryDirectory: directory)
+        defer { editor.reset(Project(), url: nil) }
+        editor.reset(project, url: nil)
+        editor.seekFraming(clip.id, sourceTime: 9)
+        XCTAssertEqual(editor.playhead, 0.5, accuracy: 1e-9)
+    }
+
+    @MainActor
+    func testTextContentFramingEditorUndoDuplicateAndLivePreview() throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var title = TextClip(start: 0, duration: 3)
+        title.text = "FRAMING TEST"; title.size = 0.2
+        title.resetAppearance()
+        var project = Project()
+        project.textClips = [title]
+        let editor = EditorStore(recoveryDirectory: directory)
+        defer { editor.reset(Project(), url: nil) }
+        editor.reset(project, url: nil)
+        editor.selectText(title.id, at: 0.2)
+        editor.openFramingEditor()
+        XCTAssertTrue(editor.showFramingEditor)
+        XCTAssertFalse(try XCTUnwrap(editor.framingClip).hasVisibleFramingChanges)
+        let end = try XCTUnwrap(editor.framingClip?.framingKeyframes?.last)
+        let transform = FramingTransform(centerX: 0.2, zoom: 2, rotation: 20)
+        XCTAssertNotNil(editor.setFramingKeyframe(title.id, id: end.id, time: end.time, transform: transform))
+        XCTAssertTrue(try XCTUnwrap(editor.framingClip).hasVisibleFramingChanges)
+        editor.undo()
+        XCTAssertFalse(try XCTUnwrap(editor.framingClip).hasVisibleFramingChanges)
+        editor.redo()
+        XCTAssertTrue(try XCTUnwrap(editor.framingClip).hasVisibleFramingChanges)
+
+        let overlay = TextPreviewOverlayView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        editor.seek(0.2)
+        overlay.update(editor, canvas: CGSize(width: 640, height: 360))
+        let first = try XCTUnwrap(overlay.displayedImage?.dataProvider?.data) as Data
+        editor.seek(2.4)
+        overlay.update(editor, canvas: CGSize(width: 640, height: 360))
+        let second = try XCTUnwrap(overlay.displayedImage?.dataProvider?.data) as Data
+        XCTAssertNotEqual(first, second, "Content framing must animate even when the outer text pose is unchanged")
+
+        editor.duplicateText(title.id)
+        let copy = try XCTUnwrap(editor.project.textClips.last)
+        XCTAssertNotEqual(copy.id, title.id)
+        let originalFrames = try XCTUnwrap(editor.project.textClips.first?.contentFramingKeyframes)
+        let copiedFrames = try XCTUnwrap(copy.contentFramingKeyframes)
+        XCTAssertTrue(Set(originalFrames.map(\.id)).isDisjoint(with: Set(copiedFrames.map(\.id))))
+        XCTAssertEqual(copy.contentFramingClip.framingTransform(at: 2), editor.project.textClips[0].contentFramingClip.framingTransform(at: 2))
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
     func testClearingLegacyArtFadesKeepsAnimationAndSupportsUndo() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

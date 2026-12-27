@@ -156,7 +156,7 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public static let currentVersion = 21
+    public static let currentVersion = 22
     public var version = Self.currentVersion
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape

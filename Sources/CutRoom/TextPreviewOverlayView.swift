@@ -26,6 +26,7 @@ final class TextPreviewOverlayView: NSView {
     private struct Signature: Equatable {
         var titles: [UUID]
         var poses: [TextPresentation]
+        var contentFraming: [FramingTransform]
         var tracks: [UUID]
         var cues: [UUID]
         var rasterScale: CGFloat
@@ -92,7 +93,9 @@ final class TextPreviewOverlayView: NSView {
             clip.presentation(at: time - clip.start, poseOverride: override?.id == clip.id ? override?.pose : nil)
         }
         let scale = min(1, bounds.width * (window?.backingScaleFactor ?? 1) / canvas.width)
-        let next = Signature(titles: active.map(\.id), poses: poses, tracks: lines.map(\.trackID),
+        let next = Signature(titles: active.map(\.id), poses: poses,
+                             contentFraming: active.map { $0.contentFramingClip.framingTransform(at: time - $0.start) },
+                             tracks: lines.map(\.trackID),
                              cues: lines.map(\.cue.id), rasterScale: scale)
         if signature != next {
             do {

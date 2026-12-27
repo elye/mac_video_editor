@@ -54,7 +54,11 @@ struct InspectorView: View {
             }.padding(.horizontal, 16).frame(height: 42)
             if showsElementTabs {
                 Picker("Element settings", selection: $editor.elementInspectorTab) {
-                    ForEach(ElementInspectorTab.allCases, id: \.self) { tab in Text(tab.rawValue).tag(tab) }
+                    ForEach(ElementInspectorTab.allCases, id: \.self) { tab in
+                        Text(tab.rawValue + (tab == .animation && hasActiveContentFraming ? " •" : ""))
+                            .accessibilityLabel(tab == .animation && hasActiveContentFraming ? "Animation, content framing active" : tab.rawValue)
+                            .tag(tab)
+                    }
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 .accessibilityIdentifier("element-inspector-tabs")
@@ -98,6 +102,11 @@ struct InspectorView: View {
         if let overlay = editor.selectedOverlay { return overlay.gifAnimation == nil ? TimelinePalette.overlay : TimelinePalette.art }
         if editor.selectedText != nil { return TimelinePalette.text }
         return nil
+    }
+
+    private var hasActiveContentFraming: Bool {
+        if let overlay = editor.selectedOverlay, overlay.gifAnimation != nil { return overlay.clip.hasVisibleFramingChanges }
+        return editor.selectedText?.contentFramingClip.hasVisibleFramingChanges ?? false
     }
 
     private var projectSettings: some View {
@@ -227,6 +236,9 @@ struct InspectorView: View {
                     editor.setTextClipAnimation($0, label: $1)
                 }
             }
+            advancedContentFraming(clip: clip.contentFramingClip, sourceZoom: Binding(
+                get: { editor.selectedText?.contentFramingZoom ?? 1 },
+                set: { editor.updateText(clip.id, \.contentFramingZoom, $0 == 1 ? nil : $0, label: "Text content zoom") }))
         }
     }
 
@@ -396,19 +408,26 @@ struct InspectorView: View {
                 guard editor.selectedOverlayID == overlay.id, editor.selectedOverlay?.gifAnimation != nil else { return }
                 editor.updateOverlay(\.gifAnimation, Optional($0), label: $1)
             }
-            section("Advanced Content Framing") {
-                Text("Pan, zoom and rotate the source inside the Art frame.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if (overlay.clip.framingKeyframes ?? []).isEmpty {
-                    numeric("Source zoom", value: overlayBinding(\.clip.zoom, "Overlay zoom"), range: 1...3, suffix: "x")
-                }
-                Button { editor.openFramingEditor() } label: { Label("Edit Pan, Zoom & Rotation…", systemImage: "viewfinder") }
-                    .background {
-                        if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
-                            FramingControlProbe { NativeSmoke.artContentFramingButton = $0 }.allowsHitTesting(false)
-                        }
-                    }
+            advancedContentFraming(clip: overlay.clip, sourceZoom: overlayBinding(\.clip.zoom, "Overlay zoom"), isArt: true)
+        }
+    }
+
+    private func advancedContentFraming(clip: Clip, sourceZoom: Binding<Double>, isArt: Bool = false) -> some View {
+        section("Advanced Content Framing" + (clip.hasVisibleFramingChanges ? " • Active" : "")) {
+            Text("Pan, zoom and rotate the content inside its frame.")
+                .font(.caption).foregroundStyle(.secondary)
+            if (clip.framingKeyframes ?? []).isEmpty {
+                numeric("Source zoom", value: sourceZoom, range: 1...3, suffix: "x")
             }
+            Button { editor.openFramingEditor() } label: { Label("Edit Pan, Zoom & Rotation…", systemImage: "viewfinder") }
+                .background {
+                    if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
+                        FramingControlProbe {
+                            if isArt { NativeSmoke.artContentFramingButton = $0 }
+                            else { NativeSmoke.textContentFramingButton = $0 }
+                        }.allowsHitTesting(false)
+                    }
+                }
         }
     }
 

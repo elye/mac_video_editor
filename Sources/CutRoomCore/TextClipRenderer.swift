@@ -66,6 +66,12 @@ final class TextClipRenderer {
                 kCIInputMaskImageKey: mask.cropped(to: bounds)
             ])
         }
+        let contentFraming = clip.contentFramingClip.framingTransform(at: time - clip.start)
+        if contentFraming != FramingTransform() {
+            let bounds = glyphs.extent
+            let padded = visibleGlyphs.composited(over: CIImage(color: .clear).cropped(to: bounds)).cropped(to: bounds)
+            visibleGlyphs = FramingRenderer.apply(contentFraming, to: padded, bounds: bounds).cropped(to: bounds)
+        }
         let image = visibleGlyphs.transformed(by: transform)
         guard presentation.opacity < 1 else { return image }
         return image.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: presentation.opacity)])
@@ -137,6 +143,11 @@ public final class TextLayerRenderer {
     public func bounds(for clip: TextClip, canvas: CGSize) throws -> CGSize {
         try checkCanvas(canvas)
         return try titles.glyphs(for: clip, canvas: canvas).extent.size
+    }
+
+    public func contentImage(for clip: TextClip, canvas: CGSize) throws -> CIImage {
+        try checkCanvas(canvas)
+        return try titles.glyphs(for: clip, canvas: canvas)
     }
 
     public func image(for project: Project, at time: Double, canvas: CGSize) throws -> CIImage? {

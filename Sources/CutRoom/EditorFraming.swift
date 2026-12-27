@@ -2,14 +2,15 @@ import Foundation
 import CutRoomCore
 
 extension EditorStore {
-    var framingClip: Clip? { selectedClip ?? selectedOverlay?.clip }
+    var framingClip: Clip? { selectedClip ?? selectedOverlay?.clip ?? selectedText?.contentFramingClip }
 
     func visualClip(_ id: UUID) -> Clip? {
         project.clips.first { $0.id == id } ?? project.overlays.first { $0.id == id }?.clip
+            ?? project.textClips.first { $0.id == id }?.contentFramingClip
     }
 
     func visualStart(_ id: UUID) -> Double {
-        project.overlays.first { $0.id == id }?.start ?? project.start(of: id)
+        project.overlays.first { $0.id == id }?.start ?? project.textClips.first { $0.id == id }?.start ?? project.start(of: id)
     }
 
     func framingAspect(_ id: UUID) -> Double {
@@ -42,7 +43,7 @@ extension EditorStore {
         player.pause()
         isPlaying = false
         let endInset = min(1.0 / 30, clip.duration / 2)
-        let position = visualStart(clipID) + min(max(0, (sourceTime - clip.sourceIn) / clip.speed), clip.duration - endInset)
+        let position = visualStart(clipID) + min(max(0, clip.clipTime(atSourceTime: sourceTime)), clip.duration - endInset)
         if sourceName != nil { rebuild() }
         seek(position)
     }

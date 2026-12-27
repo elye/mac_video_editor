@@ -148,6 +148,22 @@ public struct FramingKeyframe: Identifiable, Codable, Equatable, Sendable {
 }
 
 extension Clip {
+    public var hasVisibleFramingChanges: Bool {
+        let points = (framingKeyframes ?? []).sorted { $0.time < $1.time }
+        guard !points.isEmpty else { return zoom != 1 }
+        let neutral = FramingTransform()
+        if framingTransform(at: sourceIn) != neutral || framingTransform(at: sourceOut) != neutral ||
+            points.contains(where: { $0.time > sourceIn && $0.time < sourceOut && $0.transform != neutral }) {
+            return true
+        }
+        return zip(points, points.dropFirst()).contains { left, right in
+            guard left.time < sourceOut, right.time > sourceIn,
+                  let slice = left.outgoingTimingSlice, slice.matches(left.transform, right.transform),
+                  let spring = slice.springSegment else { return false }
+            return spring.start != neutral || spring.end != neutral
+        }
+    }
+
     /// Actual stored keys within the visible range, including floating-point endpoint roundoff.
     public var visibleFramingKeyframes: [FramingKeyframe] {
         (framingKeyframes ?? []).filter {
@@ -260,10 +276,19 @@ extension Clip {
 }
 
 extension Project {
+    private var ambiguousFramingIDs: Set<UUID> {
+        Set((clips + overlays.map(\.clip)).map(\.id)).intersection(textClips.map(\.id))
+    }
+
+    private var allFramingClips: [Clip] {
+        let ambiguous = ambiguousFramingIDs
+        return clips + overlays.map(\.clip) + textClips.filter { !ambiguous.contains($0.id) }.map(\.contentFramingClip)
+    }
+
     private var framingLanes: [[Clip]] {
         [clips, overlays.enumerated().sorted {
             $0.element.start == $1.element.start ? $0.offset < $1.offset : $0.element.start < $1.element.start
-        }.map { $0.element.clip }]
+        }.map { $0.element.clip }] + TextClip.timelineRows(textClips).map { $0.map(\.contentFramingClip) }
     }
 
     /// Neighbors are lane-local: main array order, or stable overlay start-time order.
@@ -288,7 +313,7 @@ extension Project {
 
     /// Opening-project migration only. Regular edits should call normalizeFramingLinks instead.
     public mutating func simplifyFraming() {
-        for var clip in clips + overlays.map(\.clip) {
+        for var clip in allFramingClips {
             for index in (clip.framingKeyframes ?? []).indices where clip.framingKeyframes![index].outgoingCurve != nil {
                 clip.framingKeyframes![index].outgoingCurve = nil
                 clip.framingKeyframes![index].outgoingTimingSlice = nil
@@ -311,7 +336,7 @@ extension Project {
                 retained[right.id, default: [:]][start.id] = link
             }
         }
-        for var clip in clips + overlays.map(\.clip) {
+        for var clip in allFramingClips {
             for index in (clip.framingKeyframes ?? []).indices {
                 clip.framingKeyframes![index].linkID = retained[clip.id]?[clip.framingKeyframes![index].id]
             }
@@ -326,6 +351,7 @@ extension Project {
         guard var neighbor = candidate.framingNeighbor(clipID: clipID, direction: direction) else {
             throw ProjectError.invalid("There is no neighboring clip in this lane to link.")
         }
+        _ = try candidate.visualClip(neighbor.id)
         func materialize(_ target: inout Clip, direction: FramingLinkDirection) -> UUID {
             if (target.framingKeyframes ?? []).isEmpty {
                 let pose = target.framingTransform(at: target.sourceIn)
@@ -348,7 +374,7 @@ extension Project {
 
     /// Number of other frames sharing this transform, independent of stale single-member IDs.
     public func framingLinkPeerCount(clipID: UUID, keyframeID: UUID) -> Int {
-        let visual = clips + overlays.map(\.clip)
+        let visual = allFramingClips
         guard let clip = visual.first(where: { $0.id == clipID }),
               let point = clip.framingKeyframes?.first(where: { $0.id == keyframeID }), let link = point.linkID else { return 0 }
         return visual.reduce(0) { count, target in
@@ -360,7 +386,7 @@ extension Project {
 
     /// Use after removing clips directly from either lane; surviving poses and times are unchanged.
     public mutating func removeOrphanedFramingLinks() {
-        let visual = clips + overlays.map(\.clip)
+        let visual = allFramingClips
         var counts: [UUID: Int] = [:]
         for clip in visual {
             for point in clip.framingKeyframes ?? [] {
@@ -378,8 +404,12 @@ extension Project {
     }
 
     private func visualClip(_ id: UUID) throws -> Clip {
-        guard let clip = clips.first(where: { $0.id == id }) ?? overlays.first(where: { $0.id == id })?.clip else {
-            throw ProjectError.invalid("Select a picture or video clip to edit framing.")
+        guard !ambiguousFramingIDs.contains(id) else {
+            throw ProjectError.invalid("Cannot edit framing because a text clip and a visual clip share an identifier.")
+        }
+        guard let clip = clips.first(where: { $0.id == id }) ?? overlays.first(where: { $0.id == id })?.clip
+                ?? textClips.first(where: { $0.id == id })?.contentFramingClip else {
+            throw ProjectError.invalid("Select a picture, video, or text clip to edit framing.")
         }
         return clip
     }
@@ -387,6 +417,10 @@ extension Project {
     private mutating func replaceVisualClip(_ clip: Clip) {
         if let index = clips.firstIndex(where: { $0.id == clip.id }) { clips[index] = clip }
         else if let index = overlays.firstIndex(where: { $0.id == clip.id }) { overlays[index].clip = clip }
+        else if let index = textClips.firstIndex(where: { $0.id == clip.id }) {
+            textClips[index].contentFramingKeyframes = clip.framingKeyframes
+            textClips[index].contentFramingZoom = clip.zoom == 1 ? nil : clip.zoom
+        }
     }
 
     @discardableResult
@@ -433,7 +467,7 @@ extension Project {
         candidate.normalizeFramingLinks()
         let link = (try candidate.visualClip(clipID)).framingKeyframes?.first { $0.id == keyframeID }?.linkID ?? UUID()
         let pose = useOtherTransform ? otherPoint.transform : point.transform
-        for var target in candidate.clips + candidate.overlays.map(\.clip) {
+        for var target in candidate.allFramingClips {
             for index in (target.framingKeyframes ?? []).indices {
                 let key = target.framingKeyframes![index]
                 if (target.id == clipID && key.id == keyframeID)
@@ -479,7 +513,7 @@ extension Project {
         guard let point = clip.framingKeyframes?.first(where: { $0.id == keyframeID }) else {
             throw ProjectError.invalid("Select a framing keyframe to edit.")
         }
-        for var target in candidate.clips + candidate.overlays.map(\.clip) {
+        for var target in candidate.allFramingClips {
             for index in (target.framingKeyframes ?? []).indices {
                 let key = target.framingKeyframes![index]
                 if (target.id == clipID && key.id == keyframeID) || (point.linkID != nil && key.linkID == point.linkID) {
@@ -634,12 +668,21 @@ extension Project {
 
     func validateFraming() throws {
         var links: [UUID: FramingTransform] = [:]
-        for clip in clips + overlays.map(\.clip) {
+        let ambiguous = ambiguousFramingIDs
+        if textClips.contains(where: {
+            ambiguous.contains($0.id) && ($0.contentFramingKeyframes?.isEmpty == false || ($0.contentFramingZoom ?? 1) != 1)
+        }) {
+            throw ProjectError.invalid("Text and visual clips with content framing must have distinct identifiers.")
+        }
+        let sources = (clips + overlays.map(\.clip)).map { ($0, false) }
+            + textClips.map { ($0.contentFramingClip, true) }
+        for (clip, isText) in sources {
             let points = (clip.framingKeyframes ?? []).sorted { $0.time < $1.time }
             let item = media.first { $0.id == clip.mediaID }
             guard points.count <= 512, Set(points.map(\.id)).count == points.count,
                   points.allSatisfy({ $0.time.isFinite && $0.time >= 0 && $0.transform.isValid
-                      && (item?.kind == .image || $0.time <= (item?.duration ?? 0) + 0.01) }),
+                      && (isText ? $0.time <= clip.duration + 0.01
+                          : item?.kind == .image || $0.time <= (item?.duration ?? 0) + 0.01) }),
                   zip(points, points.dropFirst()).allSatisfy({ $1.time - $0.time > 1e-9 }) else {
                 throw ProjectError.invalid("Framing needs distinct finite source times, centers from 0 to 1, zoom from 1 to 8, and rotation from −180 to 180 degrees (maximum 512 frames).")
             }

@@ -53,6 +53,7 @@ extension EditorStore {
 
     func duplicateText(_ id: UUID) {
         guard var copy = project.textClips.first(where: { $0.id == id }) else { return }
+        copy.contentFramingKeyframes = copy.contentFramingClip.independentFramingCopy().framingKeyframes
         copy.id = UUID()
         copy.linkedNextTextID = nil
         if atomicEdit("Duplicate text", { $0.textClips.append(copy) }) { selectText(copy.id) }

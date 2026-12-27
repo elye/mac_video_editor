@@ -2,6 +2,23 @@ import XCTest
 @testable import CutRoomCore
 
 final class FramingTests: XCTestCase {
+    func testLegacyTextIdentifierCollisionDoesNotReplaceVisualClip() throws {
+        var project = project()
+        var title = TextClip(start: 0, duration: 2)
+        title.id = project.clips[0].id
+        let other = TextClip(start: 2, duration: 2)
+        project.textClips = [title, other]
+        try project.setFramingKeyframe(clipID: other.id, at: 1, transform: .init(zoom: 2))
+        let visual = project.clips[0]
+        project.normalizeFramingLinks()
+        project.simplifyFraming()
+        XCTAssertEqual(project.clips[0], visual)
+        try project.validate()
+        XCTAssertThrowsError(try project.setFramingKeyframe(clipID: title.id, at: 0, transform: .init(zoom: 2)))
+        XCTAssertThrowsError(try project.linkFramingBoundary(clipID: other.id, direction: .previous, useOtherTransform: false))
+        XCTAssertEqual(project.clips[0], visual)
+    }
+
     func project(kind: MediaKind = .image) -> Project {
         var project = Project()
         let media = MediaItem(name: "Fixture", path: "fixture.png", duration: 10, kind: kind)
