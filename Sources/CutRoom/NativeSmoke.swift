@@ -1034,6 +1034,32 @@ enum NativeSmoke {
             await editor.importURLs([source])
             guard let media = editor.project.media.last else { throw ProjectError.invalid("Import did not add media") }
             editor.add(media)
+            if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_INSPECTOR_VOLUME_ONLY"] == "1" {
+                let audioURL = directory.appendingPathComponent("Inspector-audio-\(UUID().uuidString).wav")
+                guard let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1),
+                      let samples = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 264600) else {
+                    throw ProjectError.invalid("Cannot create inspector audio fixture")
+                }
+                samples.frameLength = samples.frameCapacity
+                do {
+                    let file = try AVAudioFile(forWriting: audioURL, settings: format.settings)
+                    try file.write(from: samples)
+                }
+                await editor.importURLs([audioURL])
+                guard let audio = editor.project.media.last, audio.kind == .audio else {
+                    throw ProjectError.invalid("Inspector audio import failed")
+                }
+                editor.edit("Inspector audio fixture") { $0.audio = [AudioClip(mediaID: audio.id, sourceOut: audio.duration)] }
+                try await ready(editor)
+                guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) else {
+                    throw ProjectError.invalid("Inspector volume smoke window missing")
+                }
+                window.setContentSize(NSSize(width: 1440, height: 900))
+                try await musicInspectorRangeChecks(editor, window: window)
+                print("NATIVE SMOKE PASS: inspector volume endpoint and line dragging")
+                fflush(stdout)
+                exit(0)
+            }
             if ProcessInfo.processInfo.environment["CUTROOM_SMOKE_FRAMING_PLAYBACK_ONLY"] == "1" {
                 try await ready(editor)
                 guard let clip = editor.selectedClip else { throw ProjectError.invalid("Video playback fixture missing") }
@@ -1272,10 +1298,48 @@ enum NativeSmoke {
         editor.redo()
         try require(editor.project == edited, "Inspector point insertion has exact redo")
         try capture(window, to: directory.appendingPathComponent("music-inspector-range.png"))
+        editor.edit("Restore envelope before dragging") { $0 = fixture }
+        try await ready(editor)
+        try await Task.sleep(for: .milliseconds(250))
+        let line = CGPoint(x: frame.midX, y: frame.minY + frame.height / 2)
+        let raised = CGPoint(x: line.x, y: line.y + (frame.height - 14) / 4)
+        try await mouse(window, type: .leftMouseDown, at: line)
+        try await mouse(window, type: .leftMouseDragged, at: raised)
+        try require(editor.project == fixture, "Inspector line previews until release")
+        try await mouse(window, type: .leftMouseUp, at: raised)
+        try require(editor.project.audio[0].volumePoints?.count == 2 &&
+                    editor.project.audio[0].volumePoints!.allSatisfy { abs($0.gain - 1.5) < 0.02 },
+                    "Inspector line drag shifts existing point levels without insertion")
+        let shifted = editor.project
+        editor.undo()
+        try require(editor.project == fixture, "Inspector line drag has one undo")
+        editor.redo()
+        try require(editor.project == shifted, "Inspector line drag has exact redo")
+        try await Task.sleep(for: .milliseconds(250))
+        try await mouse(window, type: .leftMouseDown, at: raised)
+        try await mouse(window, type: .leftMouseDragged, at: line)
+        try await mouse(window, type: .leftMouseUp, at: line)
+        try require(editor.project.audio[0].volumePoints?.count == 2 &&
+                    editor.project.audio[0].volumePoints!.allSatisfy { abs($0.gain - 1) < 0.02 },
+                    "Dragging the inspector line down lowers all point levels")
+        editor.undo()
+        try require(editor.project == shifted, "Consecutive line drags have separate undo entries")
+        try await Task.sleep(for: .milliseconds(250))
+        let endpoint = CGPoint(x: frame.maxX - 7, y: raised.y)
+        try await mouse(window, type: .leftMouseDown, at: endpoint)
+        try await mouse(window, type: .leftMouseUp, at: endpoint)
+        try require(editor.project.audio[0].volumePoints?.count == 3 &&
+                    editor.project.audio[0].volumePoints!.contains { abs($0.time - 3) < 0.01 },
+                    "Clicking the visible end dot materializes its volume point")
+        try require(editor.project.audio[0].sourceOut == 6 &&
+                    editor.project.audio[0].volumePoints?.last == shifted.audio[0].volumePoints?.last,
+                    "Visible end editing preserves the full source and offscreen endpoint")
+        editor.undo()
+        try require(editor.project == shifted, "End dot insertion has one undo")
         editor.edit("Restore music inspector fixture") { $0 = original }
         editor.selectAudio(original.audio[0].id)
         try await ready(editor)
-        print("MUSIC INSPECTOR RANGE PASS: mouse insertion uses visible range with delayed/trimmed music; source and offscreen points preserved; undo/redo")
+        print("MUSIC INSPECTOR RANGE PASS: visible end dot, line dragging, mouse insertion with delayed/trimmed music; source and offscreen points preserved; undo/redo")
     }
 
     private static func timelineMovementChecks(_ editor: EditorStore) async throws {

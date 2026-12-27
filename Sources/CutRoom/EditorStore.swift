@@ -852,6 +852,11 @@ final class EditorStore: ObservableObject {
 
     func beginVolumeGesture() { lastEdit = "" }
 
+    func setVolumeEnvelope(_ points: [VolumePoint]) {
+        beginVolumeGesture()
+        updateEnvelopePoints(points, label: "Shift volume envelope")
+    }
+
     func setSelectedVolume(_ value: Double) {
         if selectedAudio != nil { updateAudio(\.volume, value, label: "Audio volume") }
         else if selectedOverlay != nil { updateOverlay(\.clip.volume, value, label: "Overlay volume") }

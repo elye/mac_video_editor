@@ -10,6 +10,100 @@ import XCTest
 
 final class MediaSelectionTests: XCTestCase {
     @MainActor
+    func testInspectorVolumeEndpointsCoverVisibleRangeAndRounding() throws {
+        var audio = AudioClip(mediaID: UUID(), sourceOut: 6)
+        audio.sourceIn = 1
+        audio.start = 1
+        audio.volumePoints = [VolumePoint(time: 1, gain: 0.5), VolumePoint(time: 6, gain: 1.5)]
+        let visible = audio.timelineEnvelope(projectDuration: 3)
+        XCTAssertEqual(visible.sourceOut, 3)
+        XCTAssertEqual(visible.missingVolumeEndpointTimes, [3])
+        XCTAssertEqual(visible.envelopeGain(at: 3), 0.9, accuracy: 1e-9)
+        XCTAssertEqual(visible.visibleVolumePoints.map(\.time), [1])
+        XCTAssertEqual(audio.volumePoints?.last?.time, 6)
+        var rounded = visible
+        rounded.volumePoints?.append(VolumePoint(time: 3 + 0.0001, gain: 0.9))
+        XCTAssertTrue(rounded.missingVolumeEndpointTimes.isEmpty)
+        XCTAssertEqual(rounded.visibleVolumePoints.count, 2)
+        rounded.volumePoints = nil
+        XCTAssertEqual(rounded.missingVolumeEndpointTimes, [1, 3])
+    }
+
+    @MainActor
+    func testInspectorVolumeLineShiftPreservesShapeBoundsAndUndo() throws {
+        let editor = EditorStore(recoveryDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { editor.reset(Project(), url: nil) }
+        let media = MediaItem(name: "Audio", path: "/fixture.wav", duration: 6, kind: .audio)
+        var audio = AudioClip(mediaID: media.id, sourceOut: 6)
+        audio.sourceIn = 1
+        audio.volumePoints = [
+            VolumePoint(time: 0, gain: 0.2),
+            VolumePoint(time: 1, gain: 0.5),
+            VolumePoint(time: 3, gain: 1),
+            VolumePoint(time: 6, gain: 1.5)
+        ]
+        editor.edit("Envelope fixture") { $0.media = [media]; $0.audio = [audio] }
+        editor.selectAudio(audio.id)
+        let original = editor.project
+        let raised = audio.shiftedVolumePoints(by: 1)
+        for (old, new) in zip(try XCTUnwrap(audio.volumePoints), raised) {
+            XCTAssertEqual(new.id, old.id)
+            XCTAssertEqual(new.time, old.time)
+            XCTAssertEqual(new.gain, old.gain + 0.5, accuracy: 1e-9)
+        }
+        editor.setVolumeEnvelope(raised)
+        XCTAssertEqual(editor.project.audio[0].volume, audio.volume)
+        XCTAssertEqual(editor.project.audio[0].volumePoints, raised)
+        let changed = editor.project
+        editor.undo()
+        XCTAssertEqual(editor.project, original)
+        editor.redo()
+        XCTAssertEqual(editor.project, changed)
+        let lowered = audio.shiftedVolumePoints(by: -1)
+        for (old, new) in zip(try XCTUnwrap(audio.volumePoints), lowered) {
+            XCTAssertEqual(new.gain, old.gain - 0.2, accuracy: 1e-9)
+        }
+        audio.volumePoints = nil
+        let neutralShift = audio.shiftedVolumePoints(by: -0.25)
+        XCTAssertEqual(neutralShift.map(\.time), [1, 6])
+        XCTAssertEqual(neutralShift.map(\.gain), [0.75, 0.75])
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
+    func testInspectorVolumeEndDotIsRenderedWithoutStoredEndpoint() throws {
+        _ = NSApplication.shared
+        let editor = EditorStore(recoveryDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { editor.reset(Project(), url: nil) }
+        var audio = AudioClip(mediaID: UUID(), sourceOut: 6)
+        audio.volumePoints = [VolumePoint(time: 0, gain: 1), VolumePoint(time: 6, gain: 1)]
+        let visible = audio.timelineEnvelope(projectDuration: 3)
+        let host = NSHostingView(rootView: VolumeEnvelopeView(editor: editor, clip: visible)
+            .frame(width: 300, height: 250, alignment: .top)
+            .background(Color.black).preferredColorScheme(.dark))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 250),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        var accentPixels = 0
+        let scale = Double(bitmap.pixelsWide) / 300
+        // Beyond the line's right edge, only the endpoint dot contributes accent pixels.
+        for x in Int(294 * scale)..<Int(298 * scale) {
+            for y in 0..<Int(130 * scale) {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                if color.greenComponent > 0.5 && color.greenComponent > color.redComponent * 1.2 {
+                    accentPixels += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(accentPixels, 10, "The visible end needs a dot even when the source endpoint is offscreen")
+    }
+
+    @MainActor
     func testApplyToAllFramesDefaultsAndAddingFramesSwitchesToSingleEditing() throws {
         let editor = EditorStore(recoveryDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         defer { editor.reset(Project(), url: nil) }

@@ -6,6 +6,8 @@ struct VolumeEnvelopeView: View {
     let clip: AudioClip
     @State private var selectedID: UUID?
     @State private var draft: VolumePoint?
+    @State private var draftPoints: [VolumePoint]?
+    @GestureState private var draggingLine = false
 
     private var visualClip: Clip? {
         if let clip = editor.selectedClip, clip.id == self.clip.id { return clip }
@@ -16,6 +18,7 @@ struct VolumeEnvelopeView: View {
 
     private var displayedClip: AudioClip {
         var result = clip
+        if let draftPoints { result.volumePoints = draftPoints }
         if let draft, let index = result.volumePoints?.firstIndex(where: { $0.id == draft.id }) {
             result.volumePoints?[index] = draft
         }
@@ -23,7 +26,7 @@ struct VolumeEnvelopeView: View {
     }
 
     private var selected: VolumePoint? {
-        (clip.volumePoints ?? []).first { $0.id == selectedID && $0.time >= clip.sourceIn && $0.time <= clip.sourceOut }
+        clip.visibleVolumePoints.first { $0.id == selectedID }
     }
 
     var body: some View {
@@ -55,8 +58,7 @@ struct VolumeEnvelopeView: View {
                     ZStack(alignment: .topLeading) {
                         Rectangle().fill(Color.black.opacity(0.25))
                             .gesture(SpatialTapGesture().onEnded { value in
-                                let point = point(at: value.location, size: size)
-                                selectedID = editor.setVolumePoint(time: point.time, gain: point.gain)
+                                addPoint(at: value.location, size: size)
                             })
                         Path { path in
                             for fraction in [0.0, 0.5, 1.0] {
@@ -65,21 +67,51 @@ struct VolumeEnvelopeView: View {
                                 path.addLine(to: CGPoint(x: size.width - 7, y: vertical))
                             }
                         }.stroke(Color.white.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [3, 3])).allowsHitTesting(false)
-                        Path { path in
-                            let times = [clip.sourceIn] + (displayedClip.volumePoints ?? []).filter { $0.time > clip.sourceIn && $0.time < clip.sourceOut }.map(\.time).sorted() + [clip.sourceOut]
-                            for (index, time) in times.enumerated() {
-                                let position = location(time: time, gain: displayedClip.envelopeGain(at: time), size: size)
-                                if index == 0 { path.move(to: position) } else { path.addLine(to: position) }
-                            }
-                        }.stroke(studioAccent, lineWidth: 2).allowsHitTesting(false)
-                        ForEach((displayedClip.volumePoints ?? []).filter { $0.time >= clip.sourceIn && $0.time <= clip.sourceOut }) { point in
+                        curve(size: size).stroke(studioAccent, lineWidth: 2).allowsHitTesting(false)
+                        curve(size: size).stroke(Color.white.opacity(0.001), lineWidth: 12)
+                            .simultaneousGesture(SpatialTapGesture().onEnded { value in
+                                addPoint(at: value.location, size: size)
+                            })
+                            .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("volume-envelope"))
+                                .updating($draggingLine) { _, active, _ in active = true }
+                                .onChanged { value in
+                                    guard let envelope = editor.selectedEnvelope else { return }
+                                    draftPoints = envelope.shiftedVolumePoints(by: -Double(value.translation.height) * 2 / max(1, size.height - 14))
+                                }
+                                .onEnded { _ in
+                                    if let draftPoints { editor.setVolumeEnvelope(draftPoints) }
+                                    draftPoints = nil
+                                })
+                        ForEach(displayedClip.visibleVolumePoints) { point in
                             handle(point, size: size)
                         }
+                        ForEach(displayedClip.missingVolumeEndpointTimes, id: \.self) { time in
+                            handle(VolumePoint(time: time, gain: displayedClip.envelopeGain(at: time)), size: size, stored: false)
+                        }
                     }.coordinateSpace(name: "volume-envelope")
-                        .help("Click to add a volume point. Drag a point to change its time and level.")
+                        .onChange(of: draggingLine) { _, active in
+                            if !active { draftPoints = nil }
+                        }
+                        .onDisappear { draftPoints = nil; draft = nil }
+                        .help("Click to add a volume point. Drag a point to change its time and level. Drag the line up or down to shift the entire envelope.")
     }
 
-    private func handle(_ point: VolumePoint, size: CGSize) -> some View {
+    private func addPoint(at location: CGPoint, size: CGSize) {
+        let point = point(at: location, size: size)
+        selectedID = editor.setVolumePoint(time: point.time, gain: point.gain)
+    }
+
+    private func curve(size: CGSize) -> Path {
+        Path { path in
+            let times = [clip.sourceIn] + (displayedClip.volumePoints ?? []).filter { $0.time > clip.sourceIn && $0.time < clip.sourceOut }.map(\.time).sorted() + [clip.sourceOut]
+            for (index, time) in times.enumerated() {
+                let position = location(time: time, gain: displayedClip.envelopeGain(at: time), size: size)
+                if index == 0 { path.move(to: position) } else { path.addLine(to: position) }
+            }
+        }
+    }
+
+    private func handle(_ point: VolumePoint, size: CGSize, stored: Bool = true) -> some View {
                             Circle().fill(selectedID == point.id ? Color.yellow : studioAccent)
                                 .frame(width: 12, height: 12)
                                 .contentShape(Circle())
@@ -96,12 +128,16 @@ struct VolumeEnvelopeView: View {
                                         changed.time = min(upper, max(lower, changed.time))
                                         draft = changed
                                     }.onEnded { _ in
-                                        if let draft { editor.setVolumePoint(draft.id, time: draft.time, gain: draft.gain) }
+                                        if let draft {
+                                            selectedID = editor.setVolumePoint(stored ? draft.id : nil, time: draft.time, gain: draft.gain)
+                                        }
                                         draft = nil
                                     })
                                 .accessibilityLabel(Text("Volume point at \(isReversed ? clip.sourceOut - point.time : point.time - clip.sourceIn, specifier: "%.2f") seconds, \(point.gain * 100, specifier: "%.0f") percent"))
                                 .accessibilityAddTraits(.isButton)
-                                .accessibilityAction { selectedID = point.id }
+                                .accessibilityAction {
+                                    selectedID = stored ? point.id : editor.setVolumePoint(time: point.time, gain: point.gain)
+                                }
     }
 
     @ViewBuilder
@@ -155,7 +191,33 @@ struct VolumeEnvelopeView: View {
 
     private func location(time: Double, gain: Double, size: CGSize) -> CGPoint {
         let progress = isReversed ? (clip.sourceOut - time) / max(0.0001, clip.duration) : (time - clip.sourceIn) / max(0.0001, clip.duration)
-        return CGPoint(x: 7 + progress * (size.width - 14), y: 7 + (1 - gain / 2) * (size.height - 14))
+        return CGPoint(x: 7 + min(1, max(0, progress)) * (size.width - 14), y: 7 + (1 - gain / 2) * (size.height - 14))
+    }
+}
+
+extension AudioClip {
+    var visibleVolumePoints: [VolumePoint] {
+        (volumePoints ?? []).filter { $0.time >= sourceIn - 1.0 / 1200 && $0.time <= sourceOut + 1.0 / 1200 }
+    }
+
+    var missingVolumeEndpointTimes: [Double] {
+        [sourceIn, sourceOut].filter { time in
+            !visibleVolumePoints.contains { abs($0.time - time) < 1.0 / 1200 }
+        }
+    }
+
+    func shiftedVolumePoints(by requestedOffset: Double) -> [VolumePoint] {
+        let points = (volumePoints ?? []).isEmpty
+            ? [VolumePoint(time: sourceIn, gain: 1), VolumePoint(time: sourceOut, gain: 1)]
+            : volumePoints ?? []
+        let lower = -(points.map(\.gain).min() ?? 0)
+        let upper = 2 - (points.map(\.gain).max() ?? 2)
+        let offset = min(upper, max(lower, requestedOffset))
+        return points.map {
+            var result = $0
+            result.gain = min(2, max(0, result.gain + offset))
+            return result
+        }
     }
 }
 
