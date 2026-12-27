@@ -56,6 +56,7 @@ struct InspectorView: View {
                 Picker("Element settings", selection: $editor.elementInspectorTab) {
                     ForEach(ElementInspectorTab.allCases, id: \.self) { tab in
                         Text(tab.rawValue + (tab == .animation && hasActiveContentFraming ? " •" : ""))
+                            .foregroundStyle(tab == .animation && hasActiveContentFraming ? Color.yellow : Color.primary)
                             .accessibilityLabel(tab == .animation && hasActiveContentFraming ? "Animation, content framing active" : tab.rawValue)
                             .tag(tab)
                     }
@@ -413,7 +414,8 @@ struct InspectorView: View {
     }
 
     private func advancedContentFraming(clip: Clip, sourceZoom: Binding<Double>, isArt: Bool = false) -> some View {
-        section("Advanced Content Framing" + (clip.hasVisibleFramingChanges ? " • Active" : "")) {
+        section("Advanced Content Framing" + (clip.hasVisibleFramingChanges ? " • Active" : ""),
+                headingColor: clip.hasVisibleFramingChanges ? .yellow : .secondary) {
             Text("Pan, zoom and rotate the content inside its frame.")
                 .font(.caption).foregroundStyle(.secondary)
             if (clip.framingKeyframes ?? []).isEmpty {
@@ -541,10 +543,11 @@ struct InspectorView: View {
         return Binding(get: { (editor.selectedOverlay ?? original)[keyPath: key] }, set: { editor.updateOverlay(key, $0, label: label) })
     }
 
-    private func section<Content: View>(_ name: String, @ViewBuilder content: () -> Content) -> some View {
+    private func section<Content: View>(_ name: String, headingColor: Color = .secondary,
+                                       @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Divider()
-            Text(name).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+            Text(name).font(.system(size: 11, weight: .semibold)).foregroundStyle(headingColor)
             content()
         }.font(.system(size: 12))
     }

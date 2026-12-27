@@ -1,5 +1,18 @@
 import SwiftUI
 
+struct TimelineContentFramingIndicator: View {
+    let active: Bool
+
+    var body: some View {
+        if active {
+            Image(systemName: "viewfinder")
+                .foregroundStyle(.yellow)
+                .accessibilityLabel("Advanced Content Framing active")
+                .help("Advanced Content Framing active")
+        }
+    }
+}
+
 struct TimelinePositionDot: Identifiable {
     let id: UUID
     let fraction: Double

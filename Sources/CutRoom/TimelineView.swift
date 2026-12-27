@@ -862,6 +862,7 @@ struct OverlayTimelineStrip: View {
                 Image(systemName: "rectangle.on.rectangle")
                 Text(editor.media(overlay.clip.mediaID)?.name ?? "Overlay").lineLimit(1)
                 Spacer(minLength: 0)
+                TimelineContentFramingIndicator(active: overlay.gifAnimation != nil && overlay.clip.hasVisibleFramingChanges)
                 Image(systemName: editor.media(overlay.clip.mediaID)?.kind == .image ? "photo" : (overlay.clip.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2"))
                 Text("\(Int(overlay.opacity * 100))%").monospacedDigit()
             }.font(.system(size: 10)).padding(.horizontal, 8).frame(height: 26)

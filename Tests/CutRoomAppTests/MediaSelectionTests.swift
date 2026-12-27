@@ -10,6 +10,70 @@ import XCTest
 
 final class MediaSelectionTests: XCTestCase {
     @MainActor
+    func testActiveContentFramingIsBrightInInspectorAndUnselectedTimelineClips() throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let editor = EditorStore(recoveryDirectory: directory)
+        defer { editor.reset(Project(), url: nil) }
+        let media = MediaItem(name: "Art", path: "/fixture.png", duration: 4, kind: .image)
+        var art = OverlayClip(mediaID: media.id, sourceOut: 4)
+        art.gifAnimation = .noEffects
+        let text = TextClip(start: 0, duration: 4)
+        editor.edit("Indicator fixture") {
+            $0.media = [media]
+            $0.clips = [Clip(mediaID: media.id, sourceOut: 4)]
+            $0.overlays = [art]
+            $0.textClips = [text]
+        }
+
+        func yellowPixels<V: View>(_ view: V, width: Double, height: Double) throws -> Int {
+            let host = NSHostingView(rootView: view.frame(width: width, height: height)
+                .background(Color.black).preferredColorScheme(.dark))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            var count = 0
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    if color.redComponent > 0.8, color.greenComponent > 0.7, color.blueComponent < 0.35 { count += 1 }
+                }
+            }
+            return count
+        }
+        for selection in [TimelineClipSelection.overlay(art.id), .text(text.id)] {
+            editor.setTimelineSelection(selection)
+            editor.elementInspectorTab = .animation
+            let neutralInspector = try yellowPixels(InspectorView(editor: editor), width: 310, height: 1000)
+            editor.setTimelineSelection(.video(editor.project.clips[0].id))
+            let neutralTimeline = try yellowPixels(CutRoom.TimelineView(editor: editor), width: 600, height: 450)
+            editor.edit("Activate content framing") {
+                if selection == .overlay(art.id) { $0.overlays[0].clip.zoom = 1.5 }
+                else { $0.textClips[0].contentFramingZoom = 1.5 }
+            }
+            let activeTimeline = try yellowPixels(CutRoom.TimelineView(editor: editor), width: 600, height: 450)
+            XCTAssertGreaterThan(activeTimeline, neutralTimeline + 20, "An unselected clip must show the active framing icon")
+            editor.setTimelineSelection(selection)
+            editor.elementInspectorTab = .animation
+            let activeInspector = try yellowPixels(InspectorView(editor: editor), width: 310, height: 1000)
+            XCTAssertGreaterThan(activeInspector, neutralInspector + 100, "The active framing heading must be bright yellow")
+            editor.edit("Reset content framing") {
+                if selection == .overlay(art.id) { $0.overlays[0].clip.zoom = 1 }
+                else { $0.textClips[0].contentFramingZoom = nil }
+            }
+            XCTAssertEqual(try yellowPixels(InspectorView(editor: editor), width: 310, height: 1000), neutralInspector)
+        }
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
     func testFramingSeekUsesReversedClipTime() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

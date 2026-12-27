@@ -47,9 +47,11 @@ struct TextTimelineTrack: View {
                         HStack(spacing: 0) {
                             Color.clear.frame(width: start * pixelsPerSecond).allowsHitTesting(false)
                             VStack(spacing: 0) {
-                                Text(clip.text.isEmpty ? "Text" : clip.text)
-                                    .font(.caption).lineLimit(1).padding(.horizontal, 8)
-                                    .frame(maxWidth: .infinity, alignment: .leading).frame(height: 26)
+                                HStack(spacing: 4) {
+                                    Text(clip.text.isEmpty ? "Text" : clip.text).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    TimelineContentFramingIndicator(active: clip.contentFramingClip.hasVisibleFramingChanges)
+                                }.font(.caption).padding(.horizontal, 8).frame(height: 26)
                                 if clip.clipAnimation == nil && clip.hasLegacyTextEffects {
                                     Text("Legacy frame animation")
                                         .font(.system(size: 9)).lineLimit(1).frame(height: 16).padding(.horizontal, 8)
