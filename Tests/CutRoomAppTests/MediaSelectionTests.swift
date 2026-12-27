@@ -10,6 +10,48 @@ import XCTest
 
 final class MediaSelectionTests: XCTestCase {
     @MainActor
+    func testTextAnimationIsClipLevelAndLegacyConversionIsUndoable() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let editor = EditorStore(recoveryDirectory: directory)
+        defer { editor.reset(Project(), url: nil) }
+        editor.addText()
+        let title = try XCTUnwrap(editor.selectedText)
+        XCTAssertEqual(title.clipAnimation, .noEffects)
+        editor.addTextFrame(title.id, at: 1)
+        let selected = try XCTUnwrap(editor.selectedTextKeyID)
+        let frames = try XCTUnwrap(editor.selectedText?.keyframes)
+        var animation = GIFAnimation.noEffects
+        animation.entrance = .flyLeft
+        animation.emphasis = .spin
+        animation.exit = .fade
+        editor.setTextClipAnimation(animation, label: "Text animation")
+        XCTAssertEqual(editor.selectedText?.clipAnimation, animation)
+        XCTAssertEqual(TimelineAnimationSummary(animation: animation).labels,
+                       ["In: Fly Left", "Spotlight: Spin", "Out: Fade"])
+        XCTAssertEqual(editor.selectedText?.keyframes, frames)
+        XCTAssertEqual(editor.selectedTextKeyID, selected)
+        editor.undo()
+        XCTAssertEqual(editor.selectedText?.clipAnimation, .noEffects)
+        editor.redo()
+        XCTAssertEqual(editor.selectedText?.clipAnimation, animation)
+
+        var legacy = TextClip(start: 0, duration: 3)
+        legacy.resetAppearance()
+        try legacy.editFrameEffects(id: legacy.keyframes[0].id, entering: true) { $0 = [TextEffect(.wipeRight)] }
+        var project = Project()
+        project.textClips = [legacy]
+        editor.reset(project, url: nil)
+        editor.selectText(legacy.id)
+        editor.setTextClipAnimation(.noEffects, label: "Replace legacy text effects")
+        XCTAssertEqual(editor.selectedText?.clipAnimation, .noEffects)
+        editor.undo()
+        XCTAssertEqual(editor.selectedText, legacy)
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
     func testArtDragMovesPausedPlayerPixelsBeforeMouseUp() async throws {
         try await checkArtDragAtFirstDot(entrance: .none)
     }

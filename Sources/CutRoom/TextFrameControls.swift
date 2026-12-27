@@ -5,7 +5,6 @@ struct TextFrameControls: View {
     @ObservedObject var editor: EditorStore
     let clip: TextClip
     @State private var drag: (id: UUID, time: Double)?
-    @State private var choosingPairSource = false
     private var cursor: Double { editor.playhead - clip.start }
     private var frames: [TextKeyframe] { clip.editableFrames }
     private var key: TextKeyframe? { frames.first { $0.id == editor.selectedTextKeyID } }
@@ -34,141 +33,10 @@ struct TextFrameControls: View {
                         }
                     }
                 }
-                presetControls
             }
             Button("Reset Appearance") { editor.resetTextAppearance(clip.id) }
                 .help("Restore default appearance with identical Start and End frames. Keeps the text and timing.")
         }.font(.caption)
-    }
-
-    @ViewBuilder private var presetControls: some View {
-        Toggle("Pair Enter and Exit", isOn: Binding(get: { clip.pairsTitleEffects }, set: { paired in
-            if paired && !clip.endpointEffectsMatch { choosingPairSource = true }
-            else { editor.setTitlePairing(paired) }
-        })).toggleStyle(.checkbox)
-            .confirmationDialog("Which animation should both ends use?", isPresented: $choosingPairSource) {
-                Button("Keep Enter") { editor.setTitlePairing(true, keepEnter: true) }
-                Button("Keep Exit") { editor.setTitlePairing(true, keepEnter: false) }
-                Button("Cancel", role: .cancel) {}
-            } message: { Text("The other end will use the paired effects with the same timing.") }
-        if clip.pairsTitleEffects {
-            presetEditor(entering: nil)
-        } else {
-            presetEditor(entering: true)
-            presetEditor(entering: false)
-        }
-        Button("Customize effects…") { editor.showTextEffects = true }
-    }
-
-    @ViewBuilder private func presetEditor(entering: Bool?) -> some View {
-        let preset = entering.map { clip.endpointPreset(entering: $0) } ?? clip.titlePreset
-        let reference = clip.endpointEffects(entering: entering ?? true).first
-        let seconds = reference?.duration ?? 0.35, curve = reference?.curve ?? .ease
-        let label = entering.map { $0 ? "Enter" : "Exit" } ?? "Title"
-        Menu("\(label) animation: \(preset?.rawValue.capitalized ?? "Custom")") {
-            ForEach(TextTitlePreset.allCases, id: \.self) { choice in
-                Button(choice.rawValue.capitalized) {
-                    editor.applyTextPreset(choice, seconds: seconds, curve: curve, entering: entering)
-                }
-            }
-        }.help(entering == nil ? "Set a paired Start entrance and End exit." : "Change only this end of the title.")
-        if let preset, preset != .none {
-            Picker("\(label) effect curve", selection: Binding(get: { curve }, set: { editor.applyTextPreset(preset, seconds: seconds, curve: $0, entering: entering) })) {
-                ForEach(FramingEasing.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            FramingNumberControl(title: "\(label) effect duration (s)", value: seconds, range: 0...max(clip.duration, seconds)) {
-                editor.applyTextPreset(preset, seconds: $0, curve: curve, entering: entering)
-            }
-        }
-    }
-}
-
-struct TextEffectsDialog: View {
-    @ObservedObject var editor: EditorStore
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Custom text animation").font(.headline)
-            if let clip = editor.selectedText, let key = clip.editableFrames.first(where: { $0.id == editor.selectedTextKeyID }) {
-                Text("\(key.time == 0 ? "Start" : key.time == clip.duration ? "End" : "Frame") · \(timecode(key.time)) · \(clip.text)")
-                    .lineLimit(1).foregroundStyle(.secondary)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach([true, false], id: \.self) { enter in
-                            let stack = key.effects(entering: enter)
-                            if (enter ? key.time < clip.duration : key.time > 0) || !stack.isEmpty {
-                                effectStack(stack, enter: enter, duration: clip.duration)
-                            }
-                        }
-                    }
-                }
-            }
-            Divider()
-            HStack { Spacer(); Button("Done") { editor.showTextEffects = false }.keyboardShortcut(.defaultAction) }
-        }.padding().frame(width: 440, height: 480)
-    }
-
-    @ViewBuilder private func effectStack(_ stack: [TextEffect], enter: Bool, duration: Double) -> some View {
-        let phase = enter ? "Enter" : "Exit"
-        let available = TextAnimation.Style.allCases.filter { style in style != .none && !stack.contains { $0.animation.style == style } }
-        HStack {
-            Text(phase).bold()
-            Menu("Add effect") {
-                ForEach(available, id: \.self) { style in
-                    Button(style.rawValue.capitalized) {
-                        editor.editTextEffects(enter: enter, label: "Add \(phase) effect") {
-                            $0.append(TextEffect(TextAnimation(style: style, edge: .left, enter: enter)))
-                        }
-                    }
-                }
-            }.disabled(available.isEmpty)
-        }
-        ForEach(stack, id: \.animation.style) { layer in
-            layerControls(layer, enter: enter, phase: phase, canShare: stack.count > 1, duration: duration)
-        }
-    }
-
-    private func layerControls(_ layer: TextEffect, enter: Bool, phase: String, canShare: Bool, duration: Double) -> some View {
-        let style = layer.animation.style, name = style.rawValue.capitalized
-        func update(_ change: (inout TextEffect) -> Void) {
-            editor.editTextEffects(enter: enter, label: "Edit \(phase) \(name)") { stack in
-                if let i = stack.firstIndex(where: { $0.animation.style == style }) { change(&stack[i]) }
-            }
-        }
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(name); Spacer()
-                Button("Remove") {
-                    editor.editTextEffects(enter: enter, label: "Remove \(phase) \(name)") {
-                        $0.removeAll { $0.animation.style == style }
-                    }
-                }.accessibilityLabel("Remove \(phase) \(name)")
-            }
-            if style == .slide || style == .wipe {
-                Picker(enter ? "From" : "Toward", selection: Binding(get: { layer.animation.edge(enter: enter) },
-                    set: { edge in update { $0.animation = TextAnimation(style: style, edge: edge, enter: enter) } })) {
-                    ForEach(TextAnimation.Edge.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                }
-            }
-            if style == .wipe {
-                Picker("Wipe edge", selection: Binding(get: { layer.gradient }, set: { group in update { $0.gradient = group } })) {
-                    Text("Sharp").tag(nil as TextWipeGrouping?)
-                    ForEach(TextWipeGrouping.allCases, id: \.self) { Text("Gradient: \($0.label)").tag(Optional($0)) }
-                }
-            }
-            Picker("Curve", selection: Binding(get: { layer.curve }, set: { curve in update { $0.curve = curve } })) {
-                ForEach(FramingEasing.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            let seconds = layer.duration ?? 0.35
-            FramingNumberControl(title: "\(phase) \(name) duration (s)", value: seconds, range: 0...max(duration, seconds)) { value in
-                update { $0.duration = value }
-            }
-            if canShare {
-                Button("Use timing for all \(phase) effects") {
-                    editor.shareTextEffectTiming(enter: enter, from: layer)
-                }
-            }
-        }
     }
 
 }

@@ -49,6 +49,12 @@ struct TextTimelineTrack: View {
                                 Text(clip.text.isEmpty ? "Text" : clip.text)
                                     .font(.caption).lineLimit(1).padding(.horizontal, 8)
                                     .frame(maxWidth: .infinity, alignment: .leading).frame(height: 26)
+                                if clip.clipAnimation == nil && clip.hasLegacyTextEffects {
+                                    Text("Legacy frame animation")
+                                        .font(.system(size: 9)).lineLimit(1).frame(height: 16).padding(.horizontal, 8)
+                                } else {
+                                    TimelineAnimationSummary(animation: clip.clipAnimation ?? .noEffects)
+                                }
                                 TimelinePositionDots(dots: clip.editableFrames.map {
                                     TimelinePositionDot(id: $0.id, fraction: $0.time / clip.duration)
                                 }, selectedID: editor.selectedTextID == clip.id ? editor.selectedTextKeyID : nil,
@@ -58,7 +64,7 @@ struct TextTimelineTrack: View {
                                     if let key = clip.editableFrames.first(where: { $0.id == id }) {
                                         editor.moveTextFrame(clip, key: key, to: fraction * clip.duration)
                                     }
-                                }).frame(height: 44).padding(.horizontal, 3)
+                                }).frame(height: 28).padding(.horizontal, 3)
                             }
                             .frame(width: max(1, duration * pixelsPerSecond), height: Self.rowHeight - 8)
                             .background(Color.purple.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))

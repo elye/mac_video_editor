@@ -17,6 +17,7 @@ extension EditorStore {
         }
         var clip = TextClip(start: start, duration: project.clips.isEmpty ? 3 : min(3, project.duration - start))
         clip.resetAppearance()
+        clip.clipAnimation = .noEffects
         if atomicEdit("Add text", { $0.textClips.append(clip) }) { selectText(clip.id, at: start) }
     }
 
@@ -128,34 +129,11 @@ extension EditorStore {
         }
     }
 
-    func editTextEffects(enter: Bool, label: String, _ change: (inout [TextEffect]) -> Void) {
-        guard let frame = selectedTextKeyID else { return }
-        editTitleAnimation(label) { clip in
-            try clip.editFrameEffects(id: frame, entering: enter, change: change)
-        }
-    }
-
-    func shareTextEffectTiming(enter: Bool, from layer: TextEffect) {
-        editTextEffects(enter: enter, label: "Share text effect timing") { stack in
-            for i in stack.indices { stack[i].duration = layer.duration; stack[i].curve = layer.curve }
-        }
-    }
-
-    private func editTitleAnimation(_ label: String, _ edit: (inout TextClip) throws -> Void) {
-        guard let id = selectedTextID else { return }
-        atomicEdit(label) { project in
-            guard let i = project.textClips.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text clip no longer exists.") }
-            try edit(&project.textClips[i])
-        }
-    }
-
-    func applyTextPreset(_ preset: TextTitlePreset, seconds: Double, curve: FramingEasing, entering: Bool? = nil) {
-        editTitleAnimation("Set title animation") { try $0.applyTitlePreset(preset, seconds: seconds, curve: curve, entering: entering) }
-    }
-
-    func setTitlePairing(_ paired: Bool, keepEnter: Bool = true) {
-        editTitleAnimation(paired ? "Pair title animations" : "Unpair title animations") {
-            $0.setTitlePairing(paired, keepEnter: keepEnter)
+    func setTextClipAnimation(_ animation: GIFAnimation, label: String) {
+        guard let id = selectedTextID, selectedText != nil else { return }
+        edit(label) { project in
+            guard let i = project.textClips.firstIndex(where: { $0.id == id }) else { return }
+            project.textClips[i].clipAnimation = animation
         }
     }
 
@@ -174,6 +152,7 @@ extension EditorStore {
         if atomicEdit("Reset text appearance", { project in
             guard let i = project.textClips.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text clip no longer exists.") }
             project.textClips[i].resetAppearance()
+            project.textClips[i].clipAnimation = .noEffects
             project.textClips[i].linkedNextTextID = nil
             for j in project.textClips.indices where project.textClips[j].linkedNextTextID == id { project.textClips[j].linkedNextTextID = nil }
         }), let clip = selectedText, let key = clip.keyframes.first { selectTextFrame(clip, key: key) }

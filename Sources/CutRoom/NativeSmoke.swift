@@ -761,7 +761,9 @@ enum NativeSmoke {
         try await ready(editor)
         try require(abs(editor.playhead - title.start) < 0.001, "Adding text leaves its leading edge at the playhead")
         editor.updateText(title.id, \.text, "CUTROOM TEXT", label: "Edit text")
-        editor.updateText(title.id, \.animation, .slideUp, label: "Text animation")
+        var animation = GIFAnimation.noEffects
+        animation.entrance = .flyUp
+        editor.setTextClipAnimation(animation, label: "Text animation")
         editor.duplicate()
         guard let copy = editor.selectedText, copy.id != title.id else { throw ProjectError.invalid("Duplicate text is not independently selected") }
         try require(TextTimelineTrack.rows(for: editor.project.textClips).count == 2, "Overlapping titles remain separately selectable")
@@ -846,13 +848,15 @@ enum NativeSmoke {
         editor.editTextPose(pose)
         let frameCount = editor.selectedText!.keyframes.count
         editor.seek(first.start + 0.3)
-        editor.editTextEffects(enter: true, label: "Add entrance") { $0.append(TextEffect(.fade)) }
-        editor.editTextEffects(enter: false, label: "Add exit") { $0.append(TextEffect(.pop)) }
+        var animation = GIFAnimation.noEffects
+        animation.entrance = .fade
+        animation.exit = .pop
+        editor.setTextClipAnimation(animation, label: "Text animation")
         try require(editor.selectedText!.keyframes.count == frameCount, "Scrubbing and changing effects never add a dot")
         editor.seek(first.start + 1)
         let frame = editor.selectedText?.keyframes.first(where: { abs($0.time - 1) < 0.00001 })
-        try require(frame?.pose == pose && frame?.effects(entering: true).first?.animation == .fade &&
-                    frame?.effects(entering: false).first?.animation == .pop, "Transform and independent effects stay on the selected frame")
+        try require(frame?.pose == pose && editor.selectedText?.clipAnimation == animation,
+                    "Transform remains on the selected frame and effects belong to the title")
         try await Task.sleep(for: .milliseconds(150))
         guard let overlay = textPreviewOverlay, let move = overlay.movePoint, let previewWindow = overlay.window else {
             throw ProjectError.invalid("Selected title has no preview editing frame")
@@ -909,43 +913,14 @@ enum NativeSmoke {
         try await mouse(previewWindow, type: .leftMouseUp, at: right)
         try require((editor.selectedText?.keyframes.first { $0.id == selected }?.pose.x ?? 0) > 0.8 && editor.textPoseDraft == nil,
                     "Appearance slider commits to the selected dot")
-        editor.showTextEffects = true
-        try await Task.sleep(for: .milliseconds(350))
-        guard let dialog = previewWindow.attachedSheet else { throw ProjectError.invalid("Custom effects did not open a sheet") }
-        for enter in [true, false] {
-            let label = enter ? "Enter Fade duration (s)" : "Exit Pop duration (s)"
-            guard let control = framingSliderViews[label], control.window === dialog else {
-                throw ProjectError.invalid("Missing \(label) slider")
-            }
-            control.scrollToVisible(control.bounds)
-            try await Task.sleep(for: .milliseconds(150))
-            let before = editor.project
-            let midpoint = control.convert(CGPoint(x: control.bounds.midX, y: control.bounds.midY), to: nil)
-            try await mouse(dialog, type: .leftMouseDown, at: midpoint)
-            try await mouse(dialog, type: .leftMouseUp, at: midpoint)
-            guard let key = editor.selectedText?.keyframes.first(where: { $0.id == selected }) else { throw ProjectError.invalid("Lost selected text frame") }
-            try require(abs((key.effects(entering: enter).first?.duration ?? 0) - first.duration / 2) < 0.05 &&
-                        key.effects(entering: !enter).first?.duration == 0.35, "\(label) only changes its own effect")
-            editor.undo()
-            try require(editor.project == before, "\(label) undoes in one step")
-        }
-        editor.showTextEffects = false
-        try await Task.sleep(for: .milliseconds(300))
         guard let title = editor.selectedText, let startKey = title.keyframes.first, let endKey = title.keyframes.last else {
             throw ProjectError.invalid("Missing text endpoints")
         }
-        let slide = TextEffect(.slideDown, duration: 1.25, curve: .exponential)
-        editor.editTextEffects(enter: true, label: "Stack slide") { $0.append(slide) }
-        let beforeShare = editor.project
-        editor.shareTextEffectTiming(enter: true, from: slide)
-        let shared = editor.selectedText?.keyframes.first(where: { $0.id == selected })
-        try require(shared?.effects(entering: true) == [TextEffect(.fade, duration: 1.25, curve: .exponential), slide] &&
-                    shared?.effects(entering: false) == [TextEffect(.pop)], "Sharing timing preserves sibling styles and leaves Exit unchanged")
-        editor.undo()
-        try require(editor.project == beforeShare, "Sharing timing undoes in one step")
         let beforePreset = editor.project
-        editor.applyTextPreset(.slide, seconds: 0.7, curve: .linear)
-        try require(editor.selectedText?.titlePreset == .slide && editor.selectedTextKeyID == selected, "Preset pairs the endpoints without moving the selected dot")
+        animation.emphasis = .pulse
+        editor.setTextClipAnimation(animation, label: "Text emphasis")
+        try require(editor.selectedText?.clipAnimation?.emphasis == .pulse && editor.selectedTextKeyID == selected,
+                    "Clip animation does not move the selected dot")
         editor.changeTextEasing(arrive: false, curve: .linear)
         editor.changeTextEasing(arrive: true, curve: .exponential)
         let edited = editor.selectedText?.keyframes.first(where: { $0.id == selected })
@@ -953,9 +928,8 @@ enum NativeSmoke {
         editor.undo()
         editor.undo()
         editor.undo()
-        try require(editor.project == beforePreset, "A single preset undo restores both endpoints and custom intermediate effects")
+        try require(editor.project == beforePreset, "Undo restores clip animation and motion curves")
         editor.selectTextFrame(title, key: startKey)
-        editor.editTextEffects(enter: true, label: "Add wipe") { $0.append(TextEffect(.wipeRight)) }
         for (frame, inset) in [(endKey, rail.bounds.width - 8), (startKey, 8.0)] {
             rail.scrollToVisible(rail.bounds)
             try await Task.sleep(for: .milliseconds(150))
@@ -963,7 +937,7 @@ enum NativeSmoke {
             try await mouse(previewWindow, type: .leftMouseDown, at: point)
             try await mouse(previewWindow, type: .leftMouseUp, at: point)
             try require(editor.selectedTextKeyID == frame.id && editor.inspectingTextFrame && overlay.displayedImage != nil &&
-                        abs(editor.playhead - (title.start + frame.time)) < 0.002, "One click selects and displays the paused endpoint even with a wipe")
+                        abs(editor.playhead - (title.start + frame.time)) < 0.002, "One click selects and displays the paused endpoint")
         }
         editor.togglePlayback()
         try await Task.sleep(for: .milliseconds(100))

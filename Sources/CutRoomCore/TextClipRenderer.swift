@@ -46,7 +46,10 @@ final class TextClipRenderer {
         let glyphs = layout.image
         let presentation = clip.presentation(at: time - clip.start, poseOverride: poseOverride)
         let pose = presentation.pose
-        let transform = CGAffineTransform(translationX: pose.x * canvas.width, y: (1 - pose.y) * canvas.height)
+        let reach = hypot(glyphs.extent.width, glyphs.extent.height) * pose.zoom
+        let x = pose.x * canvas.width + presentation.animationOffsetX * (canvas.width + reach)
+        let y = (1 - pose.y) * canvas.height - presentation.animationOffsetY * (canvas.height + reach)
+        let transform = CGAffineTransform(translationX: x, y: y)
             .rotated(by: -pose.rotation * .pi / 180)
             .scaledBy(x: pose.zoom, y: pose.zoom)
             .translatedBy(x: -glyphs.extent.midX, y: -glyphs.extent.midY)

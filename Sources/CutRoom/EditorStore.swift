@@ -61,12 +61,11 @@ final class EditorStore: ObservableObject {
     @Published var artPoseDraft: ArtPose?
     @Published var inspectingArtFrame = false
     @Published var selectedTextID: UUID? {
-        didSet { if selectedTextID != oldValue { selectedTextKeyID = nil; textPoseDraft = nil; inspectingTextFrame = false; showTextEffects = false } }
+        didSet { if selectedTextID != oldValue { selectedTextKeyID = nil; textPoseDraft = nil; inspectingTextFrame = false } }
     }
     @Published var selectedTextKeyID: UUID?
     @Published var textPoseDraft: TextPose?
     @Published var inspectingTextFrame = false
-    @Published var showTextEffects = false
     @Published var lyricEditorID: UUID?
     @Published var lyricProgress: Double?
     @Published var selectedBoundaryFrom: UUID?

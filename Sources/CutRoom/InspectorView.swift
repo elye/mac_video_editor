@@ -154,6 +154,20 @@ struct InspectorView: View {
         Text("Timeline text").font(.headline)
         TextField("Text", text: textBinding(clip, \.text, "Edit text"), axis: .vertical)
             .lineLimit(2...5).textFieldStyle(.roundedBorder)
+        if clip.clipAnimation == nil && clip.hasLegacyTextEffects {
+            section("Animation") {
+                Text("This title uses legacy per-frame effects. Playback is unchanged until you replace them.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Replace with clip animation") {
+                    editor.setTextClipAnimation(.noEffects, label: "Replace legacy text effects")
+                }
+            }
+        } else {
+            animationSettings(current: { editor.selectedText?.clipAnimation ?? .noEffects }, duration: clip.duration, prefix: "Text") {
+                guard editor.selectedTextID == clip.id else { return }
+                editor.setTextClipAnimation($0, label: $1)
+            }
+        }
         section("Appearance") {
             Picker("Font", selection: textBinding(clip, \.fontName, "Text font")) {
                 ForEach(TextFontChoice.options(current: clip.fontName), id: \.postScriptName) { choice in
@@ -270,7 +284,10 @@ struct InspectorView: View {
         Button(action: editor.split) { Label("Split at Playhead", systemImage: "scissors") }
             .disabled(editor.sourceName != nil || editor.playhead <= overlay.start + 0.05 || editor.playhead >= overlay.start + overlay.duration - 0.05)
         if let animation = overlay.gifAnimation {
-            gifSettings(overlay, animation: animation)
+            animationSettings(current: { editor.selectedOverlay?.gifAnimation ?? animation }, duration: overlay.duration, prefix: "GIF") {
+                guard editor.selectedOverlayID == overlay.id, editor.selectedOverlay?.gifAnimation != nil else { return }
+                editor.updateOverlay(\.gifAnimation, Optional($0), label: $1)
+            }
         }
         section("Placement") {
             numeric("Start", value: overlayBinding(\.start, "Overlay start"), range: 0...max(0.01, editor.project.duration), suffix: "s")
@@ -331,36 +348,39 @@ struct InspectorView: View {
         }
     }
 
-    private func gifSettings(_ overlay: OverlayClip, animation: GIFAnimation) -> some View {
-        Group {
+    private func animationSettings(current: @escaping () -> GIFAnimation, duration: Double, prefix: String,
+                                   update: @escaping (GIFAnimation, String) -> Void) -> some View {
+        func binding<Value>(_ key: WritableKeyPath<GIFAnimation, Value>, _ name: String) -> Binding<Value> {
+            Binding(get: { current()[keyPath: key] }, set: {
+                var changed = current()
+                changed[keyPath: key] = $0
+                update(changed, "\(prefix) \(name)")
+            })
+        }
+        return Group {
             section("Entrance") {
-                Picker("Animation", selection: gifBinding(animation, \.entrance, "GIF entrance")) {
+                Picker("Animation", selection: binding(\.entrance, "entrance")) {
                     ForEach(GIFEdgeAnimation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                numeric("Duration", value: gifBinding(animation, \.entranceDuration, "GIF entrance duration"), range: 0...60, suffix: "s")
-                Text("Fly directions choose the edge the GIF enters from.").font(.caption).foregroundStyle(.secondary)
+                numeric("Duration", value: binding(\.entranceDuration, "entrance duration"), range: 0...60, suffix: "s")
+                Text("Fly directions choose the edge the item enters from.").font(.caption).foregroundStyle(.secondary)
             }
             section("Spotlight / Emphasis") {
-                Picker("Animation", selection: gifBinding(animation, \.emphasis, "GIF emphasis")) {
+                Picker("Animation", selection: binding(\.emphasis, "emphasis")) {
                     ForEach(GIFEmphasisAnimation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                numeric("Start after", value: gifBinding(animation, \.emphasisStart, "GIF emphasis start"), range: 0...max(60, overlay.duration), suffix: "s")
-                numeric("Duration", value: gifBinding(animation, \.emphasisDuration, "GIF emphasis duration"), range: 0.02...60, suffix: "s")
+                numeric("Start after", value: binding(\.emphasisStart, "emphasis start"), range: 0...max(60, duration), suffix: "s")
+                numeric("Duration", value: binding(\.emphasisDuration, "emphasis duration"), range: 0.02...60, suffix: "s")
             }
             section("Exit") {
-                Picker("Animation", selection: gifBinding(animation, \.exit, "GIF exit")) {
+                Picker("Animation", selection: binding(\.exit, "exit")) {
                     ForEach(GIFEdgeAnimation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                numeric("Duration", value: gifBinding(animation, \.exitDuration, "GIF exit duration"), range: 0...60, suffix: "s")
+                numeric("Duration", value: binding(\.exitDuration, "exit duration"), range: 0...60, suffix: "s")
                 Text("Fly directions choose the exit edge. Entrance and exit shorten to fit; emphasis runs between them when there is time.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-    }
-
-    private func gifBinding<Value>(_ original: GIFAnimation, _ key: WritableKeyPath<GIFAnimation, Value>, _ label: String) -> Binding<Value> {
-        Binding(get: { (editor.selectedOverlay?.gifAnimation ?? original)[keyPath: key] },
-                set: { editor.updateGIF(key, $0, label: label) })
     }
 
     private func framingSettings(_ clip: Clip) -> some View {

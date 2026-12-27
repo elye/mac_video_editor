@@ -199,6 +199,8 @@ public struct TextPresentation: Equatable, Sendable {
     var wipeFade: WipeFade?
     public var pose: TextPose
     public var opacity: Double
+    var animationOffsetX = 0.0
+    var animationOffsetY = 0.0
     // Normalized Core Image coordinates within the unrotated title bitmap.
     public var visibleRect = CGRect(x: 0, y: 0, width: 1, height: 1)
 }
@@ -221,6 +223,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
     public var rotation = 0.0
     public var keyframes: [TextKeyframe] = []
     public var linkedNextTextID: UUID?
+    public var clipAnimation: GIFAnimation?
     private var pairEndpoints: Bool?
 
     // At a split retain the neighboring interpolation/effect spans, not a second entrance.
@@ -276,6 +279,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         continuation = nil
         pairEndpoints = nil
         animation = .none
+        clipAnimation = nil
         x = 0.5; y = 0.5; rotation = 0; zoom = 1; size = 0.08; color = .white; fontName = Self.defaultFontName
         keyframes = [TextKeyframe(time: 0, pose: TextPose()), TextKeyframe(time: duration, pose: TextPose())]
     }
@@ -386,6 +390,12 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         return continuation.before + keyframes + continuation.after
     }
 
+    public var hasLegacyTextEffects: Bool {
+        animation != .none || motionKeys.contains {
+            !$0.effects(entering: true).isEmpty || !$0.effects(entering: false).isEmpty
+        }
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
@@ -402,6 +412,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
         keyframes = try c.decodeIfPresent([TextKeyframe].self, forKey: .keyframes) ?? []
         linkedNextTextID = try c.decodeIfPresent(UUID.self, forKey: .linkedNextTextID)
+        clipAnimation = try c.decodeIfPresent(GIFAnimation.self, forKey: .clipAnimation)
         pairEndpoints = try c.decodeIfPresent(Bool.self, forKey: .pairEndpoints)
         continuation = try c.decodeIfPresent(Continuation.self, forKey: .continuation)
     }
@@ -432,6 +443,15 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         let keys = motionKeys
         let t = min(duration, max(0, localTime))
         var result = TextPresentation(pose: interpolatedPose(at: t, keys: keys), opacity: 1)
+        if let clipAnimation {
+            let effect = clipAnimation.pose(at: t, duration: duration)
+            result.pose.zoom *= effect.scale
+            result.pose.rotation += effect.rotation
+            result.opacity = effect.opacity
+            result.animationOffsetX = effect.x
+            result.animationOffsetY = effect.y
+            return result
+        }
         let start = -(continuation?.lead ?? 0), end = duration + (continuation?.tail ?? 0)
         var lo = start, hi = end
         var entrance: [TextEffect], exit: [TextEffect]
@@ -577,12 +597,17 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         continuation = Continuation(lead: lead, tail: tail + oldDuration - cut, before: continuation?.before ?? [],
                                     after: Array(keys.filter { $0.time >= cut }.prefix(2)))
         duration = cut
+        if clipAnimation != nil {
+            clipAnimation?.exit = .none
+            right.clipAnimation?.entrance = .none
+        }
         if !endpointEffectsMatch { pairEndpoints = false }
         if !right.endpointEffectsMatch { right.pairEndpoints = false }
         return right
     }
 
     fileprivate func validateMotion() throws {
+        try clipAnimation?.validate()
         let keys = motionKeys
         for key in keys {
             for stack in [key.enterStack, key.exitStack].compactMap({ $0 }) {

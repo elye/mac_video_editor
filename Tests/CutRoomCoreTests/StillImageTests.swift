@@ -7,6 +7,56 @@ import UniformTypeIdentifiers
 
 final class StillImageTests: XCTestCase {
     @MainActor
+    func testTextClipAnimationRendersInPreviewExportAndReopenedProject() async throws {
+        let directory = try fixtureDirectory()
+        var title = TextClip(start: 0, duration: 3)
+        title.text = "Animated"
+        title.size = 0.2
+        title.resetAppearance()
+        title.size = 0.2
+        var animation = GIFAnimation.noEffects
+        animation.entrance = .fade
+        animation.entranceDuration = 0.4
+        animation.emphasis = .pulse
+        animation.emphasisStart = 0.7
+        animation.emphasisDuration = 0.6
+        animation.exit = .fade
+        animation.exitDuration = 0.4
+        title.clipAnimation = animation
+        _ = try title.setKeyframe(at: 0.2, pose: TextPose())
+        var project = Project()
+        project.textClips = [title]
+        let settings = ExportPreset.small.settings
+        let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+        let preview = generator(bundle), movie = directory.appendingPathComponent("text-animation.mp4")
+        try await MovieExporter().write(bundle, to: movie, settings: settings) { _ in }
+        let exported = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        exported.requestedTimeToleranceBefore = .zero
+        exported.requestedTimeToleranceAfter = .zero
+        for time in [0.1, 0.6, 1.0, 2.9] {
+            let live = try await frame(preview, at: time), encoded = try await frame(exported, at: time)
+            XCTAssertLessThan(difference(live, encoded), 4)
+        }
+        func ink(_ image: CGImage) -> Int {
+            let bytes = rgba(image)
+            return stride(from: 0, to: bytes.count, by: 4).reduce(0) { $0 + Int(bytes[$1]) }
+        }
+        let entering = try await frame(preview, at: 0.1)
+        let steady = try await frame(preview, at: 0.6)
+        let spotlight = try await frame(preview, at: 1.0)
+        let exiting = try await frame(preview, at: 2.9)
+        XCTAssertLessThan(ink(entering), ink(steady) / 2)
+        XCTAssertGreaterThan(ink(spotlight), ink(steady) * 13 / 10)
+        XCTAssertLessThan(ink(exiting), ink(steady) / 2)
+        let package = directory.appendingPathComponent("text.cutroom")
+        try ProjectStorage.save(project, to: package)
+        let reopened = try ProjectStorage.load(from: package)
+        XCTAssertEqual(reopened.textClips, project.textClips)
+        let reopenedFrame = try await frame(generator(try await CompositionBuilder.build(reopened, exportSettings: settings)), at: 1)
+        XCTAssertLessThan(difference(reopenedFrame, spotlight), 1)
+    }
+
+    @MainActor
     func testArtPositionFramesRenderExportPersistAndSurviveSplit() async throws {
         let directory = try fixtureDirectory(), url = directory.appendingPathComponent("moving.png")
         try fixture(at: url, width: 40, height: 40)

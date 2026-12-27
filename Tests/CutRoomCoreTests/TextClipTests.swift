@@ -3,6 +3,82 @@ import CoreImage
 @testable import CutRoomCore
 
 final class TextClipTests: XCTestCase {
+    func testClipAnimationIsIndependentOfPositionFramesAndSurvivesSplit() throws {
+        var title = TextClip(start: 3, duration: 4)
+        title.resetAppearance()
+        var animation = GIFAnimation.noEffects
+        animation.entrance = .fade
+        animation.entranceDuration = 1
+        animation.emphasis = .pulse
+        animation.emphasisStart = 1
+        animation.emphasisDuration = 1
+        animation.exit = .pop
+        animation.exitDuration = 1
+        title.clipAnimation = animation
+        let before = title.presentation(at: 0.25)
+        _ = try title.setKeyframe(at: 0.3, pose: TextPose())
+        _ = try title.setKeyframe(at: 2, pose: TextPose())
+        XCTAssertEqual(title.presentation(at: 0.25), before)
+        XCTAssertEqual(before.opacity, 0.15625, accuracy: 1e-9)
+        XCTAssertEqual(title.presentation(at: 1.5).pose.zoom, 1.25, accuracy: 1e-9)
+        XCTAssertEqual(title.presentation(at: 3.5).opacity, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(title.presentation(at: 0, poseOverride: TextPose()).opacity, 1)
+
+        let restored = try JSONDecoder().decode(TextClip.self, from: JSONEncoder().encode(title))
+        XCTAssertEqual(restored.clipAnimation, animation)
+        XCTAssertEqual(restored.presentation(at: 1.5), title.presentation(at: 1.5))
+        let right = try title.split(at: 2)
+        XCTAssertEqual(title.clipAnimation?.entrance, .fade)
+        XCTAssertEqual(title.clipAnimation?.exit, GIFEdgeAnimation.none)
+        XCTAssertEqual(right.clipAnimation?.entrance, GIFEdgeAnimation.none)
+        XCTAssertEqual(right.clipAnimation?.exit, .pop)
+        XCTAssertEqual(title.clipAnimation?.emphasis, .pulse)
+        XCTAssertEqual(right.clipAnimation?.emphasis, .pulse)
+
+        var project = Project()
+        project.textClips = [title, right]
+        try project.validate()
+        project.textClips[0].clipAnimation?.emphasisDuration = 0
+        XCTAssertThrowsError(try project.validate())
+    }
+
+    func testClipFlyAnimationPlacesRenderedTextOutsideCanvas() throws {
+        let renderer = TextClipRenderer()
+        let canvas = CGSize(width: 640, height: 360)
+        for edge in [GIFEdgeAnimation.flyLeft, .flyRight, .flyUp, .flyDown] {
+            var title = TextClip(start: 0, duration: 3)
+            title.text = "A long animated title"
+            title.zoom = 2
+            title.rotation = 35
+            var animation = GIFAnimation.noEffects
+            animation.entrance = edge
+            title.clipAnimation = animation
+            let extent = try XCTUnwrap(renderer.image(for: title, at: 0, canvas: canvas, poseOverride: nil)).extent
+            switch edge {
+            case .flyLeft: XCTAssertLessThan(extent.maxX, 0)
+            case .flyRight: XCTAssertGreaterThan(extent.minX, canvas.width)
+            case .flyUp: XCTAssertGreaterThan(extent.minY, canvas.height)
+            case .flyDown: XCTAssertLessThan(extent.maxY, 0)
+            default: XCTFail("Expected a fly animation")
+            }
+        }
+    }
+
+    func testLegacyFrameEffectsRemainUnchangedUntilClipAnimationIsEnabled() throws {
+        var legacy = TextClip(start: 0, duration: 4)
+        legacy.resetAppearance()
+        let key = try XCTUnwrap(legacy.keyframes.first)
+        try legacy.editFrameEffects(id: key.id, entering: true) { $0 = [TextEffect(.wipeRight, duration: 1)] }
+        let original = legacy.presentation(at: 0.25)
+        let reopened = try JSONDecoder().decode(TextClip.self, from: JSONEncoder().encode(legacy))
+        XCTAssertNil(reopened.clipAnimation)
+        XCTAssertTrue(reopened.hasLegacyTextEffects)
+        XCTAssertEqual(reopened.presentation(at: 0.25), original)
+        legacy.clipAnimation = .noEffects
+        XCTAssertEqual(legacy.presentation(at: 0.25).visibleRect.width, 1)
+        XCTAssertNotEqual(legacy.presentation(at: 0.25), original)
+    }
+
     func testTextFontRoundTripsAndDefaultsForOlderProjects() throws {
         var title = TextClip(start: 0, duration: 2)
         title.fontName = "Georgia-Bold"

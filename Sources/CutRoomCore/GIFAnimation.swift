@@ -23,6 +23,13 @@ public struct GIFAnimation: Codable, Equatable, Sendable {
 
     public init() {}
 
+    public static var noEffects: GIFAnimation {
+        var animation = GIFAnimation()
+        animation.entrance = .none
+        animation.exit = .none
+        return animation
+    }
+
     public static func importMedia(from url: URL) throws -> MediaItem {
         _ = try AnimatedGIF(url: url)
         return MediaItem(name: url.deletingPathExtension().lastPathComponent, path: url.path,
@@ -33,7 +40,7 @@ public struct GIFAnimation: Codable, Equatable, Sendable {
         guard [entranceDuration, emphasisStart, emphasisDuration, exitDuration].allSatisfy(\.isFinite),
               (0...60).contains(entranceDuration), (0...60).contains(exitDuration),
               emphasisStart >= 0, (0.02...60).contains(emphasisDuration) else {
-            throw ProjectError.invalid("GIF animation durations must be between 0 and 60 seconds, emphasis duration at least 0.02 seconds, and emphasis start nonnegative.")
+            throw ProjectError.invalid("Animation durations must be between 0 and 60 seconds, emphasis duration at least 0.02 seconds, and emphasis start nonnegative.")
         }
     }
 

@@ -820,6 +820,20 @@ struct ClipStrip: View {
     }
 }
 
+struct TimelineAnimationSummary: View {
+    let animation: GIFAnimation
+
+    var labels: [String] {
+        ["In: \(animation.entrance.rawValue)", "Spotlight: \(animation.emphasis.rawValue)", "Out: \(animation.exit.rawValue)"]
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(labels, id: \.self) { Text($0) }
+        }.font(.system(size: 9)).lineLimit(1).frame(height: 16).padding(.horizontal, 8)
+    }
+}
+
 struct OverlayTimelineStrip: View {
     @ObservedObject var editor: EditorStore
     let overlay: OverlayClip
@@ -859,11 +873,7 @@ struct OverlayTimelineStrip: View {
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { editor.selectOverlay(overlay.id); showSettings = true }
             if let animation = overlay.gifAnimation {
-                HStack(spacing: 8) {
-                    Text("In: \(animation.entrance.rawValue)")
-                    Text("Spotlight: \(animation.emphasis.rawValue)")
-                    Text("Out: \(animation.exit.rawValue)")
-                }.font(.system(size: 9)).lineLimit(1).frame(height: 16).padding(.horizontal, 8)
+                TimelineAnimationSummary(animation: animation)
                 TimelinePositionDots(dots: overlay.editableArtFrames.map {
                     TimelinePositionDot(id: $0.id, fraction: $0.time)
                 }, selectedID: editor.selectedOverlayID == overlay.id ? editor.selectedArtKeyID : nil,
