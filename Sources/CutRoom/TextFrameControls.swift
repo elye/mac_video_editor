@@ -11,6 +11,7 @@ struct TextFrameControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            ApplyToAllFramesToggle(editor: editor, selection: .text(clip.id))
             ElementFrameRail(frames: frames.map { TimelinePositionDot(id: $0.id, fraction: $0.time / clip.duration) },
                              selectedID: key?.id, duration: clip.duration, cursor: cursor / clip.duration, kind: "Text", drag: $drag,
                              seek: { editor.seek(clip.start + $0 * clip.duration) },

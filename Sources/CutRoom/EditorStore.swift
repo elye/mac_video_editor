@@ -73,6 +73,7 @@ final class EditorStore: ObservableObject {
     @Published var selectedTextKeyID: UUID?
     @Published var textPoseDraft: TextPose?
     @Published var inspectingTextFrame = false
+    @Published var applyToAllFrames: [TimelineClipSelection: Bool] = [:]
     @Published var lyricEditorID: UUID?
     @Published var lyricProgress: Double?
     @Published var selectedBoundaryFrom: UUID?
@@ -1448,6 +1449,7 @@ final class EditorStore: ObservableObject {
     }
 
     func reset(_ value: Project, url: URL?) {
+        applyToAllFrames = [:]
         selectedMediaID = nil
         selectedTextID = nil
         projectGeneration = UUID()

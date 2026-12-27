@@ -10,6 +10,164 @@ import XCTest
 
 final class MediaSelectionTests: XCTestCase {
     @MainActor
+    func testApplyToAllFramesDefaultsAndAddingFramesSwitchesToSingleEditing() throws {
+        let editor = EditorStore(recoveryDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { editor.reset(Project(), url: nil) }
+        let media = MediaItem(name: "Art", path: "/fixture.png", duration: 4, kind: .image)
+        var art = OverlayClip(mediaID: media.id, sourceOut: 4)
+        art.gifAnimation = .noEffects
+        var text = TextClip(start: 0, duration: 4)
+        text.resetAppearance()
+        editor.edit("Frame fixture") { $0.media = [media]; $0.overlays = [art]; $0.textClips = [text] }
+        XCTAssertTrue(editor.appliesToAllFrames(.overlay(art.id)))
+        XCTAssertTrue(editor.appliesToAllFrames(.text(text.id)))
+        editor.selectArtFrame(art, frame: try XCTUnwrap(art.editableArtFrames.first))
+        let artPose = ArtPose(x: 0.2, y: 0.3, width: 0.4, height: 0.5, rotation: 20)
+        editor.editArtPose(artPose)
+        XCTAssertTrue(try XCTUnwrap(editor.selectedOverlay).editableArtFrames.allSatisfy { $0.pose == artPose })
+        let allArt = editor.project
+        editor.undo()
+        XCTAssertEqual(editor.project.overlays[0], art)
+        editor.redo()
+        XCTAssertEqual(editor.project, allArt)
+        let updatedArt = try XCTUnwrap(editor.selectedOverlay)
+        editor.addArtFrame(updatedArt, at: 0.5)
+        XCTAssertFalse(editor.appliesToAllFrames(.overlay(art.id)))
+        XCTAssertEqual(editor.notice, "Now editing this frame only")
+        var movedArt = artPose
+        movedArt.x = 0.4
+        editor.editArtPose(movedArt)
+        XCTAssertEqual(editor.project.overlays[0].artPose(at: 0), artPose)
+        XCTAssertEqual(editor.project.overlays[0].artPose(at: 0.5), movedArt)
+        XCTAssertEqual(editor.project.overlays[0].artPose(at: 1), artPose)
+        editor.applyToAllFrames[.overlay(art.id)] = true
+        let beforeToggle = editor.project
+        editor.addArtFrame(try XCTUnwrap(editor.selectedOverlay), at: 0.5)
+        XCTAssertTrue(editor.appliesToAllFrames(.overlay(art.id)), "Selecting an existing frame must not uncheck the setting")
+        XCTAssertEqual(editor.project, beforeToggle, "Checking the setting must not edit frames")
+
+        editor.selectTextFrame(text, key: text.keyframes[0])
+        let textPose = TextPose(x: 0.2, y: 0.3, zoom: 2, rotation: 20)
+        editor.editTextPose(textPose)
+        XCTAssertTrue(try XCTUnwrap(editor.selectedText).editableFrames.allSatisfy { $0.pose == textPose })
+        editor.addTextFrame(text.id, at: 2)
+        XCTAssertFalse(editor.appliesToAllFrames(.text(text.id)))
+        var movedText = textPose
+        movedText.x = 0.4
+        editor.editTextPose(movedText)
+        XCTAssertEqual(editor.project.textClips[0].pose(at: 0), textPose)
+        XCTAssertEqual(editor.project.textClips[0].pose(at: 2), movedText)
+        XCTAssertEqual(editor.project.textClips[0].pose(at: 4), textPose)
+        editor.selectArtFrame(updatedArt, frame: try XCTUnwrap(updatedArt.editableArtFrames.first))
+        XCTAssertTrue(editor.appliesToAllFrames(.overlay(art.id)), "Each clip retains its own choice while switching selection")
+        editor.applyToAllFrames = [:]
+        XCTAssertFalse(editor.appliesToAllFrames(.overlay(art.id)), "Existing position animation defaults to single-frame editing")
+        XCTAssertFalse(editor.appliesToAllFrames(.text(text.id)))
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
+    func testRecheckingAllFramesPreservesMotionSizeRatiosAndCurves() throws {
+        let editor = EditorStore(recoveryDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { editor.reset(Project(), url: nil) }
+        let media = MediaItem(name: "Art", path: "/fixture.png", duration: 4, kind: .image)
+        var art = OverlayClip(mediaID: media.id, sourceOut: 4)
+        art.gifAnimation = .noEffects
+        art.artKeyframes = [
+            ArtKeyframe(time: 0, pose: ArtPose(x: 0.1, y: 0.2, width: 0.2, height: 0.2, rotation: 0)),
+            ArtKeyframe(time: 0.5, pose: ArtPose(x: 0.3, y: 0.4, width: 0.3, height: 0.3, rotation: 10)),
+            ArtKeyframe(time: 1, pose: ArtPose(x: 0.5, y: 0.6, width: 0.4, height: 0.4, rotation: 20))
+        ]
+        var text = TextClip(start: 0, duration: 4)
+        text.keyframes = [
+            TextKeyframe(time: 0, pose: TextPose(x: 0.1, y: 0.2, zoom: 1, rotation: 0)),
+            TextKeyframe(time: 2, pose: TextPose(x: 0.3, y: 0.4, zoom: 2, rotation: 10)),
+            TextKeyframe(time: 4, pose: TextPose(x: 0.5, y: 0.6, zoom: 3, rotation: 20))
+        ]
+        editor.edit("Motion fixture") { $0.media = [media]; $0.overlays = [art]; $0.textClips = [text] }
+        editor.selectArtFrame(art, frame: art.editableArtFrames[1])
+        XCTAssertFalse(editor.appliesToAllFrames(.overlay(art.id)))
+        editor.applyToAllFrames[.overlay(art.id)] = true
+        editor.editArtPose(ArtPose(x: 0.4, y: 0.5, width: 0.6, height: 0.6, rotation: 20))
+        for (old, updated) in zip(art.editableArtFrames, editor.project.overlays[0].editableArtFrames) {
+            XCTAssertEqual(updated.pose.x, old.pose.x + 0.1, accuracy: 1e-9)
+            XCTAssertEqual(updated.pose.y, old.pose.y + 0.1, accuracy: 1e-9)
+            XCTAssertEqual(updated.pose.width, old.pose.width * 2, accuracy: 1e-9)
+            XCTAssertEqual(updated.pose.height, old.pose.height * 2, accuracy: 1e-9)
+            XCTAssertEqual(updated.pose.rotation, old.pose.rotation + 10)
+            XCTAssertEqual(updated.id, old.id)
+            XCTAssertEqual(updated.time, old.time)
+            XCTAssertEqual(updated.arrive, old.arrive)
+            XCTAssertEqual(updated.depart, old.depart)
+        }
+        let movedArt = editor.project
+        editor.undo()
+        XCTAssertEqual(editor.project.overlays[0], art)
+        editor.redo()
+        XCTAssertEqual(editor.project, movedArt)
+        editor.selectTextFrame(text, key: text.keyframes[1])
+        editor.applyToAllFrames[.text(text.id)] = true
+        editor.editTextPose(TextPose(x: 0.4, y: 0.5, zoom: 4, rotation: 20))
+        let movedText = editor.project
+        for (old, updated) in zip(text.keyframes, editor.project.textClips[0].keyframes) {
+            XCTAssertEqual(updated.pose.x, old.pose.x + 0.1, accuracy: 1e-9)
+            XCTAssertEqual(updated.pose.y, old.pose.y + 0.1, accuracy: 1e-9)
+            XCTAssertEqual(updated.pose.zoom, old.pose.zoom * 2)
+            XCTAssertEqual(updated.pose.rotation, old.pose.rotation + 10)
+            XCTAssertEqual(updated.id, old.id)
+            XCTAssertEqual(updated.time, old.time)
+            XCTAssertEqual(updated.enter, old.enter)
+            XCTAssertEqual(updated.arrive, old.arrive)
+        }
+        editor.undo()
+        XCTAssertEqual(editor.project.textClips[0], text)
+        editor.redo()
+        XCTAssertEqual(editor.project, movedText)
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
+    func testAllFrameEditsClampTogetherAndSyncLinkedBoundaries() throws {
+        let editor = EditorStore(recoveryDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { editor.reset(Project(), url: nil) }
+        let media = MediaItem(name: "Art", path: "/fixture.png", duration: 4, kind: .image)
+        var art = OverlayClip(mediaID: media.id, sourceOut: 2)
+        art.gifAnimation = .noEffects
+        art.artKeyframes = [
+            ArtKeyframe(time: 0, pose: ArtPose(x: 0.1, y: 0.2, width: 0.2, height: 0.2, rotation: 0)),
+            ArtKeyframe(time: 1, pose: ArtPose(x: 0.9, y: 0.2, width: 0.8, height: 0.8, rotation: 0))
+        ]
+        var neighbor = OverlayClip(mediaID: media.id, sourceOut: 2)
+        neighbor.start = 2
+        neighbor.gifAnimation = .noEffects
+        editor.edit("Linked fixture") { project in
+            project.media = [media]; project.overlays = [art, neighbor]
+        }
+        var linked = editor.project
+        try linked.setArtBoundaryLink(art.id, direction: .next, linked: true)
+        editor.edit("Link art") { $0 = linked }
+        let source = editor.project.overlays[0]
+        let neighborEnd = editor.project.overlays[1].artPose(at: 1)
+        editor.selectArtFrame(source, frame: source.editableArtFrames[0])
+        editor.applyToAllFrames[.overlay(art.id)] = true
+        editor.editArtPose(ArtPose(x: 1, y: 0.2, width: 1, height: 1, rotation: 0))
+        let updated = editor.project.overlays[0]
+        XCTAssertEqual(updated.artPose(at: 0).x, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(updated.artPose(at: 1).x, 1, accuracy: 1e-9)
+        XCTAssertEqual(updated.artPose(at: 0).width, 0.25, accuracy: 1e-9)
+        XCTAssertEqual(updated.artPose(at: 1).width, 1, accuracy: 1e-9)
+        XCTAssertEqual(editor.project.overlays[1].artPose(at: 0), updated.artPose(at: 1))
+        XCTAssertEqual(editor.project.overlays[1].artPose(at: 1), neighborEnd)
+        XCTAssertEqual(updated.linkedNextArtID, neighbor.id)
+        let saved = try JSONEncoder().encode(editor.project)
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: saved), editor.project)
+        let before = editor.project
+        editor.editArtPose(ArtPose(x: .nan, y: 0, width: 0.2, height: 0.2, rotation: 0))
+        XCTAssertNotNil(editor.error)
+        XCTAssertEqual(editor.project, before)
+    }
+
+    @MainActor
     func testActiveContentFramingIsBrightInInspectorAndUnselectedTimelineClips() throws {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -580,7 +738,7 @@ final class MediaSelectionTests: XCTestCase {
         editor.editArtPose(pose)
         let changed = try XCTUnwrap(editor.selectedOverlay)
         XCTAssertEqual(changed.artPose(at: 0).x, 0.1, accuracy: 1e-9)
-        XCTAssertEqual(changed.artPose(at: 1).x, initial.x, accuracy: 1e-9)
+        XCTAssertEqual(changed.artPose(at: 1).x, pose.x, accuracy: 1e-9)
         editor.addArtFrame(changed, at: 0.5)
         let withDot = try XCTUnwrap(editor.selectedOverlay)
         let dot = try XCTUnwrap(withDot.editableArtFrames.first { $0.time == 0.5 })

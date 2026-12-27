@@ -42,6 +42,7 @@ extension EditorStore {
     }
 
     func selectArtFrame(_ overlay: OverlayClip, frame: ArtKeyframe) {
+        initializeFrameEditing(.overlay(overlay.id))
         player.pause()
         isPlaying = false
         setTimelineSelection(.overlay(overlay.id), at: overlay.start + frame.time * overlay.duration)
@@ -67,7 +68,11 @@ extension EditorStore {
             project.overlays[index].materializeArtBoundaryFrames()
             project.overlays[index].setArtFrame(frame)
             try project.syncArtBoundaries(from: overlay.id)
-        }), let updated = selectedOverlay { selectArtFrame(updated, frame: frame) }
+        }), let updated = selectedOverlay {
+            applyToAllFrames[.overlay(overlay.id)] = false
+            notice = "Now editing this frame only"
+            selectArtFrame(updated, frame: frame)
+        }
     }
 
     func editArtFrame(_ label: String, _ change: (inout ArtKeyframe) -> Void) {
@@ -93,6 +98,17 @@ extension EditorStore {
     }
 
     func editArtPose(_ pose: ArtPose) {
+        guard let overlay = selectedOverlay, let frame = overlay.editableArtFrames.first(where: { $0.id == selectedArtKeyID }) else { return }
+        if appliesToAllFrames(.overlay(overlay.id)) {
+            atomicEdit("Edit art frames") { project in
+                guard let index = project.overlays.firstIndex(where: { $0.id == overlay.id }) else {
+                    throw ProjectError.invalid("Art clip no longer exists.")
+                }
+                try project.overlays[index].applyPoseToAllFrames(from: frame.pose, to: pose)
+                try project.syncArtBoundaries(from: overlay.id)
+            }
+            return
+        }
         editArtFrame("Edit art frame") { $0.pose = pose }
     }
 
@@ -104,7 +120,9 @@ extension EditorStore {
             }
             var updated = frame
             updated.pose = preset.artPose
-            if frame.time == 0 || frame.time == 1 {
+            if appliesToAllFrames(.overlay(overlay.id)) {
+                try project.overlays[index].applyPoseToAllFrames(from: frame.pose, to: preset.artPose)
+            } else if frame.time == 0 || frame.time == 1 {
                 try project.overlays[index].setArtBoundaryPose(updated.pose, at: frame.time)
             } else {
                 project.overlays[index].materializeArtBoundaryFrames()

@@ -285,6 +285,32 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         keyframes.insert(frame, at: frame.time == 0 ? 0 : keyframes.count)
     }
 
+    public mutating func applyPoseToAllFrames(from original: TextPose, to proposed: TextPose) throws {
+        let poses = motionKeys.map(\.pose) + editableFrames.map(\.pose)
+        let x = try FrameValueChange(values: poses.map(\.x), from: original.x, to: proposed.x, range: 0...1)
+        let y = try FrameValueChange(values: poses.map(\.y), from: original.y, to: proposed.y, range: 0...1)
+        let zoom = try FrameValueChange(values: poses.map(\.zoom), from: original.zoom, to: proposed.zoom, range: 0.1...10, scaled: true)
+        let rotation = try FrameValueChange(values: poses.map(\.rotation), from: original.rotation, to: proposed.rotation, range: -360...360)
+        func changed(_ frames: [TextKeyframe]) -> [TextKeyframe] {
+            frames.map {
+                var frame = $0
+                frame.pose = TextPose(x: x.apply(frame.pose.x), y: y.apply(frame.pose.y),
+                                      zoom: zoom.apply(frame.pose.zoom), rotation: rotation.apply(frame.pose.rotation))
+                return frame
+            }
+        }
+        var copy = self
+        if copy.motionKeys.isEmpty { copy.materializeEndpoints() }
+        copy.keyframes = changed(copy.keyframes)
+        if var continuation = copy.continuation {
+            continuation.before = changed(continuation.before)
+            continuation.after = changed(continuation.after)
+            copy.continuation = continuation
+        }
+        try copy.validateMotion()
+        self = copy
+    }
+
     public mutating func resetAppearance() {
         continuation = nil
         pairEndpoints = nil

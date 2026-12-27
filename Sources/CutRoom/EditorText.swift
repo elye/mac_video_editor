@@ -83,6 +83,7 @@ extension EditorStore {
     }
 
     func selectTextFrame(_ clip: TextClip, key: TextKeyframe) {
+        initializeFrameEditing(.text(clip.id))
         player.pause()
         isPlaying = false
         let visibleTime = min(key.time, max(0, clip.duration - 1.0 / 600))
@@ -103,6 +104,8 @@ extension EditorStore {
             guard let i = project.textClips.firstIndex(where: { $0.id == id }) else { throw ProjectError.invalid("Text clip no longer exists.") }
             newID = try project.textClips[i].setKeyframe(at: time, pose: clip.pose(at: time))
         }), let updated = project.textClips.first(where: { $0.id == id }), let key = updated.keyframes.first(where: { $0.id == newID }) {
+            applyToAllFrames[.text(id)] = false
+            notice = "Now editing this frame only"
             selectTextFrame(updated, key: key)
         }
     }
@@ -120,6 +123,16 @@ extension EditorStore {
 
     func editTextPose(_ pose: TextPose) {
         guard let clip = selectedText, let key = clip.editableFrames.first(where: { $0.id == selectedTextKeyID }) else { return }
+        if appliesToAllFrames(.text(clip.id)) {
+            atomicEdit("Edit text frames") { project in
+                guard let index = project.textClips.firstIndex(where: { $0.id == clip.id }) else {
+                    throw ProjectError.invalid("Text clip no longer exists.")
+                }
+                try project.textClips[index].applyPoseToAllFrames(from: key.pose, to: pose)
+                try project.syncTextBoundaries(from: clip.id)
+            }
+            return
+        }
         guard key.time == 0 || key.time == clip.duration else {
             editSelectedTextFrame("Edit text frame") { $0.pose = pose }
             return

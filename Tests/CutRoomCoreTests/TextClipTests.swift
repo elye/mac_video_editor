@@ -3,6 +3,30 @@ import CoreImage
 @testable import CutRoomCore
 
 final class TextClipTests: XCTestCase {
+    func testApplyingPoseToAllFramesPreservesSplitContinuationMotion() throws {
+        var original = TextClip(start: 0, duration: 4)
+        original.keyframes = [
+            TextKeyframe(time: 0, pose: TextPose(x: 0.1, y: 0.2, zoom: 1)),
+            TextKeyframe(time: 4, pose: TextPose(x: 0.5, y: 0.6, zoom: 2))
+        ]
+        let right = try original.split(at: 2)
+        let before = original
+        let selected = original.pose(at: 1)
+        var changed = selected
+        changed.x += 0.1
+        changed.zoom *= 2
+        try original.applyPoseToAllFrames(from: selected, to: changed)
+        for time in stride(from: 0.0, through: 2.0, by: 0.25) {
+            XCTAssertEqual(original.pose(at: time).x, before.pose(at: time).x + 0.1, accuracy: 1e-9)
+            XCTAssertEqual(original.pose(at: time).zoom, before.pose(at: time).zoom * 2, accuracy: 1e-9)
+        }
+        XCTAssertEqual(right.pose(at: 0).x, before.pose(at: 2).x, accuracy: 1e-9)
+        XCTAssertEqual(try JSONDecoder().decode(TextClip.self, from: JSONEncoder().encode(original)), original)
+        var project = Project()
+        project.textClips = [original]
+        try project.validate()
+    }
+
     func testContentFramingIndicatorAndLegacyDecoding() throws {
         var title = TextClip(start: 0, duration: 4)
         var project = Project()

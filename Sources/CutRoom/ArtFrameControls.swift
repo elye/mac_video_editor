@@ -11,6 +11,7 @@ struct ArtFrameControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            ApplyToAllFramesToggle(editor: editor, selection: .overlay(overlay.id))
             ElementFrameRail(frames: frames.map { TimelinePositionDot(id: $0.id, fraction: $0.time) },
                              selectedID: selected?.id, duration: overlay.duration, cursor: cursor, kind: "Art", drag: $drag,
                              seek: { editor.seek(overlay.start + $0 * overlay.duration) },
