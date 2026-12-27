@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 import AVFoundation
 import CoreImage
 import ImageIO
@@ -395,6 +396,34 @@ final class StillImageTests: XCTestCase {
         XCTAssertEqual(Double(pixel(nearEnd, x: 0.5, y: 0.5)[0]), quarterFadeSRGB, accuracy: 8, "Exit should finish at the visible video end")
     }
 
+    @MainActor
+    func testRichTextPreviewMatchesExport() async throws {
+        let directory = try fixtureDirectory()
+        let styled = NSMutableAttributedString(string: "Rich\nText", attributes: [
+            .font: NSFont.systemFont(ofSize: 24), .foregroundColor: NSColor.white
+        ])
+        styled.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 24), range: NSRange(location: 0, length: 4))
+        styled.addAttribute(.strikethroughStyle, value: 1, range: NSRange(location: 5, length: 4))
+        styled.addAttribute(.superscript, value: 1, range: NSRange(location: 7, length: 2))
+        var title = TextClip(start: 0, duration: 1)
+        title.text = styled.string
+        title.richText = try RichTextDocument.write(styled)
+        var project = Project()
+        project.textClips = [title]
+        let settings = ExportPreset.small.settings
+        let bundle = try await CompositionBuilder.build(project, exportSettings: settings)
+        let preview = generator(bundle)
+        let movie = directory.appendingPathComponent("rich.mp4")
+        try await MovieExporter().write(bundle, to: movie, settings: settings) { _ in }
+        let exported = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+        exported.requestedTimeToleranceBefore = .zero
+        exported.requestedTimeToleranceAfter = .zero
+        let source = try await frame(preview, at: 0.5)
+        let result = try await frame(exported, at: 0.5)
+        XCTAssertLessThan(difference(source, result), 3)
+        XCTAssertTrue(rgba(result).enumerated().contains { index, value in index % 4 != 3 && value > 150 })
+    }
+
     func testTextPoseRotatesAndScalesCenteredGlyphs() throws {
         let renderer = TextLayerRenderer(), canvas = CGSize(width: 400, height: 300)
         var title = TextClip(start: 4, duration: 2)
@@ -428,7 +457,10 @@ final class StillImageTests: XCTestCase {
         let media = MediaItem(name: "Black", path: url.path, duration: 1, kind: .video)
         let video = Clip(mediaID: media.id, sourceOut: 1)
         var title = TextClip(start: 0, duration: 1)
-        title.text = "MOTION"; title.color = .yellow
+        title.text = "MOTION\nTEXT"; title.color = .yellow
+        title.alignment = .right; title.lineSpacing = 0.4
+        title.outlineWidth = 0.08; title.outlineColor = .white
+        title.shadowEnabled = true; title.shadowColor = .black
         let a = try title.setKeyframe(at: 0, pose: TextPose(x: 0.25, y: 0.3))
         let b = try title.setKeyframe(at: 1, pose: TextPose(x: 0.75, y: 0.7, zoom: 2, rotation: 90))
         try title.setAnimations(id: a, enter: .fade, exit: .pop)

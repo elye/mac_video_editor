@@ -88,6 +88,7 @@ final class EditorStore: ObservableObject {
     @Published var exportProgress: Double?
     @Published var showExportSettings = false
     @Published var showFramingEditor = false
+    @Published var richTextSession: RichTextSession?
     @Published var selectedFramingID: UUID?
     @Published var exportSettings = ExportSettings()
     @Published var sourceName: String?
@@ -482,7 +483,7 @@ final class EditorStore: ObservableObject {
     }
 
     func addOverlay(_ media: MediaItem) {
-        guard media.kind != .audio, project.duration > 0 else { error = "Add a picture, video or music to the timeline first."; return }
+        guard (media.kind == .video || media.kind == .image), project.duration > 0 else { error = "Add a picture, video or music to the timeline first."; return }
         var overlay = OverlayClip(mediaID: media.id, sourceOut: media.kind == .image ? 5 : media.duration)
         overlay.start = sourceName == nil ? min(playhead, max(0, project.duration - 1.0 / 30)) : 0
         lastEdit = ""
@@ -727,6 +728,7 @@ final class EditorStore: ObservableObject {
     func add(_ media: MediaItem, at time: Double? = nil) -> Bool {
         guard !locked else { return false }
         guard time?.isFinite != false else { error = "Choose a valid timeline position."; return false }
+        if media.kind == .richText { return addRichText(media, at: time ?? insertionPlayhead) }
         if media.kind != .audio {
             let end = project.schedule.last?.end ?? 0
             return insertVisual(media, sourceIn: 0, sourceOut: media.kind == .image ? 5 : media.duration,
@@ -745,7 +747,7 @@ final class EditorStore: ObservableObject {
     @discardableResult
     func addAsAudio(_ media: MediaItem, at time: Double? = nil) -> Task<Bool, Never>? {
         guard !locked, self.media(media.id) == media else { return nil }
-        guard media.kind != .image else { error = "Pictures have no audio. Drop the picture in the visual timeline instead."; return nil }
+        guard media.kind == .video || media.kind == .audio else { error = "Choose video or audio media."; return nil }
         let position = time ?? (sourceName == nil ? playhead : 0)
         guard position.isFinite else { error = "Choose a valid audio start time."; return nil }
         let generation = projectGeneration
@@ -1125,6 +1127,7 @@ final class EditorStore: ObservableObject {
 
     func preview(_ item: MediaItem) {
         guard !locked else { return }
+        if item.kind == .richText { openRichTextMedia(item); return }
         if sourceName == nil { timelinePlayheadBeforeSource = playhead }
         clearTimelineSelection()
         selectedMediaID = project.media.contains(where: { $0.id == item.id }) ? item.id : nil
@@ -1188,7 +1191,7 @@ final class EditorStore: ObservableObject {
 
     func importMedia() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.movie, .audio, .image]
+        panel.allowedContentTypes = [.movie, .audio, .image, .rtf]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK else { return }
@@ -1235,6 +1238,9 @@ final class EditorStore: ObservableObject {
                 item = existing
             } else {
                 item = try await loadMediaItem(from: url)
+            }
+            guard item.kind != .richText else {
+                throw ProjectError.invalid("Import RTF into Media, then add it to the Text timeline.")
             }
             if item.kind == .audio {
                 let asset = AVURLAsset(url: URL(fileURLWithPath: item.path))
@@ -1316,6 +1322,10 @@ final class EditorStore: ObservableObject {
     }
 
     private func loadMediaItem(from url: URL) async throws -> MediaItem {
+        if url.pathExtension.lowercased() == "rtf" {
+            _ = try RichTextDocument.load(from: url)
+            return MediaItem(name: url.deletingPathExtension().lastPathComponent, path: url.path, duration: 3, kind: .richText)
+        }
         if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
             _ = try await Task.detached(priority: .userInitiated) { try StillImage.load(from: url, maximumDimension: 512) }.value
             return MediaItem(name: url.deletingPathExtension().lastPathComponent, path: url.path, duration: 5, kind: .image)
@@ -1331,11 +1341,12 @@ final class EditorStore: ObservableObject {
     }
 
     func refreshThumbnails() async {
-        for item in project.media where item.kind != .audio && thumbnails[item.id] == nil {
+        for item in project.media where (item.kind == .image || item.kind == .video) && thumbnails[item.id] == nil {
             if item.kind == .image {
                 if let cg = try? await Task.detached(priority: .userInitiated, operation: { try StillImage.load(from: URL(fileURLWithPath: item.path), maximumDimension: 512) }).value {
                     thumbnails[item.id] = NSImage(cgImage: cg, size: .zero)
                 }
+
                 continue
             }
             let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: item.path)))
@@ -1343,6 +1354,41 @@ final class EditorStore: ObservableObject {
             generator.maximumSize = CGSize(width: 480, height: 270)
             if let result = try? await generator.image(at: CMTime(seconds: min(0.5, item.duration / 2), preferredTimescale: 600)) {
                 thumbnails[item.id] = NSImage(cgImage: result.image, size: .zero)
+            }
+        }
+    }
+
+    func saveRichText(_ data: Data, name: String, target: RichTextSession.Target) throws {
+        let content = try RichTextDocument.read(data)
+        switch target {
+        case .clip(let id):
+            guard atomicEdit("Edit rich text", { project in
+                guard let index = project.textClips.firstIndex(where: { $0.id == id }) else {
+                    throw ProjectError.invalid("The text clip no longer exists.")
+                }
+                project.textClips[index].richText = data
+                project.textClips[index].text = content.string
+            }) else { throw ProjectError.invalid(error ?? "Cannot update the text clip.") }
+        case .new, .media:
+            let url = recoveryURL.deletingLastPathComponent().appendingPathComponent("RichText-\(UUID().uuidString).rtf")
+            try data.write(to: url, options: .atomic)
+            let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let item = MediaItem(name: title.isEmpty ? "Rich Text" : title, path: url.path, duration: 3, kind: .richText)
+            let saved = atomicEdit("Save rich text") { project in
+                switch target {
+                case .new: project.media.append(item)
+                case .media(let id):
+                    guard let index = project.media.firstIndex(where: { $0.id == id && $0.kind == .richText }) else {
+                        throw ProjectError.invalid("The rich-text media no longer exists.")
+                    }
+                    project.media[index].path = url.path
+                    project.media[index].name = item.name
+                case .clip: break
+                }
+            }
+            if !saved {
+                try FileManager.default.removeItem(at: url)
+                throw ProjectError.invalid(error ?? "Cannot save rich text to Media.")
             }
         }
     }

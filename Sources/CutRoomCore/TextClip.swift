@@ -52,6 +52,10 @@ public enum TextColor: String, Codable, CaseIterable, Sendable {
     case white, yellow, black
 }
 
+public enum TextParagraphAlignment: String, Codable, CaseIterable, Sendable {
+    case left, center, right, justified
+}
+
 public enum TextWipeGrouping: String, Codable, CaseIterable, Sendable {
     case title, word, letter
 
@@ -211,6 +215,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
 
     public var id = UUID()
     public var text = "Text"
+    public var richText: Data?
     public var fontName = TextClip.defaultFontName
     public var start: Double
     public var duration: Double
@@ -218,6 +223,14 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
     public var y = 0.5
     public var size = 0.08
     public var color: TextColor = .white
+    public var alignment: TextParagraphAlignment = .center
+    /// Extra space between lines, in multiples of the font size.
+    public var lineSpacing = 0.0
+    /// Outline width, as a fraction of the font size; zero disables it.
+    public var outlineWidth = 0.0
+    public var outlineColor: TextColor = .black
+    public var shadowEnabled = false
+    public var shadowColor: TextColor = .black
     public var animation: TextAnimation = .none
     public var zoom = 1.0
     public var rotation = 0.0
@@ -319,6 +332,8 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         contentFramingKeyframes = nil
         contentFramingZoom = nil
         x = 0.5; y = 0.5; rotation = 0; zoom = 1; size = 0.08; color = .white; fontName = Self.defaultFontName
+        alignment = .center; lineSpacing = 0
+        outlineWidth = 0; outlineColor = .black; shadowEnabled = false; shadowColor = .black
         keyframes = [TextKeyframe(time: 0, pose: TextPose()), TextKeyframe(time: duration, pose: TextPose())]
     }
 
@@ -438,6 +453,7 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         text = try c.decode(String.self, forKey: .text)
+        richText = try c.decodeIfPresent(Data.self, forKey: .richText)
         fontName = try c.decodeIfPresent(String.self, forKey: .fontName) ?? Self.defaultFontName
         start = try c.decode(Double.self, forKey: .start)
         duration = try c.decode(Double.self, forKey: .duration)
@@ -445,6 +461,12 @@ public struct TextClip: Identifiable, Codable, Equatable, Sendable {
         y = try c.decode(Double.self, forKey: .y)
         size = try c.decode(Double.self, forKey: .size)
         color = try c.decode(TextColor.self, forKey: .color)
+        alignment = try c.decodeIfPresent(TextParagraphAlignment.self, forKey: .alignment) ?? .center
+        lineSpacing = try c.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? 0
+        outlineWidth = try c.decodeIfPresent(Double.self, forKey: .outlineWidth) ?? 0
+        outlineColor = try c.decodeIfPresent(TextColor.self, forKey: .outlineColor) ?? .black
+        shadowEnabled = try c.decodeIfPresent(Bool.self, forKey: .shadowEnabled) ?? false
+        shadowColor = try c.decodeIfPresent(TextColor.self, forKey: .shadowColor) ?? .black
         animation = try c.decode(TextAnimation.self, forKey: .animation)
         zoom = try c.decodeIfPresent(Double.self, forKey: .zoom) ?? 1
         rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
@@ -702,8 +724,13 @@ extension Project {
             }
             guard clip.start >= 0, clip.duration >= 1.0 / 600, clip.end > clip.start,
                   (0...1).contains(clip.x), (0...1).contains(clip.y), (0.02...0.25).contains(clip.size),
+                  (0...2).contains(clip.lineSpacing), (0...0.2).contains(clip.outlineWidth),
+                  (clip.richText?.count ?? 0) <= RichTextDocument.maximumBytes,
                   !clip.fontName.isEmpty, clip.fontName.utf8.count <= 256, clip.text.utf16.count <= 512 else {
-                throw ProjectError.invalid("A text clip has invalid timing, placement, size, font or more than 512 UTF-16 text units.")
+                throw ProjectError.invalid("A text clip has invalid timing, placement, size, spacing, outline width, font or more than 512 UTF-16 text units.")
+            }
+            if let data = clip.richText, try RichTextDocument.read(data).string != clip.text {
+                throw ProjectError.invalid("Rich text content does not match the title.")
             }
             try clip.validateMotion()
         }

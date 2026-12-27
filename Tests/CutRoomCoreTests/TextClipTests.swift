@@ -1,8 +1,250 @@
 import XCTest
 import CoreImage
+import AppKit
 @testable import CutRoomCore
 
 final class TextClipTests: XCTestCase {
+    func testRichTextRoundTripAndRendering() throws {
+        let text = NSMutableAttributedString(string: "Base styled\nnext line", attributes: [
+            .font: NSFont.systemFont(ofSize: 24),
+            .foregroundColor: NSColor.white
+        ])
+        text.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 24), range: NSRange(location: 5, length: 6))
+        text.addAttribute(.underlineStyle, value: 1, range: NSRange(location: 5, length: 6))
+        text.addAttribute(.strikethroughStyle, value: 1, range: NSRange(location: 12, length: 4))
+        text.addAttribute(.superscript, value: 1, range: NSRange(location: 17, length: 4))
+        let data = try RichTextDocument.write(text)
+        let decoded = try RichTextDocument.read(data)
+        XCTAssertEqual(decoded.string, text.string)
+        XCTAssertNotNil(decoded.attribute(.underlineStyle, at: 5, effectiveRange: nil))
+        XCTAssertNotNil(decoded.attribute(.strikethroughStyle, at: 12, effectiveRange: nil))
+        XCTAssertNotNil(decoded.attribute(.superscript, at: 17, effectiveRange: nil))
+        var title = TextClip(start: 0, duration: 2)
+        title.text = decoded.string
+        title.richText = data
+        var project = Project()
+        project.textClips = [title]
+        try project.validate()
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project)), project)
+        let renderer = TextClipRenderer()
+        let image = try renderer.glyphs(for: title, canvas: CGSize(width: 640, height: 360))
+        XCTAssertGreaterThan(image.extent.width, 0)
+        XCTAssertGreaterThan(image.extent.height, 0)
+        project.textClips[0].text = "Different"
+        XCTAssertThrowsError(try project.validate())
+    }
+
+    func testRichTextRejectsAttachmentsAndOversizedDocuments() throws {
+        let text = NSAttributedString(attachment: NSTextAttachment())
+        XCTAssertThrowsError(try RichTextDocument.write(text))
+        XCTAssertThrowsError(try RichTextDocument.write(NSAttributedString(string: String(repeating: "a", count: 513))))
+        XCTAssertThrowsError(try RichTextDocument.read(Data(repeating: 0, count: RichTextDocument.maximumBytes + 1)))
+        XCTAssertThrowsError(try RichTextDocument.read(Data("not an RTF document".utf8)))
+    }
+
+    func testRichTextDecorationAndBaselineAreRendered() throws {
+        let renderer = TextClipRenderer()
+        let canvas = CGSize(width: 400, height: 300)
+        let context = CIContext()
+        func pixels(_ key: NSAttributedString.Key?, value: Int = 1) throws -> [UInt8] {
+            let styled = NSMutableAttributedString(string: "ABC", attributes: [
+                .font: NSFont.systemFont(ofSize: 24), .foregroundColor: NSColor.white
+            ])
+            if let key { styled.addAttribute(key, value: value, range: NSRange(location: 1, length: 1)) }
+            var title = TextClip(start: 0, duration: 2)
+            title.text = styled.string
+            title.richText = try RichTextDocument.write(styled)
+            let image = try XCTUnwrap(renderer.image(for: title, at: 1, canvas: canvas, poseOverride: nil))
+            var bytes = [UInt8](repeating: 0, count: 400 * 300 * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 400 * 4, bounds: CGRect(origin: .zero, size: canvas),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return bytes
+        }
+        let plain = try pixels(nil)
+        XCTAssertTrue(try pixels(.underlineStyle) != plain)
+        XCTAssertTrue(try pixels(.strikethroughStyle) != plain)
+        XCTAssertTrue(try pixels(.superscript) != plain)
+        XCTAssertTrue(try pixels(.superscript, value: -1) != plain)
+    }
+
+    func testRichTextColorAndAlignmentAreRendered() throws {
+        let renderer = TextClipRenderer()
+        let canvas = CGSize(width: 400, height: 300)
+        let context = CIContext()
+        func raster(_ alignment: NSTextAlignment) throws -> (Int, Int, [UInt8]) {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = alignment
+            let styled = NSAttributedString(string: "MMMMMMMM\nI", attributes: [
+                .font: NSFont.systemFont(ofSize: 24), .foregroundColor: NSColor.red, .paragraphStyle: paragraph
+            ])
+            var title = TextClip(start: 0, duration: 2)
+            title.text = styled.string
+            title.richText = try RichTextDocument.write(styled)
+            let image = try renderer.glyphs(for: title, canvas: canvas)
+            let width = Int(image.extent.width), height = Int(image.extent.height)
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: width * 4, bounds: image.extent,
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return (width, height, bytes)
+        }
+        func shortLineLeft(_ raster: (Int, Int, [UInt8])) throws -> Int {
+            var rows: [[Int]] = [], active = false
+            for y in 0..<raster.1 {
+                let columns = (0..<raster.0).filter { raster.2[(y * raster.0 + $0) * 4 + 3] > 100 }
+                if columns.isEmpty { active = false }
+                else {
+                    if !active { rows.append([]) }
+                    rows[rows.count - 1].append(contentsOf: columns)
+                    active = true
+                }
+            }
+            XCTAssertEqual(rows.count, 2)
+            return try XCTUnwrap(rows.min(by: { $0.count < $1.count })?.min())
+        }
+        let left = try raster(.left), right = try raster(.right)
+        XCTAssertTrue(stride(from: 0, to: left.2.count, by: 4).contains {
+            left.2[$0] > 150 && left.2[$0 + 1] < 80 && left.2[$0 + 2] < 80 && left.2[$0 + 3] > 150
+        })
+        XCTAssertLessThan(try shortLineLeft(left), try shortLineLeft(right))
+    }
+
+    func testTextParagraphAndDecorationSettingsRoundTripAndDefault() throws {
+        var title = TextClip(start: 0, duration: 4)
+        title.text = "First line\nSecond line"
+        title.alignment = .right
+        title.lineSpacing = 0.5
+        title.outlineWidth = 0.08
+        title.outlineColor = .yellow
+        title.shadowEnabled = true
+        title.shadowColor = .white
+        let encoded = try JSONEncoder().encode(title)
+        XCTAssertEqual(try JSONDecoder().decode(TextClip.self, from: encoded), title)
+        XCTAssertEqual(try title.split(at: 2).alignment, .right)
+
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        for key in ["alignment", "lineSpacing", "outlineWidth", "outlineColor", "shadowEnabled", "shadowColor"] {
+            old.removeValue(forKey: key)
+        }
+        let decoded = try JSONDecoder().decode(TextClip.self, from: JSONSerialization.data(withJSONObject: old))
+        XCTAssertEqual(decoded.alignment, .center)
+        XCTAssertEqual(decoded.lineSpacing, 0)
+        XCTAssertEqual(decoded.outlineWidth, 0)
+        XCTAssertFalse(decoded.shadowEnabled)
+
+        var project = Project()
+        title.lineSpacing = -1
+        project.textClips = [title]
+        XCTAssertThrowsError(try project.validate())
+        title.lineSpacing = 0
+        title.outlineWidth = 0.21
+        project.textClips = [title]
+        XCTAssertThrowsError(try project.validate())
+        title.resetAppearance()
+        XCTAssertEqual(title.text, "First line\nSecond line")
+        XCTAssertEqual(title.alignment, .center)
+        XCTAssertEqual(title.lineSpacing, 0)
+        XCTAssertEqual(title.outlineWidth, 0)
+        XCTAssertFalse(title.shadowEnabled)
+    }
+
+    func testMultilineAlignmentSpacingAndDecorationsChangeRenderedGlyphs() throws {
+        var title = TextClip(start: 0, duration: 2)
+        title.text = "MMMMMMMM\nI"
+        title.size = 0.15
+        let renderer = TextClipRenderer(), canvas = CGSize(width: 400, height: 300), context = CIContext()
+        func raster() throws -> (width: Int, height: Int, bytes: [UInt8]) {
+            let image = try renderer.glyphs(for: title, canvas: canvas)
+            let width = Int(image.extent.width), height = Int(image.extent.height)
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: width * 4, bounds: image.extent,
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return (width, height, bytes)
+        }
+        func shortLineLeft(_ raster: (width: Int, height: Int, bytes: [UInt8])) throws -> Int {
+            var rows: [[Int]] = [], active = false
+            for y in 0..<raster.height {
+                let columns = (0..<raster.width).filter { raster.bytes[(y * raster.width + $0) * 4 + 3] > 100 }
+                if columns.isEmpty { active = false }
+                else {
+                    if !active { rows.append([]) }
+                    rows[rows.count - 1].append(contentsOf: columns)
+                    active = true
+                }
+            }
+            XCTAssertEqual(rows.count, 2)
+            return try XCTUnwrap(rows.min(by: { $0.count < $1.count })?.min())
+        }
+        title.alignment = .left
+        let left = try shortLineLeft(raster())
+        title.alignment = .center
+        let center = try shortLineLeft(raster())
+        title.alignment = .right
+        let right = try shortLineLeft(raster())
+        XCTAssertLessThan(left, center)
+        XCTAssertLessThan(center, right)
+
+        let base = try raster()
+        title.lineSpacing = 0.5
+        let spaced = try raster()
+        XCTAssertEqual(Double(spaced.height - base.height), 0.5 * title.size * canvas.height, accuracy: 2)
+
+        title.lineSpacing = 0
+        title.outlineWidth = 0.1
+        title.outlineColor = .yellow
+        let outlined = try raster()
+        XCTAssertGreaterThan(outlined.width, base.width)
+        XCTAssertTrue(stride(from: 0, to: outlined.bytes.count, by: 4).contains {
+            outlined.bytes[$0] > 150 && outlined.bytes[$0 + 1] > 150 && outlined.bytes[$0 + 2] < 80 && outlined.bytes[$0 + 3] > 150
+        })
+        title.outlineWidth = 0
+        title.shadowEnabled = true
+        title.shadowColor = .yellow
+        let shadow = try raster()
+        XCTAssertGreaterThan(shadow.width, base.width)
+        XCTAssertTrue(stride(from: 0, to: shadow.bytes.count, by: 4).contains {
+            shadow.bytes[$0] > 20 && shadow.bytes[$0 + 1] > 20 && shadow.bytes[$0 + 2] < 10 && shadow.bytes[$0 + 3] > 20
+        })
+    }
+
+    func testJustificationExpandsWrappedLines() throws {
+        var title = TextClip(start: 0, duration: 2)
+        title.size = 0.12
+        title.text = "One two three four five six seven eight nine ten eleven twelve thirteen fourteen"
+        let renderer = TextClipRenderer(), canvas = CGSize(width: 300, height: 240), context = CIContext()
+        func pixels() throws -> [UInt8] {
+            let image = try renderer.image(for: title, at: 1, canvas: canvas, poseOverride: nil)!
+            var bytes = [UInt8](repeating: 0, count: 300 * 240 * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 300 * 4, bounds: CGRect(origin: .zero, size: canvas),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return bytes
+        }
+        title.alignment = .left
+        let left = try pixels()
+        title.alignment = .justified
+        let justified = try pixels()
+        func widestLine(_ bytes: [UInt8]) -> Int {
+            var spans: [Set<Int>] = [], active = false
+            for y in 0..<240 {
+                let columns = (0..<300).filter { bytes[(y * 300 + $0) * 4 + 3] > 100 }
+                if columns.isEmpty { active = false }
+                else {
+                    if !active { spans.append([]) }
+                    spans[spans.count - 1].formUnion(columns)
+                    active = true
+                }
+            }
+            return spans.compactMap { columns in
+                guard let first = columns.min(), let last = columns.max() else { return nil }
+                return last - first
+            }.max() ?? 0
+        }
+        XCTAssertGreaterThan(widestLine(justified), widestLine(left) + 2)
+        let compact = try renderer.glyphs(for: title, canvas: canvas).extent.height
+        title.lineSpacing = 0.5
+        let spaced = try renderer.glyphs(for: title, canvas: canvas).extent.height
+        XCTAssertGreaterThan(spaced, compact + 5)
+    }
+
     func testApplyingPoseToAllFramesPreservesSplitContinuationMotion() throws {
         var original = TextClip(start: 0, duration: 4)
         original.keyframes = [

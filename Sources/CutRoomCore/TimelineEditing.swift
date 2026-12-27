@@ -94,7 +94,7 @@ extension Project {
     public mutating func insertVideoRange(mediaID: UUID, sourceIn: Double, sourceOut: Double, at time: Double,
                                           placement: VideoInsertionPlacement = .split) throws -> UUID {
         try validate()
-        guard let item = media.first(where: { $0.id == mediaID }), item.kind != .audio,
+        guard let item = media.first(where: { $0.id == mediaID }), item.kind == .video || item.kind == .image,
               sourceIn.isFinite, sourceOut.isFinite, sourceIn >= 0, (item.kind == .image || sourceOut <= item.duration),
               sourceOut - sourceIn >= 1.0 / 600 else {
             throw ProjectError.invalid("Choose a picture or video range at least 1/600 second long; video ranges must stay within the source.")

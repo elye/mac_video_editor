@@ -47,7 +47,8 @@ struct EditorView: View {
         editor.project.media.filter {
             (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)) &&
             (mediaFilter == "All" || (mediaFilter == "Video" && $0.kind == .video)
-             || (mediaFilter == "Audio" && $0.kind == .audio) || (mediaFilter == "Pictures" && $0.kind == .image))
+             || (mediaFilter == "Audio" && $0.kind == .audio) || (mediaFilter == "Pictures" && $0.kind == .image)
+             || (mediaFilter == "Text" && $0.kind == .richText))
         }
     }
 
@@ -79,6 +80,9 @@ struct EditorView: View {
         }
         .sheet(item: $insertionMedia) { media in
             VideoRangeInsertionView(editor: editor, media: media, position: insertionPosition)
+        }
+        .sheet(item: $editor.richTextSession) { session in
+            RichTextEditorView(editor: editor, session: session)
         }
         .overlay {
             if let progress = editor.exportProgress {
@@ -132,10 +136,11 @@ struct EditorView: View {
                 Text("MEDIA").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                 Spacer()
                 Text("\(editor.project.media.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                ToolButton(title: "Create rich text", symbol: "text.badge.plus", action: editor.newRichText)
                 ToolButton(title: "Import media", symbol: "plus", action: editor.importMedia)
             }
             Picker("Media type", selection: $mediaFilter) {
-                ForEach(["All", "Video", "Audio", "Pictures"], id: \.self) { Text($0) }
+                ForEach(["All", "Video", "Audio", "Pictures", "Text"], id: \.self) { Text($0) }
             }.pickerStyle(.segmented).labelsHidden()
             TextField("Search media", text: $search).textFieldStyle(.roundedBorder)
             if editor.project.media.isEmpty {
@@ -144,6 +149,7 @@ struct EditorView: View {
                     Image(systemName: "rectangle.stack.badge.plus").font(.system(size: 32, weight: .light)).foregroundStyle(.secondary)
                     Text("Your media").font(.headline)
                     Button("Import Media", action: editor.importMedia)
+                    Button("Create Rich Text", action: editor.newRichText)
                     Button("Create Sample Film", action: editor.createDemo).buttonStyle(.link)
                 }.frame(maxWidth: .infinity)
                 Spacer()
@@ -174,13 +180,15 @@ struct EditorView: View {
                         Image(nsImage: image).resizable().scaledToFill().frame(width: geometry.size.width, height: geometry.size.height).clipped()
                     } else {
                         Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.3))
-                        Image(systemName: media.kind == .audio ? "waveform" : (media.kind == .image ? "photo" : "film"))
+                        Image(systemName: media.kind == .audio ? "waveform" : (media.kind == .image ? "photo" : (media.kind == .richText ? "doc.richtext" : "film")))
                             .font(.title2).foregroundStyle(media.kind == .audio ? studioAccent : .secondary)
                             .frame(width: geometry.size.width, height: geometry.size.height)
                     }
                 }
-                Text(timecode(media.duration)).font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .padding(4).background(.black.opacity(0.7)).padding(4)
+                if media.kind != .richText {
+                    Text(timecode(media.duration)).font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .padding(4).background(.black.opacity(0.7)).padding(4)
+                }
             }
             .aspectRatio(16.0 / 9, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 5))
             .overlay {
@@ -194,7 +202,7 @@ struct EditorView: View {
                 Spacer(minLength: 0)
                 ToolButton(title: "Add \(media.name) to timeline", symbol: "plus.circle.fill") { editor.add(media) }
                     .foregroundStyle(studioAccent)
-                if media.kind != .audio {
+                if media.kind == .video || media.kind == .image {
                     ToolButton(title: "Add \(media.name) as visual overlay", symbol: "rectangle.on.rectangle") { editor.addOverlay(media) }
                         .disabled(editor.project.duration <= 0 || editor.project.overlays.count >= 8)
                 }
@@ -202,9 +210,9 @@ struct EditorView: View {
         }
         .draggable("media:\(media.id.uuidString)")
         .contextMenu {
-            Button("Preview") { editor.preview(media) }
+            Button(media.kind == .richText ? "Edit Rich Text" : "Preview") { editor.preview(media) }
             Button("Add to Timeline") { editor.add(media) }
-            if media.kind != .image {
+            if media.kind == .video || media.kind == .audio {
                 Button { if editor.add(media), let id = editor.selectedAudioID ?? editor.selectedClipID { editor.openLyrics(for: id) } } label: { Label("Add with Lyrics...", systemImage: "text.quote") }
             }
             if media.kind == .image {

@@ -1,3 +1,4 @@
+import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import CoreText
@@ -33,7 +34,7 @@ final class TextClipRenderer {
     }
 
     private func layout(for clip: TextClip, canvas: CGSize) throws -> Layout {
-        let key = "\(canvas.width):\(canvas.height):\(clip.size):\(clip.color.rawValue):\(clip.fontName):\(clip.text)" as NSString
+        let key = "\(canvas.width):\(canvas.height):\(clip.size):\(clip.color.rawValue):\(clip.fontName):\(clip.alignment.rawValue):\(clip.lineSpacing):\(clip.outlineWidth):\(clip.outlineColor.rawValue):\(clip.shadowEnabled):\(clip.shadowColor.rawValue):\(clip.text):\(clip.richText?.base64EncodedString() ?? "")" as NSString
         if let cached = cache.object(forKey: key) { return cached }
         let layout = try rasterize(clip, canvas: canvas)
         cache.setObject(layout, forKey: key, cost: Int(layout.image.extent.width * layout.image.extent.height) * 4)
@@ -183,37 +184,121 @@ public final class TextLayerRenderer {
 
 extension TextClipRenderer {
     private func rasterize(_ clip: TextClip, canvas: CGSize) throws -> Layout {
-        let color: CGColor
-        switch clip.color {
-        case .white: color = CGColor(gray: 1, alpha: 1)
-        case .yellow: color = CGColor(red: 1, green: 1, blue: 0, alpha: 1)
-        case .black: color = CGColor(gray: 0, alpha: 1)
+        func color(_ value: TextColor) -> CGColor {
+            switch value {
+            case .white: return CGColor(gray: 1, alpha: 1)
+            case .yellow: return CGColor(red: 1, green: 1, blue: 0, alpha: 1)
+            case .black: return CGColor(gray: 0, alpha: 1)
+            }
         }
-        var alignment = CTTextAlignment.center
-        let paragraph = withUnsafePointer(to: &alignment) { pointer in
-            var setting = CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: pointer)
-            return CTParagraphStyleCreate(&setting, 1)
+        var alignment: CTTextAlignment
+        switch clip.alignment {
+        case .left: alignment = .left
+        case .center: alignment = .center
+        case .right: alignment = .right
+        case .justified: alignment = .justified
         }
-        let string = NSAttributedString(string: clip.text, attributes: [
+        var spacing = CGFloat(clip.lineSpacing * clip.size * canvas.height)
+        let paragraph = withUnsafePointer(to: &alignment) { alignmentPointer in
+            withUnsafePointer(to: &spacing) { spacingPointer in
+                let settings = [
+                    CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignmentPointer),
+                    CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: spacingPointer)
+                ]
+                return CTParagraphStyleCreate(settings, settings.count)
+            }
+        }
+        var attributes: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName(clip.fontName as CFString, canvas.height * clip.size, nil),
             NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
-        ])
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color(clip.color)
+        ]
+        if clip.outlineWidth > 0 {
+            attributes[NSAttributedString.Key(kCTStrokeColorAttributeName as String)] = color(clip.outlineColor)
+            attributes[NSAttributedString.Key(kCTStrokeWidthAttributeName as String)] = -100 * clip.outlineWidth
+        }
+        let string: NSAttributedString
+        if let data = clip.richText {
+            let source = try RichTextDocument.read(data)
+            guard source.string == clip.text else { throw ProjectError.invalid("Rich text content does not match the title.") }
+            let styled = NSMutableAttributedString(attributedString: source)
+            let all = NSRange(location: 0, length: source.length)
+            let firstFont = source.length > 0 ? source.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
+            let scale = canvas.height * clip.size / max(1, firstFont?.pointSize ?? 12)
+            source.enumerateAttributes(in: all) { run, range, _ in
+                let font = (run[.font] as? NSFont) ?? NSFont.systemFont(ofSize: 12)
+                let superscript = (run[.superscript] as? NSNumber)?.intValue ?? 0
+                let fontSize = font.pointSize * scale
+                styled.addAttribute(.font, value: font.withSize(fontSize * (superscript == 0 ? 1 : 0.7)), range: range)
+                if superscript != 0 || run[.baselineOffset] != nil {
+                    let baseline = (run[.baselineOffset] as? NSNumber)?.doubleValue ?? 0
+                    let shift = superscript > 0 ? fontSize * 0.35 : (superscript < 0 ? -fontSize * 0.2 : 0)
+                    styled.addAttribute(.baselineOffset, value: baseline * scale + shift, range: range)
+                }
+                if let paragraph = (run[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle {
+                    paragraph.lineSpacing *= scale
+                    paragraph.paragraphSpacing *= scale
+                    paragraph.paragraphSpacingBefore *= scale
+                    styled.addAttribute(.paragraphStyle, value: paragraph, range: range)
+                }
+                if clip.outlineWidth > 0 {
+                    styled.addAttribute(NSAttributedString.Key(kCTStrokeColorAttributeName as String), value: color(clip.outlineColor), range: range)
+                    styled.addAttribute(NSAttributedString.Key(kCTStrokeWidthAttributeName as String), value: -100 * clip.outlineWidth, range: range)
+                }
+            }
+            string = styled
+        } else {
+            string = NSAttributedString(string: clip.text, attributes: attributes)
+        }
         let framesetter = CTFramesetterCreateWithAttributedString(string)
         let maxWidth = max(1, canvas.width * 0.94)
         let measured = CTFramesetterSuggestFrameSizeWithConstraints(framesetter, CFRange(), nil,
                                                                     CGSize(width: maxWidth, height: .greatestFiniteMagnitude), nil)
-        let width = Int(ceil(min(maxWidth, measured.width))) + 4
-        let height = Int(ceil(min(canvas.height, measured.height))) + 4
+        let fontSize = canvas.height * clip.size
+        let padding = (clip.outlineWidth > 0 || clip.shadowEnabled)
+            ? Int(ceil(fontSize * (clip.outlineWidth + (clip.shadowEnabled ? 0.4 : 0)))) : 0
+        let width = Int(ceil(min(maxWidth, measured.width))) + 4 + padding * 2
+        let height = Int(ceil(min(canvas.height, measured.height))) + 4 + padding * 2
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
             throw ProjectError.invalid("Cannot create the text clip bitmap.")
         }
-        let path = CGPath(rect: CGRect(x: 1, y: 1, width: width - 2, height: height - 2), transform: nil)
+        let path = CGPath(rect: CGRect(x: padding + 1, y: padding + 1,
+                                       width: width - padding * 2 - 2, height: height - padding * 2 - 2), transform: nil)
         let frame = CTFramesetterCreateFrame(framesetter, CFRange(), path, nil)
+        if clip.shadowEnabled {
+            context.setShadow(offset: CGSize(width: fontSize * 0.08, height: -fontSize * 0.08),
+                              blur: fontSize * 0.12, color: color(clip.shadowColor))
+        }
         CTFrameDraw(frame, context)
+        if clip.richText != nil { drawStrikethroughs(frame, in: context) }
         guard let bitmap = context.makeImage() else { throw ProjectError.invalid("Cannot render text clip.") }
         return Layout(image: CIImage(cgImage: bitmap), rows: cells(in: frame, text: clip.text, width: width, height: height))
+    }
+
+    private func drawStrikethroughs(_ frame: CTFrame, in context: CGContext) {
+        let lines = CTFrameGetLines(frame) as! [CTLine]
+        var origins = Array(repeating: CGPoint.zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRange(), &origins)
+        let bounds = CTFrameGetPath(frame).boundingBox
+        for (index, line) in lines.enumerated() {
+            for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                guard let style = attributes[NSAttributedString.Key.strikethroughStyle] as? NSNumber, style.intValue != 0 else { continue }
+                let range = CTRunGetStringRange(run)
+                let x = CTLineGetOffsetForStringIndex(line, range.location, nil)
+                var ascent: CGFloat = 0, descent: CGFloat = 0
+                let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(), &ascent, &descent, nil))
+                let baseline = (attributes[NSAttributedString.Key.baselineOffset] as? NSNumber)?.doubleValue ?? 0
+                let color = (attributes[NSAttributedString.Key.foregroundColor] as? NSColor)?.cgColor ?? CGColor(gray: 1, alpha: 1)
+                context.setStrokeColor(color)
+                context.setLineWidth(max(1, ascent / 15))
+                let y = bounds.minY + origins[index].y + baseline + ascent * 0.3
+                context.move(to: CGPoint(x: bounds.minX + origins[index].x + x, y: y))
+                context.addLine(to: CGPoint(x: bounds.minX + origins[index].x + x + width, y: y))
+                context.strokePath()
+            }
+        }
     }
 
     private func cells(in frame: CTFrame, text: String, width: Int, height: Int) -> [[Cell]] {

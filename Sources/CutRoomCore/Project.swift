@@ -1,7 +1,7 @@
 import Foundation
 
 public enum MediaKind: String, Codable, Sendable {
-    case video, audio, image
+    case video, audio, image, richText
 }
 
 public struct MediaItem: Identifiable, Codable, Equatable, Sendable {
@@ -368,7 +368,7 @@ public struct Project: Codable, Equatable, Sendable {
                     }
                 }
                 for clip in clips + overlays.map(\.clip) {
-            guard let item = media.first(where: { $0.id == clip.mediaID }), item.kind != .audio,
+            guard let item = media.first(where: { $0.id == clip.mediaID }), item.kind == .video || item.kind == .image,
                   (!clip.isReversed || item.kind == .video),
                   [clip.sourceIn, clip.sourceOut, clip.speed, clip.volume, clip.exposure,
                    clip.saturation, clip.zoom, clip.fadeIn, clip.fadeOut].allSatisfy(\.isFinite),
@@ -384,7 +384,7 @@ public struct Project: Codable, Equatable, Sendable {
         }
         for clip in audio {
             guard media.contains(where: { $0.id == clip.mediaID }),
-                  let item = media.first(where: { $0.id == clip.mediaID }), item.kind != .image,
+                  let item = media.first(where: { $0.id == clip.mediaID }), item.kind == .audio || item.kind == .video,
                   [clip.start, clip.sourceIn, clip.sourceOut, clip.volume, clip.fadeIn, clip.fadeOut].allSatisfy(\.isFinite),
                   clip.start >= 0, clip.sourceIn >= 0, clip.sourceOut > clip.sourceIn,
                   clip.sourceOut <= item.duration + 0.01, (0...2).contains(clip.volume),

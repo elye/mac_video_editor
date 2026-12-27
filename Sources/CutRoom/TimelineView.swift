@@ -450,7 +450,13 @@ struct TimelineView: View {
                 guard !editor.locked, let value = values.first else { return false }
                 if isArtLane(at: location.y, rows: overlayRows) { return acceptArtDrop([.token(value)], at: location.x / pixelsPerSecond) }
                 let audioTop = videoBottom + overlayHeight + textTrackHeight
-                if location.y >= audioTop - textTrackHeight && location.y < audioTop { return false }
+                if location.y >= audioTop - textTrackHeight && location.y < audioTop {
+                    if value.hasPrefix("media:"), let id = UUID(uuidString: String(value.dropFirst(6))),
+                       let media = editor.media(id), media.kind == .richText {
+                        return editor.addRichText(media, at: location.x / pixelsPerSecond)
+                    }
+                    return false
+                }
                 if location.y >= audioTop && location.y < audioTop + audioHeight {
                     if value.hasPrefix("media:"), let id = UUID(uuidString: String(value.dropFirst(6))),
                        let media = editor.media(id) { editor.addAsAudio(media, at: location.x / pixelsPerSecond) }

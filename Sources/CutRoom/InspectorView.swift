@@ -193,18 +193,49 @@ struct InspectorView: View {
         switch editor.elementInspectorTab {
         case .specific:
             section("Specific") {
-                TextField("Text", text: textBinding(clip, \.text, "Edit text"), axis: .vertical)
-                    .lineLimit(2...5).textFieldStyle(.roundedBorder)
-                Picker("Font", selection: textBinding(clip, \.fontName, "Text font")) {
-                    ForEach(TextFontChoice.options(current: clip.fontName), id: \.postScriptName) { choice in
-                        Text(choice.family).tag(choice.postScriptName)
+                if clip.richText != nil {
+                    Text(clip.text).lineLimit(4)
+                    Button("Edit Rich Text…") { editor.openRichTextClip(clip) }
+                } else {
+                    TextEditor(text: textBinding(clip, \.text, "Edit text"))
+                        .frame(height: 90)
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.35)))
+                        .accessibilityLabel("Text")
+                        .id(clip.id)
+                    Button("Format Rich Text…") { editor.openRichTextClip(clip) }
+                    Picker("Font", selection: textBinding(clip, \.fontName, "Text font")) {
+                        ForEach(TextFontChoice.options(current: clip.fontName), id: \.postScriptName) { choice in
+                            Text(choice.family).tag(choice.postScriptName)
+                        }
+                    }
+                    Picker("Color", selection: textBinding(clip, \.color, "Text color")) {
+                        ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }
+                    }
+                    Picker("Alignment", selection: textBinding(clip, \.alignment, "Text alignment")) {
+                        ForEach(TextParagraphAlignment.allCases, id: \.self) { alignment in
+                            Text(alignment.rawValue.capitalized).tag(alignment)
+                        }
+                    }
+                    numeric("Extra line spacing", value: textBinding(clip, \.lineSpacing, "Text line spacing"), range: 0...2, suffix: "x")
+                        .help("Extra space between lines, as a multiple of the font size.")
+                }
+                numeric("Outline width", value: textBinding(clip, \.outlineWidth, "Text outline width"), range: 0...0.2, suffix: "x")
+                    .help("Outline width as a multiple of the font size; zero disables the outline.")
+                if clip.outlineWidth > 0 {
+                    Picker("Outline color", selection: textBinding(clip, \.outlineColor, "Text outline color")) {
+                        ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }
                     }
                 }
-                Picker("Color", selection: textBinding(clip, \.color, "Text color")) {
-                    ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }
+                Toggle("Shadow", isOn: textBinding(clip, \.shadowEnabled, "Text shadow"))
+                if clip.shadowEnabled {
+                    Picker("Shadow color", selection: textBinding(clip, \.shadowColor, "Text shadow color")) {
+                        ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }
+                    }
                 }
                 Button("Reset Appearance") { editor.resetTextAppearance(clip.id) }
-                    .help("Restore default appearance with identical Start and End frames. Keeps the text and timing.")
+                    .help(clip.richText == nil
+                          ? "Restore default appearance with identical Start and End frames. Keeps the text and timing."
+                          : "Reset placement, effects and motion. Keeps rich-text formatting and timing.")
             }
             elementTimingSettings(start: textBinding(clip, \.start, "Text start"),
                                   duration: Binding(get: { clip.duration }, set: { editor.resizeText(clip.id, duration: $0) }),

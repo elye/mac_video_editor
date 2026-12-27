@@ -55,29 +55,37 @@ struct CutRoomApp: App {
         .defaultSize(width: 1440, height: 900)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Project", action: editor.newProject).keyboardShortcut("n")
-                Button("Open Project...", action: editor.openProject).keyboardShortcut("o")
+                Button("New Project", action: editor.newProject).keyboardShortcut("n").disabled(editor.richTextSession != nil)
+                Button("Open Project...", action: editor.openProject).keyboardShortcut("o").disabled(editor.richTextSession != nil)
                 Divider()
-                Button("Import Media...", action: editor.importMedia).keyboardShortcut("i")
-                Button("Import and Insert Media...", action: editor.importAndInsertMedia).keyboardShortcut("i", modifiers: [.command, .option])
-                Button("Save Project") { Task { await editor.save() } }.keyboardShortcut("s")
-                Button("Save Project As...") { Task { await editor.save(asNew: true) } }.keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("Import Media...", action: editor.importMedia).keyboardShortcut("i").disabled(editor.richTextSession != nil)
+                Button("Import and Insert Media...", action: editor.importAndInsertMedia).keyboardShortcut("i", modifiers: [.command, .option]).disabled(editor.richTextSession != nil)
+                Button("Save Project") { Task { await editor.save() } }.keyboardShortcut("s").disabled(editor.richTextSession != nil)
+                Button("Save Project As...") { Task { await editor.save(asNew: true) } }.keyboardShortcut("s", modifiers: [.command, .shift]).disabled(editor.richTextSession != nil)
                 Button("Export Movie...", action: editor.exportMovie).keyboardShortcut("e")
-                    .disabled(editor.project.duration <= 0 || editor.locked)
+                    .disabled(editor.project.duration <= 0 || editor.locked || editor.richTextSession != nil)
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo", action: editor.undo).keyboardShortcut("z").disabled(!editor.canUndo || editor.locked)
-                Button("Redo", action: editor.redo).keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!editor.canRedo || editor.locked)
+                Button("Undo") {
+                    if editor.richTextSession != nil { NSApp.keyWindow?.firstResponder?.undoManager?.undo() }
+                    else { editor.undo() }
+                }.keyboardShortcut("z").disabled(editor.locked || (editor.richTextSession == nil && !editor.canUndo))
+                Button("Redo") {
+                    if editor.richTextSession != nil { NSApp.keyWindow?.firstResponder?.undoManager?.redo() }
+                    else { editor.redo() }
+                }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(editor.locked || (editor.richTextSession == nil && !editor.canRedo))
             }
             CommandMenu("Clip") {
-                Button("Split at Playhead", action: editor.split).keyboardShortcut("b").disabled(editor.sourceName != nil || editor.locked || !editor.canSplitTextSelection)
-                Button("Add Text at Playhead", action: editor.addText).disabled(editor.locked)
-                Button("Duplicate", action: editor.duplicate).keyboardShortcut("d").disabled(editor.locked)
+                Button("Split at Playhead", action: editor.split).keyboardShortcut("b").disabled(editor.sourceName != nil || editor.locked || editor.richTextSession != nil || !editor.canSplitTextSelection)
+                Button("Add Text at Playhead", action: editor.addText).disabled(editor.locked || editor.richTextSession != nil)
+                Button("Duplicate", action: editor.duplicate).keyboardShortcut("d").disabled(editor.locked || editor.richTextSession != nil)
                 Button("Delete", action: editor.deleteSelection).keyboardShortcut(.delete, modifiers: .command)
-                    .disabled(editor.locked || !editor.hasTimelineSelection)
+                    .disabled(editor.locked || editor.richTextSession != nil || !editor.hasTimelineSelection)
                 Divider()
                 Button("Move Earlier") { editor.moveSelection(-1) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                    .disabled(editor.richTextSession != nil)
                 Button("Move Later") { editor.moveSelection(1) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                    .disabled(editor.richTextSession != nil)
             }
         }
     }

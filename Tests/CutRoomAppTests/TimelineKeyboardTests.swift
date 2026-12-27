@@ -8,6 +8,269 @@ import XCTest
 
 final class TimelineKeyboardTests: XCTestCase {
     @MainActor
+    func testRichTextSheetKeepsAlignmentWithinVisibleTextArea() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let editor = EditorStore(recoveryDirectory: directory)
+        let session = RichTextSession(target: .new, name: "Test", text: NSAttributedString(string: "Text", attributes: [
+            .font: NSFont.systemFont(ofSize: 24)
+        ]))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: RichTextEditorView(editor: editor, session: session))
+        window.contentView = host
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        func findTextView(_ view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView, text.string == "Text" { return text }
+            return view.subviews.lazy.compactMap { findTextView($0) }.first
+        }
+        let field = try XCTUnwrap(findTextView(host))
+        let scroll = try XCTUnwrap(field.enclosingScrollView)
+        let container = try XCTUnwrap(field.textContainer)
+        let layout = try XCTUnwrap(field.layoutManager)
+        let scrollFrame = scroll.convert(scroll.bounds, to: host)
+        XCTAssertGreaterThanOrEqual(scrollFrame.minX, host.bounds.minX)
+        XCTAssertLessThanOrEqual(scrollFrame.maxX, host.bounds.maxX)
+        XCTAssertEqual(field.bounds.width, scroll.contentSize.width, accuracy: 1)
+        XCTAssertEqual(container.containerSize.width, scroll.contentSize.width, accuracy: 1)
+        field.selectAll(nil)
+        field.alignRight(nil)
+        layout.ensureLayout(for: container)
+        let right = layout.boundingRect(forGlyphRange: NSRange(location: 0, length: 4), in: container)
+        XCTAssertLessThan(right.maxX, scroll.contentSize.width)
+    }
+
+    @MainActor
+    func testRichTextAlignmentFitsVisibleEditorAtDifferentWidths() async throws {
+        _ = NSApplication.shared
+        let model = RichTextEditorModel(text: NSAttributedString(string: "Text", attributes: [
+            .font: NSFont.systemFont(ofSize: 24)
+        ]))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 240),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: RichTextSurface(textView: model.textView))
+        window.contentView = host
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        let field = model.textView
+        let scroll = try XCTUnwrap(field.enclosingScrollView)
+        let container = try XCTUnwrap(field.textContainer)
+        let layout = try XCTUnwrap(field.layoutManager)
+        func check(_ width: CGFloat) async throws {
+            window.setContentSize(NSSize(width: width, height: 240))
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            field.selectAll(nil)
+            field.insertText("Text", replacementRange: field.selectedRange())
+            func inkX(_ alignment: NSTextAlignment) -> CGFloat {
+                field.selectAll(nil)
+                model.setAlignment(alignment)
+                layout.ensureLayout(for: container)
+                return layout.boundingRect(forGlyphRange: NSRange(location: 0, length: 4), in: container).midX
+            }
+            let left = inkX(.left), center = inkX(.center), right = inkX(.right)
+            XCTAssertGreaterThan(center, left)
+            XCTAssertGreaterThan(right, center)
+            XCTAssertLessThan(right, scroll.contentSize.width)
+            field.selectAll(nil)
+            field.insertText(String(repeating: "A reasonably long sentence ", count: 8), replacementRange: field.selectedRange())
+            window.layoutIfNeeded()
+            field.setFrameSize(NSSize(width: scroll.contentSize.width * 2, height: field.frame.height))
+            scroll.tile()
+            XCTAssertEqual(field.bounds.width, scroll.contentSize.width, accuracy: 1)
+            XCTAssertEqual(container.containerSize.width, field.bounds.width, accuracy: 1)
+            for alignment in [NSTextAlignment.left, .center, .right] {
+                field.setSelectedRange(NSRange(location: 0, length: field.string.utf16.count))
+                model.setAlignment(alignment)
+                layout.ensureLayout(for: container)
+                let glyphs = layout.glyphRange(for: container)
+                let bounds = layout.boundingRect(forGlyphRange: glyphs, in: container)
+                XCTAssertLessThanOrEqual(bounds.maxX, scroll.contentSize.width)
+                XCTAssertLessThanOrEqual(field.bounds.width, scroll.contentSize.width + 1)
+            }
+        }
+        try await check(460)
+        try await check(700)
+    }
+
+    @MainActor
+    func testRichTextFontFamilyChangesSelectionAndTypingAttributes() throws {
+        _ = NSApplication.shared
+        let source = NSFont.systemFont(ofSize: 24)
+        let model = RichTextEditorModel(text: NSAttributedString(string: "One two", attributes: [
+            .font: source, .foregroundColor: NSColor.red, .underlineStyle: NSUnderlineStyle.single.rawValue
+        ]))
+        let family = try XCTUnwrap(model.fontFamilies.first {
+            $0 != source.familyName && NSFontManager.shared.availableMembers(ofFontFamily: $0)?.isEmpty == false
+        })
+        let field = model.textView
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = field
+        XCTAssertTrue(window.makeFirstResponder(field))
+        field.setSelectedRange(NSRange(location: 0, length: 3))
+        model.setFontFamily(family)
+        let storage = try XCTUnwrap(field.textStorage)
+        let changed = try XCTUnwrap(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        let unchanged = try XCTUnwrap(storage.attribute(.font, at: 4, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(changed.familyName, family)
+        XCTAssertEqual(changed.pointSize, source.pointSize, accuracy: 0.1)
+        XCTAssertEqual(unchanged, source)
+        XCTAssertEqual(model.fontFamily, family)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .red)
+        XCTAssertEqual(storage.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int, NSUnderlineStyle.single.rawValue)
+        let undo = try XCTUnwrap(field.undoManager)
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        XCTAssertEqual((storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.familyName, source.familyName)
+        undo.redo()
+        XCTAssertEqual((storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.familyName, family)
+        let reopened = try RichTextDocument.read(model.data())
+        XCTAssertEqual((reopened.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.familyName, family)
+        field.setSelectedRange(NSRange(location: 4, length: 0))
+        model.setFontFamily(family)
+        XCTAssertEqual((field.typingAttributes[.font] as? NSFont)?.familyName, family)
+        field.insertText("X", replacementRange: field.selectedRange())
+        XCTAssertEqual((storage.attribute(.font, at: 4, effectiveRange: nil) as? NSFont)?.familyName, family)
+        XCTAssertNil(model.error)
+        model.setFontFamily("A font family that does not exist")
+        XCTAssertNotNil(model.error)
+        XCTAssertEqual((storage.attribute(.font, at: 4, effectiveRange: nil) as? NSFont)?.familyName, family)
+    }
+
+    @MainActor
+    func testRichTextEditorFormatsSelectionsAndTypesNewlines() throws {
+        _ = NSApplication.shared
+        let model = RichTextEditorModel(text: NSAttributedString(string: "One two", attributes: [
+            .font: NSFont.systemFont(ofSize: 24), .foregroundColor: NSColor.white
+        ]))
+        let field = model.textView
+        field.setSelectedRange(NSRange(location: 4, length: 3))
+        model.toggleFont(.boldFontMask)
+        model.toggleFont(.italicFontMask)
+        model.toggle(.underlineStyle)
+        model.toggle(.strikethroughStyle)
+        model.toggle(.superscript)
+        model.setColor(.red)
+        model.setAlignment(.right)
+        model.changeLineSpacing(4)
+        let decoded = try RichTextDocument.read(model.data())
+        let font = try XCTUnwrap(decoded.attribute(.font, at: 4, effectiveRange: nil) as? NSFont)
+        let traits = NSFontManager.shared.traits(of: font)
+        XCTAssertTrue(traits.contains(.boldFontMask))
+        XCTAssertTrue(traits.contains(.italicFontMask))
+        XCTAssertNotNil(decoded.attribute(.underlineStyle, at: 4, effectiveRange: nil))
+        XCTAssertNotNil(decoded.attribute(.strikethroughStyle, at: 4, effectiveRange: nil))
+        XCTAssertNotNil(decoded.attribute(.superscript, at: 4, effectiveRange: nil))
+        XCTAssertEqual((decoded.attribute(.paragraphStyle, at: 4, effectiveRange: nil) as? NSParagraphStyle)?.alignment, .right)
+        XCTAssertGreaterThan((decoded.attribute(.paragraphStyle, at: 4, effectiveRange: nil) as? NSParagraphStyle)?.lineSpacing ?? 0, 0)
+        field.setSelectedRange(NSRange(location: field.string.utf16.count, length: 0))
+        field.insertText("\nNext", replacementRange: field.selectedRange())
+        XCTAssertEqual(try RichTextDocument.read(model.data()).string, "One two\nNext")
+    }
+
+    @MainActor
+    func testRichTextFormattingCanBeUndoneInEditor() throws {
+        _ = NSApplication.shared
+        let model = RichTextEditorModel(text: NSAttributedString(string: "Text", attributes: [
+            .font: NSFont.systemFont(ofSize: 24)
+        ]))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = model.textView
+        XCTAssertTrue(window.makeFirstResponder(model.textView))
+        model.textView.selectAll(nil)
+        model.toggle(.underlineStyle)
+        let undo = try XCTUnwrap(model.textView.undoManager)
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        XCTAssertNil(model.textView.textStorage?.attribute(.underlineStyle, at: 0, effectiveRange: nil))
+        undo.redo()
+        XCTAssertNotNil(model.textView.textStorage?.attribute(.underlineStyle, at: 0, effectiveRange: nil))
+    }
+
+    @MainActor
+    func testRichTextMediaAndTimelineCopiesAreIndependent() throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let editor = EditorStore(recoveryDirectory: directory)
+        let first = try RichTextDocument.write(NSAttributedString(string: "First", attributes: [.font: NSFont.boldSystemFont(ofSize: 24)]))
+        try editor.saveRichText(first, name: "Title", target: .new)
+        let media = try XCTUnwrap(editor.project.media.first)
+        XCTAssertEqual(media.kind, .richText)
+        XCTAssertTrue(editor.addRichText(media, at: 0))
+        let firstClip = try XCTUnwrap(editor.selectedText)
+        XCTAssertTrue(editor.addRichText(media, at: 0))
+        let secondClip = try XCTUnwrap(editor.selectedText)
+        let changed = try RichTextDocument.write(NSAttributedString(string: "Changed"))
+        try editor.saveRichText(changed, name: "Title", target: .media(media.id))
+        XCTAssertEqual(editor.project.textClips.first(where: { $0.id == firstClip.id })?.text, "First")
+        try editor.saveRichText(changed, name: "Clip", target: .clip(secondClip.id))
+        XCTAssertEqual(editor.project.textClips.first(where: { $0.id == firstClip.id })?.text, "First")
+        XCTAssertEqual(editor.project.textClips.first(where: { $0.id == secondClip.id })?.text, "Changed")
+        editor.undo()
+        XCTAssertEqual(editor.project.textClips.first(where: { $0.id == secondClip.id })?.text, "First")
+        let package = directory.appendingPathComponent("film.cutroom")
+        try ProjectStorage.save(editor.project, to: package)
+        let reopened = try ProjectStorage.load(from: package)
+        XCTAssertEqual(reopened.textClips, editor.project.textClips)
+        XCTAssertEqual(try RichTextDocument.read(RichTextDocument.load(from: URL(fileURLWithPath: reopened.media[0].path))).string, "Changed")
+    }
+
+    @MainActor
+    func testTextInspectorAcceptsReturnAsNewline() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let title = TextClip(start: 0, duration: 3)
+        var project = Project()
+        project.textClips = [title]
+        let editor = EditorStore(recoveryDirectory: directory)
+        editor.reset(project, url: nil)
+        editor.selectText(title.id)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 700),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { editor.reset(Project(), url: nil); window.close() }
+        let host = NSHostingView(rootView: InspectorView(editor: editor))
+        window.contentView = host
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        func findTextView(_ view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView, text.isEditable { return text }
+            return view.subviews.lazy.compactMap { findTextView($0) }.first
+        }
+        let field = try XCTUnwrap(findTextView(host))
+        XCTAssertTrue(window.makeFirstResponder(field))
+        field.selectAll(nil)
+        field.insertText("First", replacementRange: field.selectedRange())
+        try await Task.sleep(for: .milliseconds(50))
+        let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                  windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                                  charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        field.keyDown(with: enter)
+        try await Task.sleep(for: .milliseconds(50))
+        field.insertText("Second", replacementRange: field.selectedRange())
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(editor.selectedText?.text, "First\nSecond")
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
     func testSplitArtSharesRowAndKeyboardNavigation() async throws {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
