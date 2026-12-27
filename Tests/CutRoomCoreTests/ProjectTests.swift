@@ -2,6 +2,58 @@ import XCTest
 @testable import CutRoomCore
 
 final class ProjectTests: XCTestCase {
+    func testArtRowsPackClipsAndKeepSplitPiecesTogether() throws {
+        let media = MediaItem(name: "Art", path: "/tmp/art.png", duration: 10, kind: .image)
+        func art(_ start: Double, _ duration: Double) -> OverlayClip {
+            var clip = OverlayClip(mediaID: media.id, sourceOut: duration)
+            clip.start = start
+            clip.gifAnimation = GIFAnimation()
+            return clip
+        }
+        var project = Project()
+        project.media = [media]
+        let long = art(0, 10)
+        let overlapping = art(0, 5)
+        let later = art(10, 2)
+        var ordinary = OverlayClip(mediaID: media.id, sourceOut: 1)
+        ordinary.start = 12
+        project.overlays = [long, overlapping, later, ordinary]
+        XCTAssertEqual(project.overlayTimelineRows.map { $0.map(\.id) },
+                       [[ordinary.id], [overlapping.id, later.id], [long.id]])
+
+        var animation = GIFAnimation()
+        animation.entrance = .pop
+        animation.exit = .flyRight
+        animation.emphasis = .bounce
+        project.overlays[0].gifAnimation = animation
+        try project.splitOverlay(long.id, at: 5)
+        let left = project.overlays[0], right = project.overlays[1]
+        XCTAssertEqual(left.gifAnimation?.entrance, .pop)
+        XCTAssertEqual(left.gifAnimation?.exit, GIFEdgeAnimation.none)
+        XCTAssertEqual(right.gifAnimation?.entrance, GIFEdgeAnimation.none)
+        XCTAssertEqual(right.gifAnimation?.exit, .flyRight)
+        XCTAssertEqual(left.gifAnimation?.emphasis, .bounce)
+        XCTAssertEqual(right.gifAnimation?.emphasis, .bounce)
+        XCTAssertTrue(project.overlayTimelineRows.contains { $0.map(\.id).contains(left.id) && $0.map(\.id).contains(right.id) })
+        let restored = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(restored.overlayTimelineRows, project.overlayTimelineRows)
+
+        project.overlays[1].start = 4
+        XCTAssertFalse(project.overlayTimelineRows.contains { $0.map(\.id).contains(left.id) && $0.map(\.id).contains(right.id) })
+        var overlappingSplit = project
+        try overlappingSplit.splitOverlay(left.id, at: 2.5)
+        let newRightID = overlappingSplit.overlays[1].id
+        XCTAssertTrue(overlappingSplit.overlayTimelineRows.contains {
+            $0.map(\.id).contains(left.id) && $0.map(\.id).contains(newRightID)
+        })
+        project.overlays[1].start = 5
+        XCTAssertTrue(project.overlayTimelineRows.contains { $0.map(\.id).contains(left.id) && $0.map(\.id).contains(right.id) })
+
+        try project.splitOverlay(ordinary.id, at: 12.5)
+        XCTAssertNil(project.overlays.first { $0.id == ordinary.id }?.gifAnimation)
+        XCTAssertNil(project.overlays.first { $0.id == ordinary.id }?.artTrackGroupID)
+    }
+
     func testAudioTimelineRowsPackNonoverlappingClipsAndKeepNeighborsOnTheirRow() {
         let mediaID = UUID()
         var first = AudioClip(mediaID: mediaID, sourceOut: 5)

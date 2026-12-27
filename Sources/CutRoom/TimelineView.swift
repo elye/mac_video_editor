@@ -15,6 +15,7 @@ struct TimelineView: View {
     @State private var timelineFrame = CGRect.zero
     @State private var audioDragRows: [[UUID]]?
     @State private var textDragRows: [[UUID]]?
+    @State private var overlayDragRows: [[UUID]]?
 
     enum ClipScrollTarget: Hashable {
         case clip(TimelineClipSelection)
@@ -55,11 +56,12 @@ struct TimelineView: View {
                         let overlayEnd = editor.project.overlays.map { $0.start + $0.duration }.max() ?? 0
                         let width = max(geometry.size.width - 90, max(textEnd, audioEnd, overlayEnd, editor.project.duration) * pixelsPerSecond + 120)
                         let rows = displayedTextRows
+                        let overlayRows = displayedOverlayRows
                         let audioRows = displayedAudioRows
                         let textHeight = rows.isEmpty ? TimelineTrackHint.rowHeight : Double(rows.count) * TextTimelineTrack.rowHeight
                         HStack(alignment: .top, spacing: 0) {
-                            laneLabels(textTrackHeight: textHeight, audioRowCount: audioRows.count)
-                            timelineLanes(width: width, textRows: rows, textTrackHeight: textHeight, audioRows: audioRows)
+                            laneLabels(overlayRows: overlayRows, textTrackHeight: textHeight, audioRowCount: audioRows.count)
+                            timelineLanes(width: width, overlayRows: overlayRows, textRows: rows, textTrackHeight: textHeight, audioRows: audioRows)
                         }
                     }
                     .coordinateSpace(name: "timelineViewport")
@@ -344,14 +346,25 @@ struct TimelineView: View {
         editor.project.overlays.contains(where: { $0.gifAnimation != nil }) ? 0 : TimelineTrackHint.rowHeight
     }
 
-    private func isArtLane(at y: Double) -> Bool {
+    private func isArtLane(at y: Double, rows: [[OverlayClip]]) -> Bool {
         var top = 30 + mainVideoLaneHeight
-        for overlay in editor.project.overlays.reversed() {
+        for row in rows {
+            guard let overlay = row.first else { continue }
             let end = top + overlayLaneHeight(overlay)
             if y >= top, y < end { return overlay.gifAnimation != nil }
             top = end
         }
         return y >= top && y < top + emptyArtHeight
+    }
+
+    private var displayedOverlayRows: [[OverlayClip]] {
+        guard let frozen = overlayDragRows else { return editor.project.overlayTimelineRows }
+        let clips = Dictionary(uniqueKeysWithValues: editor.project.overlays.map { ($0.id, $0) })
+        let assigned = Set(frozen.flatMap { $0 })
+        var remaining = editor.project
+        remaining.overlays.removeAll { assigned.contains($0.id) }
+        return frozen.map { $0.compactMap { clips[$0] } }.filter { !$0.isEmpty }
+            + remaining.overlayTimelineRows
     }
 
     private var displayedAudioRows: [[AudioClip]] {
@@ -368,11 +381,12 @@ struct TimelineView: View {
         return frozen.map { $0.compactMap { clips[$0] } }
     }
 
-    private func laneLabels(textTrackHeight: Double, audioRowCount: Int) -> some View {
+    private func laneLabels(overlayRows: [[OverlayClip]], textTrackHeight: Double, audioRowCount: Int) -> some View {
                         VStack(alignment: .leading, spacing: 0) {
                             Color.clear.frame(height: 30)
                             Label(editor.project.clips.isEmpty ? "Canvas" : "Video", systemImage: "film").frame(height: mainVideoLaneHeight)
-                            ForEach(Array(editor.project.overlays.reversed())) { overlay in
+                            ForEach(overlayRows.indices, id: \.self) { index in
+                                let overlay = overlayRows[index][0]
                                 Label(overlay.gifAnimation != nil ? "Art" : "Layer \((editor.project.overlays.firstIndex(where: { $0.id == overlay.id }) ?? 0) + 1)", systemImage: overlay.gifAnimation != nil ? "photo" : "rectangle.on.rectangle").frame(height: overlayLaneHeight(overlay))
                             }
                             if !editor.project.overlays.contains(where: { $0.gifAnimation != nil }) {
@@ -385,8 +399,8 @@ struct TimelineView: View {
                         }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.leading, 14).frame(width: 84, alignment: .leading)
     }
 
-    private func timelineLanes(width: Double, textRows: [[TextClip]], textTrackHeight: Double, audioRows: [[AudioClip]]) -> some View {
-        let overlayHeight = editor.project.overlays.reduce(emptyArtHeight) { $0 + overlayLaneHeight($1) }
+    private func timelineLanes(width: Double, overlayRows: [[OverlayClip]], textRows: [[TextClip]], textTrackHeight: Double, audioRows: [[AudioClip]]) -> some View {
+        let overlayHeight = overlayRows.reduce(emptyArtHeight) { $0 + overlayLaneHeight($1[0]) }
         let audioHeight = audioRows.isEmpty ? TimelineTrackHint.rowHeight : Double(audioRows.count) * 80
         let videoBottom = 30 + mainVideoLaneHeight
         let laneHeight = videoBottom + overlayHeight + textTrackHeight + audioHeight + Double(editor.project.lyrics.count * 32)
@@ -394,7 +408,9 @@ struct TimelineView: View {
             VStack(alignment: .leading, spacing: 0) {
                 ruler(width: width)
                 mainVideoLane(width: width)
-                ForEach(Array(editor.project.overlays.reversed())) { overlay in overlayStrip(overlay, width: width) }
+                ForEach(overlayRows.indices, id: \.self) { index in
+                    overlayStrip(overlayRows[index], width: width)
+                }
                 if emptyArtHeight > 0 {
                     TimelineTrackHint(title: "Add GIF or Picture at Playhead", width: width, action: editor.importArt)
                         .timelineDropHighlight(isEmptyArtDropTarget)
@@ -432,7 +448,7 @@ struct TimelineView: View {
             }
             .dropDestination(for: String.self) { values, location in
                 guard !editor.locked, let value = values.first else { return false }
-                if isArtLane(at: location.y) { return acceptArtDrop([.token(value)], at: location.x / pixelsPerSecond) }
+                if isArtLane(at: location.y, rows: overlayRows) { return acceptArtDrop([.token(value)], at: location.x / pixelsPerSecond) }
                 let audioTop = videoBottom + overlayHeight + textTrackHeight
                 if location.y >= audioTop - textTrackHeight && location.y < audioTop { return false }
                 if location.y >= audioTop && location.y < audioTop + audioHeight {
@@ -510,36 +526,47 @@ struct TimelineView: View {
         }
     }
 
-    private func overlayStrip(_ overlay: OverlayClip, width: Double) -> some View {
-                                    HStack(spacing: 0) {
-                                        Color.clear.frame(width: min(overlay.start * pixelsPerSecond, width - 24))
-                                        OverlayTimelineStrip(editor: editor, overlay: overlay, pixelsPerSecond: pixelsPerSecond)
-                                            .frame(width: max(24, overlay.duration * pixelsPerSecond), height: overlayLaneHeight(overlay) - 8)
-                                            .overlay(alignment: .leading) {
-                                                ClipEdge(target: .leadingEdge(.overlay(overlay.id)), selected: editor.selectedOverlayID == overlay.id)
-                                            }
-                                            .overlay(alignment: .trailing) {
-                                                ClipEdge(target: .trailingEdge(.overlay(overlay.id)), selected: editor.selectedOverlayID == overlay.id)
-                                            }
-                                            .overlay(alignment: .leading) {
-                                                ClipEdge(target: .playbackEdge(.overlay(overlay.id)), selected: editor.selectedOverlayID == overlay.id)
-                                                    .offset(x: (min(editor.project.duration, overlay.start + overlay.duration) - overlay.start) * pixelsPerSecond)
-                                            }
-                                            .background { ClipFrame(selection: .overlay(overlay.id)) }
-                                            .id(ClipScrollTarget.clip(.overlay(overlay.id)))
-                                        Spacer(minLength: 0)
-                                    }.frame(width: width, height: overlayLaneHeight(overlay), alignment: .leading)
-                                        .background(TimelineTrackHint.background).clipped()
-                                        .timelineDropHighlight(targetedArtLayers.contains(overlay.id))
-                                        .contentShape(Rectangle())
-                                        .dropDestination(for: TimelineDropItem.self) { items, location in
-                                            guard overlay.gifAnimation != nil else { return false }
-                                            return acceptArtDrop(items, at: location.x / pixelsPerSecond)
-                                        } isTargeted: { targeted in
-                                            guard overlay.gifAnimation != nil else { return }
-                                            if targeted { targetedArtLayers.insert(overlay.id) }
-                                            else { targetedArtLayers.remove(overlay.id) }
-                                        }
+    private func overlayStrip(_ row: [OverlayClip], width: Double) -> some View {
+        let overlay = row[0]
+        return ZStack(alignment: .leading) {
+            ForEach(Array(row.enumerated()), id: \.element.id) { index, overlay in
+                let nextStart = index + 1 < row.count ? row[index + 1].start : nil
+                let availableWidth = overlayDragRows == nil
+                    ? (nextStart.map { max(0.01, ($0 - overlay.start) * pixelsPerSecond) } ?? width)
+                    : width
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: overlay.start * pixelsPerSecond).allowsHitTesting(false)
+                    OverlayTimelineStrip(editor: editor, overlay: overlay, pixelsPerSecond: pixelsPerSecond,
+                                         dragStarted: { overlayDragRows = displayedOverlayRows.map { $0.map(\.id) } },
+                                         dragEnded: { overlayDragRows = nil })
+                        .frame(width: min(availableWidth, max(24, overlay.duration * pixelsPerSecond)), height: overlayLaneHeight(overlay) - 8)
+                        .overlay(alignment: .leading) {
+                            ClipEdge(target: .leadingEdge(.overlay(overlay.id)), selected: editor.selectedOverlayID == overlay.id)
+                        }
+                        .overlay(alignment: .trailing) {
+                            ClipEdge(target: .trailingEdge(.overlay(overlay.id)), selected: editor.selectedOverlayID == overlay.id)
+                        }
+                        .overlay(alignment: .leading) {
+                            ClipEdge(target: .playbackEdge(.overlay(overlay.id)), selected: editor.selectedOverlayID == overlay.id)
+                                .offset(x: (min(editor.project.duration, overlay.start + overlay.duration) - overlay.start) * pixelsPerSecond)
+                        }
+                        .background { ClipFrame(selection: .overlay(overlay.id)) }
+                        .id(ClipScrollTarget.clip(.overlay(overlay.id)))
+                    Spacer(minLength: 0).allowsHitTesting(false)
+                }.frame(width: width, height: overlayLaneHeight(overlay), alignment: .leading)
+            }
+        }.frame(width: width, height: overlayLaneHeight(overlay), alignment: .leading)
+            .background(TimelineTrackHint.background).clipped()
+            .timelineDropHighlight(row.contains { targetedArtLayers.contains($0.id) })
+            .contentShape(Rectangle())
+            .dropDestination(for: TimelineDropItem.self) { items, location in
+                guard overlay.gifAnimation != nil else { return false }
+                return acceptArtDrop(items, at: location.x / pixelsPerSecond)
+            } isTargeted: { targeted in
+                guard overlay.gifAnimation != nil else { return }
+                if targeted { targetedArtLayers.insert(overlay.id) }
+                else { targetedArtLayers.remove(overlay.id) }
+            }
     }
 
     private var hasSelection: Bool { editor.hasTimelineSelection }
@@ -797,6 +824,8 @@ struct OverlayTimelineStrip: View {
     @ObservedObject var editor: EditorStore
     let overlay: OverlayClip
     let pixelsPerSecond: Double
+    var dragStarted: () -> Void = {}
+    var dragEnded: () -> Void = {}
     @State private var dragStart: Double?
     @GestureState private var dragging = false
     @State private var horizontalDrag: Bool?
@@ -865,7 +894,8 @@ struct OverlayTimelineStrip: View {
                     if horizontalDrag == true { move(value.translation.width) }
                 }
                 .onEnded { _ in finishMove() })
-            .timelineClipResizeHandles(editor: editor, selection: .overlay(overlay.id), pixelsPerSecond: pixelsPerSecond)
+            .timelineClipResizeHandles(editor: editor, selection: .overlay(overlay.id), pixelsPerSecond: pixelsPerSecond,
+                                       dragStarted: dragStarted, dragEnded: dragEnded)
             .contextMenu {
                 Button { selected { showSettings = true } } label: { Label("Overlay Settings", systemImage: "slider.horizontal.3") }
                 Button { selected { editor.openFramingEditor() } } label: { Label("Edit Pan, Zoom & Rotation…", systemImage: "viewfinder") }
@@ -904,12 +934,16 @@ struct OverlayTimelineStrip: View {
             dragStart = overlay.start
             editor.setTimelineSelection(.overlay(overlay.id))
             editor.beginVolumeGesture()
+            dragStarted()
         }
         guard let dragStart else { return }
         editor.moveTimelineClip(.overlay(overlay.id), to: dragStart + translation / pixelsPerSecond)
     }
 
-    private func finishMove() { dragStart = nil; horizontalDrag = nil }
+    private func finishMove() {
+        if dragStart != nil { dragEnded() }
+        dragStart = nil; horizontalDrag = nil
+    }
 
     private func selected(_ action: () -> Void) {
         editor.selectOverlay(overlay.id)

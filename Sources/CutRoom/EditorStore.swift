@@ -661,8 +661,8 @@ final class EditorStore: ObservableObject {
         let video = project.schedule.map {
             TimelineNavigationItem(selection: .video($0.clip.id), start: $0.start, end: $0.end)
         }
-        let overlays = project.overlays.reversed().map {
-            [TimelineNavigationItem(selection: .overlay($0.id), start: $0.start, end: $0.start + $0.duration)]
+        let overlays = project.overlayTimelineRows.map { row in
+            row.map { TimelineNavigationItem(selection: .overlay($0.id), start: $0.start, end: $0.start + $0.duration) }
         }
         let text = TextClip.timelineRows(project.textClips).map { row in
             row.map { TimelineNavigationItem(selection: .text($0.id), start: $0.start, end: $0.end) }

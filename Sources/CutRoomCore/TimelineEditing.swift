@@ -25,6 +25,44 @@ public enum VideoInsertionPlacement {
 }
 
 extension Project {
+    public var overlayTimelineRows: [[OverlayClip]] {
+        let layers = Array(overlays.reversed())
+        func disjoint(_ a: OverlayClip, _ b: OverlayClip) -> Bool {
+            a.start + a.duration <= b.start + 1e-9 || b.start + b.duration <= a.start + 1e-9
+        }
+        var groups: [[OverlayClip]] = []
+        for art in layers where art.gifAnimation != nil {
+            if let id = art.artTrackGroupID,
+               let index = groups.firstIndex(where: { $0[0].artTrackGroupID == id && $0.allSatisfy { disjoint($0, art) } }) {
+                groups[index].append(art)
+            } else {
+                groups.append([art])
+            }
+        }
+        var artRows: [[OverlayClip]] = []
+        for group in groups {
+            if let index = artRows.firstIndex(where: { row in
+                row.allSatisfy { existing in group.allSatisfy { disjoint(existing, $0) } }
+            }) {
+                artRows[index].append(contentsOf: group)
+            } else {
+                artRows.append(group)
+            }
+        }
+        artRows = artRows.map { $0.sorted { $0.start < $1.start } }
+        var insertedArt = false
+        var rows: [[OverlayClip]] = []
+        for layer in layers {
+            if layer.gifAnimation == nil {
+                rows.append([layer])
+            } else if !insertedArt {
+                rows.append(contentsOf: artRows)
+                insertedArt = true
+            }
+        }
+        return rows
+    }
+
     public func audioNeighbor(_ id: UUID, direction: FramingLinkDirection) -> AudioClip? {
         for row in AudioClip.timelineRows(audio) {
             guard let index = row.firstIndex(where: { $0.id == id }) else { continue }

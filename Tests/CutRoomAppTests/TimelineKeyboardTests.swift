@@ -8,6 +8,54 @@ import XCTest
 
 final class TimelineKeyboardTests: XCTestCase {
     @MainActor
+    func testSplitArtSharesRowAndKeyboardNavigation() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pictureURL = directory.appendingPathComponent("art.png")
+        let bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
+        let image = try XCTUnwrap(CIContext().createCGImage(CIImage(color: .red).cropped(to: bounds), from: bounds))
+        try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])).write(to: pictureURL)
+        let media = try StillImage.importMedia(from: pictureURL)
+        var art = OverlayClip(mediaID: media.id, sourceOut: 4)
+        art.gifAnimation = GIFAnimation()
+        var project = Project()
+        project.media = [media]
+        project.overlays = [art]
+        let editor = EditorStore(recoveryDirectory: directory)
+        editor.reset(project, url: nil)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { editor.reset(Project(), url: nil); window.close() }
+        let host = NSHostingView(rootView: CutRoom.TimelineView(editor: editor))
+        host.frame = NSRect(x: 0, y: 0, width: 700, height: 500)
+        window.contentView = host
+        window.layoutIfNeeded()
+        editor.selectOverlay(art.id)
+        editor.seek(2)
+        editor.split()
+        XCTAssertNil(editor.error)
+        let right = try XCTUnwrap(editor.project.overlays.last)
+        XCTAssertNotEqual(right.id, art.id)
+        try await Task.sleep(for: .milliseconds(200))
+        func findSurface(_ view: NSView) -> CutRoom.TimelineView.TimelineKeyboardShortcuts.Surface? {
+            if let surface = view as? CutRoom.TimelineView.TimelineKeyboardShortcuts.Surface { return surface }
+            return view.subviews.lazy.compactMap { findSurface($0) }.first
+        }
+        let surface = try XCTUnwrap(findSurface(host))
+        let leftFrame = try XCTUnwrap(surface.clipFrames[.clip(.overlay(art.id))])
+        let rightFrame = try XCTUnwrap(surface.clipFrames[.clip(.overlay(right.id))])
+        XCTAssertEqual(leftFrame.minY, rightFrame.minY, accuracy: 0.5)
+        XCTAssertEqual(leftFrame.maxX, rightFrame.minX, accuracy: 0.5)
+        XCTAssertTrue(editor.selectAdjacentTimelineClip(.next, atEnd: false))
+        XCTAssertEqual(editor.selectedOverlayID, right.id)
+        XCTAssertTrue(editor.selectAdjacentTimelineClip(.previous, atEnd: true))
+        XCTAssertEqual(editor.selectedOverlayID, art.id)
+    }
+
+    @MainActor
     func testFirstMouseDownSelectsWholeClipsAndDeleteWorksForEveryTrack() async throws {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

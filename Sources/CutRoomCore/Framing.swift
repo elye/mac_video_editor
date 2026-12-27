@@ -609,6 +609,18 @@ extension Project {
         }
         right.clip.fadeIn = 0
         candidate.overlays[index].clip.fadeOut = 0
+        right.gifAnimation?.entrance = .none
+        candidate.overlays[index].gifAnimation?.exit = .none
+        if original.gifAnimation != nil {
+            let overlapsGroup = candidate.overlays.contains {
+                $0.id != original.id && $0.artTrackGroupID != nil && $0.artTrackGroupID == original.artTrackGroupID &&
+                $0.start < original.start + original.duration - 1e-9 &&
+                original.start < $0.start + $0.duration - 1e-9
+            }
+            let groupID = overlapsGroup ? UUID() : (original.artTrackGroupID ?? UUID())
+            candidate.overlays[index].artTrackGroupID = groupID
+            right.artTrackGroupID = groupID
+        }
         candidate.overlays.insert(right, at: index + 1)
         candidate.copyLyrics(from: id, to: right.id)
         try candidate.validate()

@@ -60,6 +60,7 @@ public struct OverlayClip: Identifiable, Codable, Equatable, Sendable {
     public var split: OverlaySplit = .none
     public var gifAnimation: GIFAnimation?
     public var artKeyframes: [ArtKeyframe]?
+    public var artTrackGroupID: UUID?
     public var duration: Double { clip.duration }
 
     public var artPose: ArtPose { ArtPose(x: x, y: y, width: width, height: height, rotation: rotation) }
