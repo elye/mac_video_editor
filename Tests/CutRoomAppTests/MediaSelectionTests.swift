@@ -10,6 +10,91 @@ import XCTest
 
 final class MediaSelectionTests: XCTestCase {
     @MainActor
+    func testLinkedArtFrameEditsAndSplitUndoTogether() throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("art.png")
+        try CIContext().writePNGRepresentation(of: CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16)),
+                                               to: url, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        let media = try StillImage.importMedia(from: url)
+        var first = OverlayClip(mediaID: media.id, sourceOut: 2)
+        first.gifAnimation = .noEffects
+        var second = OverlayClip(mediaID: media.id, sourceOut: 2)
+        second.start = 2
+        second.gifAnimation = .noEffects
+        var project = Project()
+        project.media = [media]
+        project.overlays = [first, second]
+        try project.setArtBoundaryLink(first.id, direction: .next, linked: true)
+        let editor = EditorStore(recoveryDirectory: directory)
+        defer { editor.reset(Project(), url: nil) }
+        editor.reset(project, url: nil)
+        let start = try XCTUnwrap(editor.project.overlays.first)
+        XCTAssertEqual(editor.elementInspectorTab, .specific)
+        editor.selectArtFrame(start, frame: try XCTUnwrap(start.editableArtFrames.last))
+        XCTAssertEqual(editor.elementInspectorTab, .frame)
+        editor.elementInspectorTab = .animation
+        editor.selectArtFrame(start, frame: try XCTUnwrap(start.editableArtFrames.last))
+        XCTAssertEqual(editor.elementInspectorTab, .frame)
+        editor.selectOverlay(second.id)
+        XCTAssertEqual(editor.elementInspectorTab, .specific)
+        editor.selectArtFrame(start, frame: try XCTUnwrap(start.editableArtFrames.last))
+        let pose = ArtPose(x: 0.1, y: 0.3, width: 0.4, height: 0.6, rotation: 20)
+        editor.editArtPose(pose)
+        XCTAssertEqual(editor.project.overlays[0].artPose(at: 1), pose)
+        XCTAssertEqual(editor.project.overlays[1].artPose(at: 0), pose)
+        editor.undo()
+        XCTAssertEqual(editor.project, project)
+        editor.redo()
+        XCTAssertEqual(editor.project.overlays[1].artPose(at: 0), pose)
+
+        editor.seek(1)
+        let beforeSplit = editor.project
+        editor.split()
+        XCTAssertNil(editor.error)
+        let right = editor.project.overlays[1]
+        XCTAssertEqual(editor.project.overlays[0].linkedNextArtID, right.id)
+        XCTAssertEqual(right.linkedNextArtID, second.id)
+        editor.undo()
+        XCTAssertEqual(editor.project, beforeSplit)
+        editor.redo()
+        editor.duplicate()
+        XCTAssertNil(editor.selectedOverlay?.linkedNextArtID)
+
+        var moving = first
+        let middle = ArtKeyframe(time: 0.3, pose: ArtPose(x: 0.7, y: 0.4, width: 0.4, height: 0.5, rotation: 20))
+        moving.artKeyframes = [
+            ArtKeyframe(time: 0, pose: first.artPose),
+            middle,
+            ArtKeyframe(time: 1, pose: ArtPose(x: 0.9, y: 0.8, width: 0.5, height: 0.5, rotation: 60))
+        ]
+        project.overlays = [moving]
+        try project.splitOverlay(moving.id, at: 1.5)
+        let package = directory.appendingPathComponent("linked-art.cutroom")
+        try ProjectStorage.save(project, to: package)
+        var reopened = try ProjectStorage.load(from: package)
+        XCTAssertEqual(reopened.overlays, project.overlays)
+        try reopened.overlays[0].setArtBoundaryPose(pose, at: 1)
+        try reopened.syncArtBoundaries(from: moving.id)
+        XCTAssertEqual(reopened.overlays[1].artPose(at: 0), pose)
+        let splitLeft = project.overlays[0]
+        let boundary = splitLeft.artPose(at: 1)
+        editor.reset(project, url: nil)
+        editor.selectArtFrame(splitLeft, frame: try XCTUnwrap(splitLeft.editableArtFrames.first { $0.id == middle.id }))
+        editor.editArtPose(ArtPose(x: 0.2, y: 0.2, width: 0.3, height: 0.3, rotation: 0))
+        XCTAssertEqual(editor.project.overlays[0].artPose(at: 1), boundary)
+        XCTAssertEqual(editor.project.overlays[0].linkedNextArtID, editor.project.overlays[1].id)
+        editor.reset(project, url: nil)
+        let updatedLeft = editor.project.overlays[0]
+        editor.removeArtFrame(updatedLeft, frame: try XCTUnwrap(updatedLeft.editableArtFrames.first { $0.id == middle.id }))
+        XCTAssertEqual(editor.project.overlays[0].artPose(at: 1), boundary)
+        XCTAssertEqual(editor.project.overlays[0].linkedNextArtID, editor.project.overlays[1].id)
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
     func testTextAnimationIsClipLevelAndLegacyConversionIsUndoable() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -18,6 +103,10 @@ final class MediaSelectionTests: XCTestCase {
         defer { editor.reset(Project(), url: nil) }
         editor.addText()
         let title = try XCTUnwrap(editor.selectedText)
+        XCTAssertEqual(editor.elementInspectorTab, .specific)
+        editor.elementInspectorTab = .animation
+        editor.selectTextFrame(title, key: try XCTUnwrap(title.editableFrames.first))
+        XCTAssertEqual(editor.elementInspectorTab, .frame)
         XCTAssertEqual(title.clipAnimation, .noEffects)
         editor.addTextFrame(title.id, at: 1)
         let selected = try XCTUnwrap(editor.selectedTextKeyID)
@@ -29,7 +118,7 @@ final class MediaSelectionTests: XCTestCase {
         editor.setTextClipAnimation(animation, label: "Text animation")
         XCTAssertEqual(editor.selectedText?.clipAnimation, animation)
         XCTAssertEqual(TimelineAnimationSummary(animation: animation).labels,
-                       ["In: Fly Left", "Spotlight: Spin", "Out: Fade"])
+                       ["In: Fly Left", "Emphasis: Spin", "Out: Fade"])
         XCTAssertEqual(editor.selectedText?.keyframes, frames)
         XCTAssertEqual(editor.selectedTextKeyID, selected)
         editor.undo()
@@ -645,7 +734,7 @@ final class MediaSelectionTests: XCTestCase {
     }
 
     @MainActor
-    func testEmptyTimelineTracksShareTextHintBackground() async throws {
+    func testEmptyTimelineTracksHaveDistinctSubtleBackgrounds() async throws {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -668,20 +757,91 @@ final class MediaSelectionTests: XCTestCase {
             guard let color = bitmap.colorAt(x: Int(500 * scale), y: y)?.usingColorSpace(.deviceRGB) else { return false }
             return color.redComponent - color.greenComponent > 0.02 && color.blueComponent - color.greenComponent > 0.03
         }
-        XCTAssertEqual(Double(backgroundPixels.count) / scale, 128, accuracy: 1,
-                       "All four empty lanes should have matching 32-point tinted backgrounds")
+        XCTAssertEqual(Double(backgroundPixels.count) / scale, 32, accuracy: 1,
+                       "The empty Canvas lane keeps its original 32-point background")
         let first = try XCTUnwrap(backgroundPixels.first)
         let colors = try (0..<4).map { index in
             try XCTUnwrap(bitmap.colorAt(x: Int(500 * scale), y: first + Int(Double(index * 32 + 16) * scale))?.usingColorSpace(.deviceRGB))
         }
-        let text = colors[2]
-        for color in colors {
-            XCTAssertEqual(color.redComponent, text.redComponent, accuracy: 0.01)
-            XCTAssertEqual(color.greenComponent, text.greenComponent, accuracy: 0.01)
-            XCTAssertEqual(color.blueComponent, text.blueComponent, accuracy: 0.01)
-        }
+        XCTAssertGreaterThan(colors[1].blueComponent, colors[1].redComponent, "Art uses a muted blue-green tint")
+        XCTAssertGreaterThan(colors[2].blueComponent, colors[2].greenComponent, "Text uses a muted lavender tint")
+        XCTAssertGreaterThan(colors[3].greenComponent, colors[3].redComponent, "Audio uses a muted green tint")
+        XCTAssertGreaterThan(abs(colors[1].redComponent - colors[2].redComponent), 0.005)
+        XCTAssertGreaterThan(abs(colors[2].greenComponent - colors[3].greenComponent), 0.005)
         XCTAssertGreaterThan(colors[0].redComponent + colors[0].greenComponent + colors[0].blueComponent, 0.3,
                              "The empty Canvas lane should not have the old black background")
+    }
+
+    @MainActor
+    func testInspectorUsesSelectedTrackTintButLeavesCanvasNeutral() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let editor = EditorStore(recoveryDirectory: directory)
+        defer { editor.reset(Project(), url: nil) }
+        let imageURL = directory.appendingPathComponent("art.png")
+        try CIContext().writePNGRepresentation(of: CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16)),
+                                               to: imageURL, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        let image = try StillImage.importMedia(from: imageURL)
+        let audioURL = directory.appendingPathComponent("audio.caf")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 220_500))
+        buffer.frameLength = buffer.frameCapacity
+        do {
+            let file = try AVAudioFile(forWriting: audioURL, settings: format.settings)
+            try file.write(from: buffer)
+        }
+        let sound = MediaItem(name: "Audio", path: audioURL.path, duration: 5, kind: .audio)
+        let canvas = Clip(mediaID: image.id, sourceOut: 5)
+        var art = OverlayClip(mediaID: image.id, sourceOut: 3)
+        art.gifAnimation = .noEffects
+        let text = TextClip(start: 0, duration: 3)
+        let audio = AudioClip(mediaID: sound.id, sourceOut: 3)
+        var project = Project()
+        project.media = [image, sound]
+        project.clips = [canvas]
+        project.overlays = [art]
+        project.textClips = [text]
+        project.audio = [audio]
+        editor.reset(project, url: nil)
+
+        let host = NSHostingView(rootView: InspectorView(editor: editor).frame(width: 310, height: 400)
+            .background(Color(nsColor: .windowBackgroundColor)).preferredColorScheme(.dark))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 310, height: 400),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        defer { window.close() }
+        func color() throws -> NSColor {
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            return try XCTUnwrap(bitmap.colorAt(x: 3, y: 20)?.usingColorSpace(.deviceRGB))
+        }
+        for _ in 0..<100 where editor.isBuilding { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNil(editor.error)
+        try await Task.sleep(for: .milliseconds(100))
+        let neutral = try color()
+        editor.setTimelineSelection(.overlay(art.id))
+        try await Task.sleep(for: .milliseconds(100))
+        let artColor = try color()
+        editor.setTimelineSelection(.text(text.id))
+        try await Task.sleep(for: .milliseconds(100))
+        let textColor = try color()
+        editor.setTimelineSelection(.audio(audio.id))
+        try await Task.sleep(for: .milliseconds(100))
+        let audioColor = try color()
+        editor.setTimelineSelection(.video(canvas.id))
+        try await Task.sleep(for: .milliseconds(100))
+        let canvasColor = try color()
+        XCTAssertGreaterThan(artColor.blueComponent - neutral.blueComponent, artColor.redComponent - neutral.redComponent)
+        XCTAssertGreaterThan(textColor.blueComponent - neutral.blueComponent, textColor.greenComponent - neutral.greenComponent)
+        XCTAssertGreaterThan(audioColor.greenComponent - neutral.greenComponent, audioColor.redComponent - neutral.redComponent)
+        XCTAssertEqual(canvasColor.redComponent, neutral.redComponent, accuracy: 0.01)
+        XCTAssertEqual(canvasColor.greenComponent, neutral.greenComponent, accuracy: 0.01)
+        XCTAssertEqual(canvasColor.blueComponent, neutral.blueComponent, accuracy: 0.01)
     }
 
     func testPreviewShowsSelectedClipAtCutAndKeepsExactPlayhead() async throws {

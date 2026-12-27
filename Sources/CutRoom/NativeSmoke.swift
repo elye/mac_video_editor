@@ -15,6 +15,7 @@ enum NativeSmoke {
     static var textStrips: [UUID: NSView] = [:]
     static weak var textMenuView: NSView?
     static var textFrameRails: [UUID: NSView] = [:]
+    static weak var elementInspectorTabs: NSView?
     static var framingSliderViews: [String: NSView] = [:]
     static var framingPreviewImage: CGImage?
     static var framingPreviewPose: FramingTransform?
@@ -760,6 +761,22 @@ enum NativeSmoke {
         try require(abs(title.start - 0.5) < 0.001 && editor.selectedClip == nil, "Text is independent of the selected video")
         try await ready(editor)
         try require(abs(editor.playhead - title.start) < 0.001, "Adding text leaves its leading edge at the playhead")
+        for _ in 0..<50 where elementInspectorTabs?.window == nil { try await Task.sleep(for: .milliseconds(50)) }
+        guard let tabs = elementInspectorTabs, let inspectorWindow = tabs.window else {
+            throw ProjectError.invalid("Element inspector tabs are missing")
+        }
+        try require(editor.elementInspectorTab == .specific, "A new title opens on Specific")
+        for (index, tab) in [(2, ElementInspectorTab.animation), (1, .frame), (0, .specific)] {
+            let point = tabs.convert(CGPoint(x: tabs.bounds.width * (Double(index) + 0.5) / 3, y: tabs.bounds.midY), to: nil)
+            try await mouse(inspectorWindow, type: .leftMouseDown, at: point)
+            try await mouse(inspectorWindow, type: .leftMouseUp, at: point)
+            try require(editor.elementInspectorTab == tab, "Clicking \(tab.rawValue) opens its inspector tab")
+            if tab == .frame {
+                for _ in 0..<20 where textFrameRails[title.id]?.window == nil { try await Task.sleep(for: .milliseconds(50)) }
+                try require(textFrameRails[title.id]?.window != nil, "Frame tab displays the text frame rail")
+            }
+        }
+        try capture(inspectorWindow, to: directory.appendingPathComponent("text-inspector-tabs.png"))
         editor.updateText(title.id, \.text, "CUTROOM TEXT", label: "Edit text")
         var animation = GIFAnimation.noEffects
         animation.entrance = .flyUp

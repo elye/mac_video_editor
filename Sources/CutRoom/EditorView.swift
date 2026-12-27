@@ -5,6 +5,17 @@ import CutRoomCore
 
 let studioAccent = Color(red: 0.43, green: 0.84, blue: 0.70)
 
+enum TimelinePalette {
+    static let art = Color(red: 0.39, green: 0.62, blue: 0.65)
+    static let text = Color(red: 0.63, green: 0.53, blue: 0.70)
+    static let audio = Color(red: 0.45, green: 0.68, blue: 0.56)
+    static let overlay = Color.cyan
+
+    static func lane(_ color: Color) -> Color { color.opacity(0.06) }
+    static func clip(_ color: Color) -> Color { color.opacity(0.27) }
+    static func inspector(_ color: Color) -> Color { color.opacity(0.10) }
+}
+
 func timecode(_ seconds: Double) -> String {
     guard seconds.isFinite else { return "00:00.00" }
     let value = max(0, seconds)

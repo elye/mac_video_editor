@@ -4,15 +4,26 @@ import CutRoomCore
 struct TextFrameControls: View {
     @ObservedObject var editor: EditorStore
     let clip: TextClip
-    @State private var drag: (id: UUID, time: Double)?
+    @State private var drag: (id: UUID, fraction: Double)?
     private var cursor: Double { editor.playhead - clip.start }
     private var frames: [TextKeyframe] { clip.editableFrames }
     private var key: TextKeyframe? { frames.first { $0.id == editor.selectedTextKeyID } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Text frames").font(.subheadline)
-            rail
+            ElementFrameRail(frames: frames.map { TimelinePositionDot(id: $0.id, fraction: $0.time / clip.duration) },
+                             selectedID: key?.id, duration: clip.duration, cursor: cursor / clip.duration, kind: "Text", drag: $drag,
+                             seek: { editor.seek(clip.start + $0 * clip.duration) },
+                             select: { id in
+                                 if let frame = frames.first(where: { $0.id == id }) { editor.selectTextFrame(clip, key: frame) }
+                             }, move: { id, fraction in
+                                 if let frame = frames.first(where: { $0.id == id }) { editor.moveTextFrame(clip, key: frame, to: fraction * clip.duration) }
+                             })
+                .overlay {
+                    if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
+                        FramingControlProbe { NativeSmoke.textFrameRails[clip.id] = $0 }.allowsHitTesting(false)
+                    }
+                }
             HStack {
                 Button("Add at Playhead") { editor.addTextFrame(clip.id, at: cursor) }
                     .disabled(!(0...clip.duration).contains(cursor) || frames.contains { abs($0.time - cursor) < 1.0 / 1200 })
@@ -20,22 +31,16 @@ struct TextFrameControls: View {
                     .disabled(key == nil || key?.time == 0 || key?.time == clip.duration)
             }
             if let key {
-                Text("\(key.time == 0 ? "Start" : key.time == clip.duration ? "End" : "Frame"): \(timecode(drag?.time ?? key.time))").foregroundStyle(.secondary)
+                let displayed = drag.flatMap { $0.id == key.id ? $0.fraction * clip.duration : nil } ?? key.time
+                Text("\(key.time == 0 ? "Start" : key.time == clip.duration ? "End" : "Frame"): \(timecode(displayed))").foregroundStyle(.secondary)
                 slider("Horizontal", \.x, 0...1, key, factor: 100, unit: "%")
                 slider("Vertical", \.y, 0...1, key, factor: 100, unit: "%")
                 slider("Size", \.zoom, 0.1...10, key, factor: clip.size * 100, unit: "% H")
                 slider("Rotation", \.rotation, -360...360, key, factor: 1, unit: "°")
-                ForEach([true, false], id: \.self) { arrive in
-                    if arrive ? key.time > 0 : key.time < clip.duration {
-                        Picker(arrive ? "Motion: Arrive" : "Motion: Depart", selection: Binding(get: { arrive ? key.arrive : key.depart },
-                            set: { editor.changeTextEasing(arrive: arrive, curve: $0) })) {
-                            ForEach(FramingEasing.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                    }
+                ElementMotionCurves(fraction: key.time / clip.duration, arrive: key.arrive, depart: key.depart) {
+                    editor.changeTextEasing(arrive: $0, curve: $1)
                 }
             }
-            Button("Reset Appearance") { editor.resetTextAppearance(clip.id) }
-                .help("Restore default appearance with identical Start and End frames. Keeps the text and timing.")
         }.font(.caption)
     }
 
@@ -60,48 +65,4 @@ private extension TextFrameControls {
         }
     }
 
-    private var rail: some View {
-        GeometryReader { geo in
-            let width = max(1, geo.size.width - 16)
-            ZStack(alignment: .leading) {
-                Capsule().fill(.secondary.opacity(0.5)).frame(height: 3).padding(.horizontal, 8)
-                Rectangle().fill(.clear).contentShape(Rectangle()).gesture(DragGesture(minimumDistance: 0).onChanged {
-                    editor.seek(clip.start + min(1, max(0, ($0.location.x - 8) / width)) * clip.duration)
-                })
-                Rectangle().fill(.secondary).frame(width: 2, height: 22)
-                    .offset(x: 7 + width * min(1, max(0, cursor / clip.duration))).allowsHitTesting(false)
-                ForEach(frames) { frame in
-                    let time = drag.flatMap { $0.id == frame.id ? $0.time : nil } ?? frame.time
-                    Circle().fill(key?.id == frame.id ? Color.yellow : studioAccent)
-                        .frame(width: 10, height: 10).frame(width: 16, height: 28).contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("textFrameRail"))
-                            .onChanged { value in
-                                guard frame.time > 0, frame.time < clip.duration, abs(value.translation.width) > 2 else { return }
-                                drag = (frame.id, boundedTime(frame, frame.time + value.translation.width / width * clip.duration))
-                            }.onEnded { _ in
-                                if let drag, drag.id == frame.id { editor.moveTextFrame(clip, key: frame, to: drag.time) }
-                                else { editor.selectTextFrame(clip, key: frame) }
-                                drag = nil
-                            })
-                        .accessibilityLabel("Text frame at \(timecode(time))")
-                        .accessibilityAddTraits(.isButton).accessibilityAction { editor.selectTextFrame(clip, key: frame) }
-                        .accessibilityAdjustableAction { direction in
-                            editor.moveTextFrame(clip, key: frame, to: boundedTime(frame, frame.time + (direction == .increment ? 0.1 : -0.1)))
-                        }
-                        .offset(x: width * time / clip.duration)
-                }
-            }.coordinateSpace(name: "textFrameRail")
-        }.frame(height: 28)
-        .overlay {
-            if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
-                FramingControlProbe { NativeSmoke.textFrameRails[clip.id] = $0 }.allowsHitTesting(false)
-            }
-        }
-    }
-
-    private func boundedTime(_ frame: TextKeyframe, _ time: Double) -> Double {
-        let lower = frames.last { $0.time < frame.time }.map { min(frame.time, $0.time + 1.0 / 600) } ?? 0
-        let upper = frames.first { $0.time > frame.time }.map { max(frame.time, $0.time - 1.0 / 600) } ?? clip.duration
-        return min(upper, max(lower, time))
-    }
 }

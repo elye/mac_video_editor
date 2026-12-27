@@ -43,17 +43,17 @@ final class StillImageTests: XCTestCase {
         }
         let entering = try await frame(preview, at: 0.1)
         let steady = try await frame(preview, at: 0.6)
-        let spotlight = try await frame(preview, at: 1.0)
+        let emphasized = try await frame(preview, at: 1.0)
         let exiting = try await frame(preview, at: 2.9)
         XCTAssertLessThan(ink(entering), ink(steady) / 2)
-        XCTAssertGreaterThan(ink(spotlight), ink(steady) * 13 / 10)
+        XCTAssertGreaterThan(ink(emphasized), ink(steady) * 13 / 10)
         XCTAssertLessThan(ink(exiting), ink(steady) / 2)
         let package = directory.appendingPathComponent("text.cutroom")
         try ProjectStorage.save(project, to: package)
         let reopened = try ProjectStorage.load(from: package)
         XCTAssertEqual(reopened.textClips, project.textClips)
         let reopenedFrame = try await frame(generator(try await CompositionBuilder.build(reopened, exportSettings: settings)), at: 1)
-        XCTAssertLessThan(difference(reopenedFrame, spotlight), 1)
+        XCTAssertLessThan(difference(reopenedFrame, emphasized), 1)
     }
 
     @MainActor

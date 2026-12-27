@@ -16,6 +16,7 @@ struct FramingLinkView: View {
     @ObservedObject var editor: EditorStore
     let clipID: UUID
     var text = false
+    var art = false
     @State private var conflict: FramingLinkDirection?
 
     var body: some View {
@@ -35,19 +36,29 @@ struct FramingLinkView: View {
                 Button("Cancel", role: .cancel) { conflict = nil }
             }
         } message: {
-            Text(text ? "The title frames differ. Choose which position, size and rotation to share. Text, effects and timing stay independent." : "The two camera poses differ. Only these touching boundary frames will share the chosen pose. The other end of this clip stays independent.")
+            Text(text || art ? "The frames differ. Choose which position, size and rotation to share. Content, effects and timing stay independent." : "The two camera poses differ. Only these touching boundary frames will share the chosen pose. The other end of this clip stays independent.")
         }
     }
 
     private func linkRow(_ direction: FramingLinkDirection) -> some View {
         let previous = direction == .previous
-        let neighbor = text ? nil : editor.project.framingNeighbor(clipID: clipID, direction: direction)
+        let neighbor = text || art ? nil : editor.project.framingNeighbor(clipID: clipID, direction: direction)
         let title = text ? editor.project.textNeighbor(clipID, direction: direction) : nil
-        let name = title.map { $0.text.isEmpty ? "Untitled text" : $0.text } ?? neighbor.map { editor.media($0.mediaID)?.name ?? "Clip" }
-        let linked = text ? title.map { previous ? $0.linkedNextTextID == clipID : editor.selectedText?.linkedNextTextID == $0.id } ?? false
-                          : editor.project.linkedFramingNeighbor(clipID: clipID, direction: direction) != nil
+        let artwork = art ? editor.project.artNeighbor(clipID, direction: direction) : nil
+        let name = title.map { $0.text.isEmpty ? "Untitled text" : $0.text }
+            ?? artwork.map { editor.media($0.clip.mediaID)?.name ?? "Art" }
+            ?? neighbor.map { editor.media($0.mediaID)?.name ?? "Clip" }
+        let linked: Bool
+        if text {
+            linked = title.map { previous ? $0.linkedNextTextID == clipID : editor.selectedText?.linkedNextTextID == $0.id } ?? false
+        } else if art {
+            linked = artwork.map { previous ? $0.linkedNextArtID == clipID : editor.selectedOverlay?.linkedNextArtID == $0.id } ?? false
+        } else {
+            linked = editor.project.linkedFramingNeighbor(clipID: clipID, direction: direction) != nil
+        }
+        let item = text ? "title" : art ? "art" : "clip"
         return VStack(alignment: .leading, spacing: 5) {
-            Label(previous ? "Start → Previous \(text ? "title" : "clip")’s end" : "End → Next \(text ? "title" : "clip")’s start", systemImage: previous ? "arrow.left" : "arrow.right")
+            Label(previous ? "Start → Previous \(item)’s end" : "End → Next \(item)’s start", systemImage: previous ? "arrow.left" : "arrow.right")
                 .font(.caption).fontWeight(.medium)
             if let name {
                 Text("\(linked ? "Linked" : "Not linked"): \(name)")
@@ -58,7 +69,7 @@ struct FramingLinkView: View {
                     else { choose(direction) }
                 }
             } else {
-                Text(previous ? "No previous \(text ? "title" : "clip")" : "No next \(text ? "title" : "clip")").font(.caption).foregroundStyle(.secondary)
+                Text(previous ? "No previous \(item)" : "No next \(item)").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -67,6 +78,12 @@ struct FramingLinkView: View {
         if text {
             guard let clip = editor.selectedText, let other = editor.project.textNeighbor(clipID, direction: direction) else { return }
             if clip.boundaryMatches(other, direction: direction) { setLink(direction, linked: true) }
+            else { conflict = direction }
+            return
+        }
+        if art {
+            guard let clip = editor.selectedOverlay, let other = editor.project.artNeighbor(clipID, direction: direction) else { return }
+            if clip.artBoundaryMatches(other, direction: direction) { setLink(direction, linked: true) }
             else { conflict = direction }
             return
         }
@@ -81,6 +98,10 @@ struct FramingLinkView: View {
         if text {
             editor.atomicEdit(linked ? "Link text frames" : "Unlink text frames") {
                 try $0.setTextBoundaryLink(clipID, direction: direction, linked: linked, useOther: useOther)
+            }
+        } else if art {
+            editor.atomicEdit(linked ? "Link art frames" : "Unlink art frames") {
+                try $0.setArtBoundaryLink(clipID, direction: direction, linked: linked, useOther: useOther)
             }
         } else if linked { editor.linkFramingBoundary(clipID, direction: direction, useOther: useOther) }
         else { editor.unlinkFramingBoundary(clipID, direction: direction) }

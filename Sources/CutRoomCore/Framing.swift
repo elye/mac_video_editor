@@ -575,6 +575,7 @@ extension Project {
         }
         clip.sourceOut = clip.sourceIn + duration * clip.speed
         candidate.replaceVisualClip(clip)
+        candidate.normalizeArtBoundaryLinks()
         try candidate.validate()
         self = candidate
     }
@@ -622,6 +623,10 @@ extension Project {
             right.artTrackGroupID = groupID
         }
         candidate.overlays.insert(right, at: index + 1)
+        if original.gifAnimation != nil {
+            candidate.overlays[index].linkedNextArtID = right.id
+        }
+        candidate.normalizeArtBoundaryLinks()
         candidate.copyLyrics(from: id, to: right.id)
         try candidate.validate()
         self = candidate

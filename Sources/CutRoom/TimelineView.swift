@@ -412,7 +412,7 @@ struct TimelineView: View {
                     overlayStrip(overlayRows[index], width: width)
                 }
                 if emptyArtHeight > 0 {
-                    TimelineTrackHint(title: "Add GIF or Picture at Playhead", width: width, action: editor.importArt)
+                    TimelineTrackHint(title: "Add GIF or Picture at Playhead", width: width, color: TimelinePalette.art, action: editor.importArt)
                         .timelineDropHighlight(isEmptyArtDropTarget)
                         .contentShape(Rectangle())
                         .dropDestination(for: TimelineDropItem.self) { items, location in
@@ -424,7 +424,7 @@ struct TimelineView: View {
                                   resizeEnded: { textDragRows = nil })
                 ForEach(audioRows.indices, id: \.self) { index in audioRow(audioRows[index], width: width) }
                 if audioRows.isEmpty {
-                    TimelineTrackHint(title: "Add Audio at Playhead", width: width, action: editor.importAndInsertAudio)
+                    TimelineTrackHint(title: "Add Audio at Playhead", width: width, color: TimelinePalette.audio, action: editor.importAndInsertAudio)
                         .timelineDropHighlight(isEmptyAudioDropTarget)
                         .contentShape(Rectangle())
                         .dropDestination(for: TimelineDropItem.self) { items, location in
@@ -556,7 +556,7 @@ struct TimelineView: View {
                 }.frame(width: width, height: overlayLaneHeight(overlay), alignment: .leading)
             }
         }.frame(width: width, height: overlayLaneHeight(overlay), alignment: .leading)
-            .background(TimelineTrackHint.background).clipped()
+            .background(overlay.gifAnimation == nil ? TimelineTrackHint.background : TimelinePalette.lane(TimelinePalette.art)).clipped()
             .timelineDropHighlight(row.contains { targetedArtLayers.contains($0.id) })
             .contentShape(Rectangle())
             .dropDestination(for: TimelineDropItem.self) { items, location in
@@ -658,7 +658,7 @@ struct TimelineView: View {
                     Spacer(minLength: 0).allowsHitTesting(false)
                 }.frame(width: width, height: 80, alignment: .leading)
             }
-        }.frame(width: width, height: 80, alignment: .leading).background(TimelineTrackHint.background).clipped()
+        }.frame(width: width, height: 80, alignment: .leading).background(TimelinePalette.lane(TimelinePalette.audio)).clipped()
             .timelineDropHighlight(clips.first.map { targetedAudioRows.contains($0.id) } == true ||
                                    (audioDragRows != nil && clips.contains { $0.id == editor.selectedAudioID }))
             .contentShape(Rectangle())
@@ -824,7 +824,7 @@ struct TimelineAnimationSummary: View {
     let animation: GIFAnimation
 
     var labels: [String] {
-        ["In: \(animation.entrance.rawValue)", "Spotlight: \(animation.emphasis.rawValue)", "Out: \(animation.exit.rawValue)"]
+        ["In: \(animation.entrance.rawValue)", "Emphasis: \(animation.emphasis.rawValue)", "Out: \(animation.exit.rawValue)"]
     }
 
     var body: some View {
@@ -894,9 +894,11 @@ struct OverlayTimelineStrip: View {
                         .frame(height: 44)
                 }.padding(.horizontal, 3)
             }
-        }.background(Color.cyan.opacity(0.22), in: RoundedRectangle(cornerRadius: 4))
+        }.background(overlay.gifAnimation == nil ? Color.cyan.opacity(0.22) : TimelinePalette.clip(TimelinePalette.art),
+                     in: RoundedRectangle(cornerRadius: 4))
             .clipShape(RoundedRectangle(cornerRadius: 4))
-            .timelineClipSelection(editor: editor, selection: .overlay(overlay.id), tint: Color.cyan.opacity(0.65))
+            .timelineClipSelection(editor: editor, selection: .overlay(overlay.id),
+                                   tint: (overlay.gifAnimation == nil ? TimelinePalette.overlay : TimelinePalette.art).opacity(0.65))
             .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("timeline"))
                 .updating($dragging) { _, active, _ in active = true }
                 .onChanged { value in
@@ -985,9 +987,9 @@ struct AudioTimelineStrip: View {
             TimelineVolumeView(editor: editor, clip: clip,
                                moveClip: move, finishClipMove: finishMove) { editor.selectAudio(clip.id) }
                 .frame(height: 44).padding(.horizontal, 3)
-        }.background(studioAccent.opacity(0.25), in: RoundedRectangle(cornerRadius: 4))
+        }.background(TimelinePalette.clip(TimelinePalette.audio), in: RoundedRectangle(cornerRadius: 4))
             .clipShape(RoundedRectangle(cornerRadius: 4))
-            .timelineClipSelection(editor: editor, selection: .audio(clip.id), tint: studioAccent.opacity(0.6))
+            .timelineClipSelection(editor: editor, selection: .audio(clip.id), tint: TimelinePalette.audio.opacity(0.65))
             .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("timeline"))
                 .updating($dragging) { _, active, _ in active = true }
                 .onChanged { value in

@@ -156,7 +156,7 @@ public enum ProjectError: LocalizedError {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    public static let currentVersion = 20
+    public static let currentVersion = 21
     public var version = Self.currentVersion
     public var name = "Untitled film"
     public var format: CanvasFormat = .landscape
@@ -359,6 +359,13 @@ public struct Project: Codable, Equatable, Sendable {
                                     (0...1).contains(overlay.opacity), (-180...180).contains(overlay.rotation) else {
                                 throw ProjectError.invalid("An overlay has invalid timing or layout settings.")
                         }
+                }
+                if overlays.contains(where: { $0.linkedNextArtID != nil }) {
+                    var checked = self
+                    checked.normalizeArtBoundaryLinks()
+                    guard checked.overlays == overlays else {
+                        throw ProjectError.invalid("Art boundary links must join matching endpoints of neighboring art on the same row.")
+                    }
                 }
                 for clip in clips + overlays.map(\.clip) {
             guard let item = media.first(where: { $0.id == clip.mediaID }), item.kind != .audio,

@@ -54,6 +54,7 @@ final class EditorStore: ObservableObject {
                 selectedArtKeyID = nil
                 artPoseDraft = nil
                 inspectingArtFrame = false
+                elementInspectorTab = .specific
             }
         }
     }
@@ -61,8 +62,14 @@ final class EditorStore: ObservableObject {
     @Published var artPoseDraft: ArtPose?
     @Published var inspectingArtFrame = false
     @Published var selectedTextID: UUID? {
-        didSet { if selectedTextID != oldValue { selectedTextKeyID = nil; textPoseDraft = nil; inspectingTextFrame = false } }
+        didSet {
+            if selectedTextID != oldValue {
+                selectedTextKeyID = nil; textPoseDraft = nil; inspectingTextFrame = false
+                elementInspectorTab = .specific
+            }
+        }
     }
+    @Published var elementInspectorTab: ElementInspectorTab = .specific
     @Published var selectedTextKeyID: UUID?
     @Published var textPoseDraft: TextPose?
     @Published var inspectingTextFrame = false
@@ -408,6 +415,7 @@ final class EditorStore: ObservableObject {
         candidate.removeOrphanedLyrics()
         candidate.normalizeFramingLinks()
         candidate.normalizeTextBoundaryLinks()
+        candidate.normalizeArtBoundaryLinks()
         guard candidate != project else { return }
         do { try candidate.validate() } catch { self.error = error.localizedDescription; return }
         if lastEdit != label || Date().timeIntervalSince(lastEditTime) > 0.5 {
@@ -435,6 +443,7 @@ final class EditorStore: ObservableObject {
             try operation(&candidate)
             candidate.normalizeFramingLinks()
             candidate.normalizeTextBoundaryLinks()
+            candidate.normalizeArtBoundaryLinks()
             try candidate.validate()
             lastEdit = ""
             edit(label) { $0 = candidate }
@@ -911,6 +920,7 @@ final class EditorStore: ObservableObject {
             var copy = overlay
             copy.clip = overlay.clip.independentFramingCopy()
             copy.clip.id = UUID()
+            copy.linkedNextArtID = nil
             lastEdit = ""
             edit("Duplicate overlay") { $0.overlays.append(copy); $0.copyLyrics(from: overlay.id, to: copy.id) }
             if project.overlays.contains(where: { $0.id == copy.id }) { selectOverlay(copy.id) }

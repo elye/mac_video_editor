@@ -88,6 +88,7 @@ extension EditorStore {
         selectText(clip.id, at: clip.start + visibleTime)
         selectedTextKeyID = key.id
         inspectingTextFrame = true
+        elementInspectorTab = .frame
     }
 
     func addTextFrame(_ id: UUID, at time: Double) {

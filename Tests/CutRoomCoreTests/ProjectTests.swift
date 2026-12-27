@@ -2,6 +2,74 @@ import XCTest
 @testable import CutRoomCore
 
 final class ProjectTests: XCTestCase {
+    func testArtBoundaryLinksFollowRowsAndSynchronizeIndependentEnds() throws {
+        let media = MediaItem(name: "Art", path: "/tmp/art.png", duration: 10, kind: .image)
+        var project = Project()
+        project.media = [media]
+        project.overlays = [0.0, 2, 4].map { start in
+            var art = OverlayClip(mediaID: media.id, sourceOut: 2)
+            art.start = start
+            art.gifAnimation = .noEffects
+            art.x = 0.1 + start / 10
+            return art
+        }
+        let ids = project.overlays.map(\.id)
+        try project.setArtBoundaryLink(ids[1], direction: .previous, linked: true)
+        try project.setArtBoundaryLink(ids[1], direction: .next, linked: true, useOther: true)
+        XCTAssertEqual(project.overlays[0].linkedNextArtID, ids[1])
+        XCTAssertEqual(project.overlays[1].linkedNextArtID, ids[2])
+        XCTAssertTrue(project.overlays[1].artBoundaryMatches(project.overlays[0], direction: .previous))
+        XCTAssertTrue(project.overlays[1].artBoundaryMatches(project.overlays[2], direction: .next))
+        let otherEnd = project.overlays[1].artPose(at: 1)
+        let pose = ArtPose(x: 0.7, y: 0.2, width: 0.4, height: 0.5, rotation: 30)
+        try project.overlays[1].setArtBoundaryPose(pose, at: 0)
+        try project.syncArtBoundaries(from: ids[1])
+        XCTAssertEqual(project.overlays[0].artPose(at: 1), pose)
+        XCTAssertEqual(project.overlays[1].artPose(at: 1), otherEnd)
+        try project.validate()
+        let restored = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(restored.overlays, project.overlays)
+        try project.setArtBoundaryLink(ids[1], direction: .previous, linked: false)
+        XCTAssertNil(project.overlays[0].linkedNextArtID)
+        XCTAssertEqual(project.overlays[1].linkedNextArtID, ids[2])
+        project.overlays[2].start = 1
+        project.normalizeArtBoundaryLinks()
+        XCTAssertNil(project.overlays[1].linkedNextArtID)
+        try project.validate()
+        XCTAssertThrowsError(try project.setArtBoundaryLink(UUID(), direction: .next, linked: true))
+    }
+
+    func testSplittingArtLinksCutAndKeepsMotion() throws {
+        let media = MediaItem(name: "Art", path: "/tmp/art.png", duration: 10, kind: .image)
+        var art = OverlayClip(mediaID: media.id, sourceOut: 4)
+        art.gifAnimation = .noEffects
+        let a = ArtPose(x: 0.1, y: 0.1, width: 0.2, height: 0.3, rotation: 0)
+        let b = ArtPose(x: 0.8, y: 0.4, width: 0.6, height: 0.7, rotation: 90)
+        art.artKeyframes = [.init(time: 0, pose: a), .init(time: 1, pose: b)]
+        var project = Project()
+        project.media = [media]
+        project.overlays = [art]
+        try project.splitOverlay(art.id, at: 1.5)
+        let left = project.overlays[0], right = project.overlays[1]
+        XCTAssertEqual(left.linkedNextArtID, right.id)
+        XCTAssertTrue(left.artBoundaryMatches(right, direction: .next))
+        try project.syncArtBoundaries(from: left.id)
+        try project.setArtBoundaryLink(left.id, direction: .next, linked: false)
+        try project.setArtBoundaryLink(left.id, direction: .next, linked: true)
+        XCTAssertEqual(project.overlays[0].artKeyframes, left.artKeyframes)
+        XCTAssertEqual(project.overlays[1].artKeyframes, right.artKeyframes)
+        for time in [0.0, 1, 1.5, 2.5, 3.9] {
+            let piece = time < 1.5 ? left : right
+            XCTAssertEqual(piece.artPose(at: (time - piece.start) / piece.duration).x,
+                           art.artPose(at: time / art.duration).x, accuracy: 1e-9)
+        }
+        let pose = ArtPose(x: 0.2, y: 0.3, width: 0.5, height: 0.4, rotation: -15)
+        try project.overlays[0].setArtBoundaryPose(pose, at: 1)
+        try project.syncArtBoundaries(from: left.id)
+        XCTAssertEqual(project.overlays[1].artPose(at: 0), pose)
+        try project.validate()
+    }
+
     func testArtRowsPackClipsAndKeepSplitPiecesTogether() throws {
         let media = MediaItem(name: "Art", path: "/tmp/art.png", duration: 10, kind: .image)
         func art(_ start: Double, _ duration: Double) -> OverlayClip {

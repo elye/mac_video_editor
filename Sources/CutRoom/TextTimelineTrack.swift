@@ -6,13 +6,14 @@ struct TimelineTrackHint: View {
     static let rowHeight = 32.0
     let title: String
     let width: Double
+    var color: Color? = nil
     let action: () -> Void
 
     var body: some View {
         Button(action: action) { Label(title, systemImage: "plus") }
             .buttonStyle(.borderless).font(.caption).padding(.leading, 6)
             .frame(width: width, height: Self.rowHeight, alignment: .leading)
-            .background(Self.background)
+            .background(color.map(TimelinePalette.lane) ?? Self.background)
     }
 }
 
@@ -34,7 +35,7 @@ struct TextTimelineTrack: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if rows.isEmpty {
-                TimelineTrackHint(title: "Add Text at Playhead", width: width, action: editor.addText)
+                TimelineTrackHint(title: "Add Text at Playhead", width: width, color: TimelinePalette.text, action: editor.addText)
             }
             ForEach(rows.indices, id: \.self) { index in
                 ZStack(alignment: .leading) {
@@ -67,9 +68,9 @@ struct TextTimelineTrack: View {
                                 }).frame(height: 28).padding(.horizontal, 3)
                             }
                             .frame(width: max(1, duration * pixelsPerSecond), height: Self.rowHeight - 8)
-                            .background(Color.purple.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                            .background(TimelinePalette.clip(TimelinePalette.text), in: RoundedRectangle(cornerRadius: 4))
                             .clipShape(RoundedRectangle(cornerRadius: 4))
-                            .timelineClipSelection(editor: editor, selection: .text(clip.id), tint: .purple)
+                            .timelineClipSelection(editor: editor, selection: .text(clip.id), tint: TimelinePalette.text.opacity(0.65))
                             .contentShape(Rectangle())
                             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("timeline"))
                                 .onChanged { value in
@@ -110,7 +111,7 @@ struct TextTimelineTrack: View {
                 }.frame(width: width, height: Self.rowHeight, alignment: .leading)
             }
         }.frame(width: width, alignment: .leading)
-            .background(rows.isEmpty ? Color.clear : TimelineTrackHint.background).clipped()
+            .background(rows.isEmpty ? Color.clear : TimelinePalette.lane(TimelinePalette.text)).clipped()
             .overlay {
                 TextTrackMenu { point in
                     let time = max(0, point.x / pixelsPerSecond)

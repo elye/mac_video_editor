@@ -85,7 +85,7 @@ In memory, media paths are absolute; the serialized portable package uses relati
 
 All imported library media is copied, not just used clips. Repeated saves currently copy the whole package. Source relinking and deduplication are roadmap items. Recovery JSON is separate and stores working absolute paths; it is not a portable backup of unsaved source media.
 
-Current saves use version 20 for clip-level text animation; older per-frame text effects retain their playback until explicitly replaced. Version 18 added per-clip reverse playback; versions 17 and earlier remain readable with reverse playback disabled. Version 17 introduced the Spring curve. Split spring camera segments retain their original transform endpoints as well as their time interval, so a cut during a rebound does not restart the oscillation.
+Current saves use version 21 for Art boundary links. Version 20 introduced clip-level text animation; older per-frame text effects retain their playback until explicitly replaced. Version 18 added per-clip reverse playback; versions 17 and earlier remain readable with reverse playback disabled. Version 17 introduced the Spring curve. Split spring camera segments retain their original transform endpoints as well as their time interval, so a cut during a rebound does not restart the oscillation.
 
 Version 16 added per-title pairing and smooth preset Pop. Without an explicit pairing choice, matching endpoint effects are treated as paired. Paired horizontal slides continue in the same travel direction; wipes retrace their entrance. No stacks are rewritten on load. Older Pop effects retain their overshoot.
 

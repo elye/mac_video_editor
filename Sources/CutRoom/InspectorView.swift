@@ -2,6 +2,10 @@ import AppKit
 import SwiftUI
 import CutRoomCore
 
+enum ElementInspectorTab: String, CaseIterable {
+    case specific = "Specific", frame = "Frame", animation = "Animation"
+}
+
 private struct TextFontChoice {
     let family: String
     let postScriptName: String
@@ -48,6 +52,19 @@ struct InspectorView: View {
                     }
                 }
             }.padding(.horizontal, 16).frame(height: 42)
+            if showsElementTabs {
+                Picker("Element settings", selection: $editor.elementInspectorTab) {
+                    ForEach(ElementInspectorTab.allCases, id: \.self) { tab in Text(tab.rawValue).tag(tab) }
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                .accessibilityIdentifier("element-inspector-tabs")
+                .overlay {
+                    if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
+                        FramingControlProbe { NativeSmoke.elementInspectorTabs = $0 }.allowsHitTesting(false)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.bottom, 8)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let id = editor.selectedAudioID ?? editor.selectedClipID ?? editor.selectedOverlayID,
@@ -62,7 +79,25 @@ struct InspectorView: View {
                     else { projectSettings }
                 }.padding(16)
             }
-        }.background(Color(nsColor: .controlBackgroundColor).opacity(0.3)).disabled(editor.locked)
+        }
+        .background {
+            Color(nsColor: .controlBackgroundColor).opacity(0.3)
+            if let tint = inspectorTint { TimelinePalette.inspector(tint) }
+        }
+        .disabled(editor.locked)
+    }
+
+    private var showsElementTabs: Bool {
+        guard editor.selectedBoundaryFrom == nil, editor.selectedClip == nil, editor.selectedAudio == nil else { return false }
+        return editor.selectedOverlay?.gifAnimation != nil || editor.selectedText != nil
+    }
+
+    private var inspectorTint: Color? {
+        guard editor.selectedBoundaryFrom == nil, editor.selectedClip == nil else { return nil }
+        if editor.selectedAudio != nil { return TimelinePalette.audio }
+        if let overlay = editor.selectedOverlay { return overlay.gifAnimation == nil ? TimelinePalette.overlay : TimelinePalette.art }
+        if editor.selectedText != nil { return TimelinePalette.text }
+        return nil
     }
 
     private var projectSettings: some View {
@@ -152,47 +187,74 @@ struct InspectorView: View {
     @ViewBuilder
     private func textSettings(_ clip: TextClip) -> some View {
         Text("Timeline text").font(.headline)
-        TextField("Text", text: textBinding(clip, \.text, "Edit text"), axis: .vertical)
-            .lineLimit(2...5).textFieldStyle(.roundedBorder)
-        if clip.clipAnimation == nil && clip.hasLegacyTextEffects {
-            section("Animation") {
-                Text("This title uses legacy per-frame effects. Playback is unchanged until you replace them.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("Replace with clip animation") {
-                    editor.setTextClipAnimation(.noEffects, label: "Replace legacy text effects")
+        elementSplitButton(disabled: editor.sourceName != nil || !editor.canSplitText(clip, at: editor.playhead))
+        switch editor.elementInspectorTab {
+        case .specific:
+            section("Specific") {
+                TextField("Text", text: textBinding(clip, \.text, "Edit text"), axis: .vertical)
+                    .lineLimit(2...5).textFieldStyle(.roundedBorder)
+                Picker("Font", selection: textBinding(clip, \.fontName, "Text font")) {
+                    ForEach(TextFontChoice.options(current: clip.fontName), id: \.postScriptName) { choice in
+                        Text(choice.family).tag(choice.postScriptName)
+                    }
+                }
+                Picker("Color", selection: textBinding(clip, \.color, "Text color")) {
+                    ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }
+                }
+                Button("Reset Appearance") { editor.resetTextAppearance(clip.id) }
+                    .help("Restore default appearance with identical Start and End frames. Keeps the text and timing.")
+            }
+            elementTimingSettings(start: textBinding(clip, \.start, "Text start"),
+                                  duration: Binding(get: { clip.duration }, set: { editor.resizeText(clip.id, duration: $0) }),
+                                  outside: !editor.project.clips.isEmpty && clip.end > editor.project.duration)
+        case .frame:
+            elementFrameSettings {
+                TextFrameControls(editor: editor, clip: clip).id(clip.id)
+                FramingLinkView(editor: editor, clipID: clip.id, text: true).id(clip.id)
+            }
+        case .animation:
+            if clip.clipAnimation == nil && clip.hasLegacyTextEffects {
+                section("Animation") {
+                    Text("This title uses legacy per-frame effects. Playback is unchanged until you replace them.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Replace with clip animation") {
+                        editor.setTextClipAnimation(.noEffects, label: "Replace legacy text effects")
+                    }
+                }
+            } else {
+                animationSettings(current: { editor.selectedText?.clipAnimation ?? .noEffects }, duration: clip.duration, prefix: "Text") {
+                    guard editor.selectedTextID == clip.id else { return }
+                    editor.setTextClipAnimation($0, label: $1)
                 }
             }
-        } else {
-            animationSettings(current: { editor.selectedText?.clipAnimation ?? .noEffects }, duration: clip.duration, prefix: "Text") {
-                guard editor.selectedTextID == clip.id else { return }
-                editor.setTextClipAnimation($0, label: $1)
-            }
         }
-        section("Appearance") {
-            Picker("Font", selection: textBinding(clip, \.fontName, "Text font")) {
-                ForEach(TextFontChoice.options(current: clip.fontName), id: \.postScriptName) { choice in
-                    Text(choice.family).tag(choice.postScriptName)
-                }
-            }
-            TextFrameControls(editor: editor, clip: clip).id(clip.id)
-            Picker("Color", selection: textBinding(clip, \.color, "Text color")) {
-                ForEach(TextColor.allCases, id: \.self) { color in Text(color.rawValue.capitalized).tag(color) }
-            }
-        }
-        FramingLinkView(editor: editor, clipID: clip.id, text: true).id(clip.id)
-        section("Movie timing") {
+    }
+
+    private func elementSplitButton(disabled: Bool) -> some View {
+        Button(action: editor.split) { Label("Split at Playhead", systemImage: "scissors") }
+            .disabled(disabled)
+    }
+
+    private func elementTimingSettings(start: Binding<Double>, duration: Binding<Double>, outside: Bool) -> some View {
+        section("Timing") {
             LabeledContent("Start (s)") {
-                TextField("Start seconds", value: textBinding(clip, \.start, "Text start"), format: .number)
-                    .frame(width: 84)
+                TextField("Start seconds", value: start, format: .number).frame(width: 84)
             }
             LabeledContent("Duration (s)") {
-                TextField("Duration seconds", value: Binding(get: { clip.duration }, set: { editor.resizeText(clip.id, duration: $0) }), format: .number)
-                    .frame(width: 84)
+                TextField("Duration seconds", value: duration, format: .number).frame(width: 84)
             }
-            if !editor.project.clips.isEmpty && clip.start + clip.duration > editor.project.duration {
-                Label("Text outside the movie range is not played or exported.", systemImage: "exclamationmark.triangle")
+            if outside {
+                Label("Content outside the movie range is not played or exported.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             }
+        }
+    }
+
+    private func elementFrameSettings<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        section("Frame") {
+            Text("Select a dot to edit its position, size, rotation and motion.")
+                .font(.caption).foregroundStyle(.secondary)
+            content()
         }
     }
 
@@ -272,6 +334,72 @@ struct InspectorView: View {
 
     @ViewBuilder
     private func overlaySettings(_ overlay: OverlayClip) -> some View {
+        if let animation = overlay.gifAnimation {
+            artSettings(overlay, animation: animation)
+        } else {
+            ordinaryOverlaySettings(overlay)
+        }
+    }
+
+    @ViewBuilder
+    private func artSettings(_ overlay: OverlayClip, animation: GIFAnimation) -> some View {
+        Text(editor.media(overlay.clip.mediaID)?.name ?? "Art").font(.headline).lineLimit(2)
+        elementSplitButton(disabled: editor.sourceName != nil || editor.playhead <= overlay.start + 0.05 ||
+                           editor.playhead >= overlay.start + overlay.duration - 0.05)
+        switch editor.elementInspectorTab {
+        case .specific:
+            section("Specific") {
+                HStack {
+                    Menu { ForEach(OverlayPreset.allCases, id: \.self) { preset in Button(preset.rawValue) { editor.setOverlayPreset(preset) } } } label: {
+                        Label("Layout", systemImage: "rectangle.inset.topright.filled")
+                    }
+                    let index = editor.project.overlays.firstIndex(where: { $0.id == overlay.id }) ?? 0
+                    ToolButton(title: "Move layer backward", symbol: "square.3.layers.3d.bottom.filled") { editor.moveOverlay(-1) }.disabled(index == 0)
+                    ToolButton(title: "Move layer forward", symbol: "square.3.layers.3d.top.filled") { editor.moveOverlay(1) }.disabled(index == editor.project.overlays.count - 1)
+                }
+                Toggle("Fill frame", isOn: overlayBinding(\.fill, "Overlay fill"))
+                if overlay.split != .none {
+                    Button("Restore Full-Frame Background") { editor.updateOverlay(\.split, .none, label: "Overlay background") }
+                }
+                numeric("Opacity", value: overlayBinding(\.opacity, "Overlay opacity"), range: 0...1, suffix: "x")
+                Picker("Blend", selection: overlayBinding(\.blend, "Overlay blend")) {
+                    ForEach(OverlayBlend.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                numeric("Fade in", value: overlayBinding(\.clip.fadeIn, "Overlay fade in"), range: 0...max(0.01, min(5, overlay.duration / 2)), suffix: "s")
+                numeric("Fade out", value: overlayBinding(\.clip.fadeOut, "Overlay fade out"), range: 0...max(0.01, min(5, overlay.duration / 2)), suffix: "s")
+                Button { editor.openFramingEditor() } label: { Label("Edit Pan, Zoom & Rotation…", systemImage: "viewfinder") }
+                Text("GIFs loop; pictures stay visible for the item's duration. Content beyond the main video is not exported.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Picker("Look", selection: overlayBinding(\.clip.look, "Overlay look")) {
+                    ForEach(Look.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                numeric("Exposure", value: overlayBinding(\.clip.exposure, "Overlay exposure"), range: -2...2, suffix: "EV")
+                numeric("Saturation", value: overlayBinding(\.clip.saturation, "Overlay saturation"), range: 0...2, suffix: "x")
+                if (overlay.clip.framingKeyframes ?? []).isEmpty {
+                    numeric("Source zoom", value: overlayBinding(\.clip.zoom, "Overlay zoom"), range: 1...3, suffix: "x")
+                }
+            }
+            elementTimingSettings(start: overlayBinding(\.start, "Overlay start"),
+                                  duration: Binding(get: { editor.selectedOverlay?.duration ?? overlay.duration }, set: {
+                                      guard let current = editor.selectedOverlay, current.id == overlay.id else { return }
+                                      editor.updateOverlay(\.clip.sourceOut, current.clip.sourceIn + $0 * current.clip.speed, label: "Art duration")
+                                  }),
+                                  outside: !editor.project.clips.isEmpty && overlay.start + overlay.duration > editor.project.duration)
+        case .frame:
+            elementFrameSettings {
+                ArtFrameControls(editor: editor, overlay: overlay).id(overlay.id)
+                FramingLinkView(editor: editor, clipID: overlay.id, art: true).id(overlay.id)
+            }
+        case .animation:
+            animationSettings(current: { editor.selectedOverlay?.gifAnimation ?? animation }, duration: overlay.duration, prefix: "GIF") {
+                guard editor.selectedOverlayID == overlay.id, editor.selectedOverlay?.gifAnimation != nil else { return }
+                editor.updateOverlay(\.gifAnimation, Optional($0), label: $1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func ordinaryOverlaySettings(_ overlay: OverlayClip) -> some View {
         Text(editor.media(overlay.clip.mediaID)?.name ?? "Overlay").font(.headline).lineLimit(2)
         HStack {
             Menu { ForEach(OverlayPreset.allCases, id: \.self) { preset in Button(preset.rawValue) { editor.setOverlayPreset(preset) } } } label: {
@@ -283,24 +411,14 @@ struct InspectorView: View {
         }
         Button(action: editor.split) { Label("Split at Playhead", systemImage: "scissors") }
             .disabled(editor.sourceName != nil || editor.playhead <= overlay.start + 0.05 || editor.playhead >= overlay.start + overlay.duration - 0.05)
-        if let animation = overlay.gifAnimation {
-            animationSettings(current: { editor.selectedOverlay?.gifAnimation ?? animation }, duration: overlay.duration, prefix: "GIF") {
-                guard editor.selectedOverlayID == overlay.id, editor.selectedOverlay?.gifAnimation != nil else { return }
-                editor.updateOverlay(\.gifAnimation, Optional($0), label: $1)
-            }
-        }
         section("Placement") {
             numeric("Start", value: overlayBinding(\.start, "Overlay start"), range: 0...max(0.01, editor.project.duration), suffix: "s")
             if overlay.start >= editor.project.duration { Label("Outside video duration", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            if overlay.gifAnimation != nil {
-                ArtFrameControls(editor: editor, overlay: overlay)
-            } else {
-                numeric("Horizontal", value: overlayBinding(\.x, "Overlay horizontal"), range: 0...1, suffix: "x")
-                numeric("Vertical", value: overlayBinding(\.y, "Overlay vertical"), range: 0...1, suffix: "x")
-                numeric("Width", value: overlayBinding(\.width, "Overlay width"), range: 0.05...1, suffix: "x")
-                numeric("Height", value: overlayBinding(\.height, "Overlay height"), range: 0.05...1, suffix: "x")
-                numeric("Rotation", value: overlayBinding(\.rotation, "Overlay rotation"), range: -180...180, suffix: "deg")
-            }
+            numeric("Horizontal", value: overlayBinding(\.x, "Overlay horizontal"), range: 0...1, suffix: "x")
+            numeric("Vertical", value: overlayBinding(\.y, "Overlay vertical"), range: 0...1, suffix: "x")
+            numeric("Width", value: overlayBinding(\.width, "Overlay width"), range: 0.05...1, suffix: "x")
+            numeric("Height", value: overlayBinding(\.height, "Overlay height"), range: 0.05...1, suffix: "x")
+            numeric("Rotation", value: overlayBinding(\.rotation, "Overlay rotation"), range: -180...180, suffix: "deg")
             Toggle("Fill frame", isOn: overlayBinding(\.fill, "Overlay fill"))
             if overlay.split != .none {
                 Button("Restore Full-Frame Background") { editor.updateOverlay(\.split, .none, label: "Overlay background") }
@@ -316,13 +434,7 @@ struct InspectorView: View {
         }
         framingSettings(overlay.clip)
         section("Source") {
-            if overlay.gifAnimation != nil {
-                numeric("Art duration", value: Binding(get: { overlay.duration }, set: {
-                    editor.updateOverlay(\.clip.sourceOut, overlay.clip.sourceIn + $0 * overlay.clip.speed, label: "Art duration")
-                }), range: 0.05...max(60, overlay.duration), suffix: "s")
-                Text("GIFs loop; pictures stay visible for the item’s duration. Content beyond the main video is not exported.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if editor.media(overlay.clip.mediaID)?.kind == .image {
+            if editor.media(overlay.clip.mediaID)?.kind == .image {
                 PictureDurationInput(editor: editor, clip: overlay.clip).id(overlay.id)
             } else {
                 Toggle("Reverse video and audio", isOn: overlayBinding(\.clip.isReversed, "Reverse overlay"))
@@ -365,7 +477,7 @@ struct InspectorView: View {
                 numeric("Duration", value: binding(\.entranceDuration, "entrance duration"), range: 0...60, suffix: "s")
                 Text("Fly directions choose the edge the item enters from.").font(.caption).foregroundStyle(.secondary)
             }
-            section("Spotlight / Emphasis") {
+            section("Emphasis") {
                 Picker("Animation", selection: binding(\.emphasis, "emphasis")) {
                     ForEach(GIFEmphasisAnimation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }

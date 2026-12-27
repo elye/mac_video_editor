@@ -39,6 +39,7 @@ extension EditorStore {
                  overlay.start + frame.time * overlay.duration))
         selectedArtKeyID = frame.id
         inspectingArtFrame = true
+        elementInspectorTab = .frame
         refreshArtPosePreview()
     }
 
@@ -53,10 +54,9 @@ extension EditorStore {
             guard let index = project.overlays.firstIndex(where: { $0.id == overlay.id }) else {
                 throw ProjectError.invalid("Art clip no longer exists.")
             }
-            if project.overlays[index].artKeyframes?.isEmpty != false {
-                project.overlays[index].artKeyframes = overlay.editableArtFrames
-            }
+            project.overlays[index].materializeArtBoundaryFrames()
             project.overlays[index].setArtFrame(frame)
+            try project.syncArtBoundaries(from: overlay.id)
         }), let updated = selectedOverlay { selectArtFrame(updated, frame: frame) }
     }
 
@@ -66,12 +66,19 @@ extension EditorStore {
             guard let index = project.overlays.firstIndex(where: { $0.id == overlay.id }) else {
                 throw ProjectError.invalid("Art clip no longer exists.")
             }
-            if project.overlays[index].artKeyframes?.isEmpty != false {
-                project.overlays[index].artKeyframes = overlay.editableArtFrames
-            }
             var updated = frame
             change(&updated)
-            project.overlays[index].setArtFrame(updated)
+            if frame.time == 0 || frame.time == 1 {
+                try project.overlays[index].setArtBoundaryPose(updated.pose, at: frame.time)
+                if let actual = project.overlays[index].artKeyframes?.first(where: { $0.id == updated.id }) {
+                    updated.pose = actual.pose
+                    project.overlays[index].setArtFrame(updated)
+                }
+            } else {
+                project.overlays[index].materializeArtBoundaryFrames()
+                project.overlays[index].setArtFrame(updated)
+            }
+            try project.syncArtBoundaries(from: overlay.id)
         }
     }
 
@@ -85,13 +92,16 @@ extension EditorStore {
             guard let index = project.overlays.firstIndex(where: { $0.id == overlay.id }) else {
                 throw ProjectError.invalid("Art clip no longer exists.")
             }
-            if project.overlays[index].artKeyframes?.isEmpty != false {
-                project.overlays[index].artKeyframes = overlay.editableArtFrames
-            }
             var updated = frame
             updated.pose = preset.artPose
-            project.overlays[index].setArtFrame(updated)
+            if frame.time == 0 || frame.time == 1 {
+                try project.overlays[index].setArtBoundaryPose(updated.pose, at: frame.time)
+            } else {
+                project.overlays[index].materializeArtBoundaryFrames()
+                project.overlays[index].setArtFrame(updated)
+            }
             project.overlays[index].split = preset.split
+            try project.syncArtBoundaries(from: overlay.id)
         }
     }
 
@@ -110,7 +120,18 @@ extension EditorStore {
             guard let index = project.overlays.firstIndex(where: { $0.id == overlay.id }) else {
                 throw ProjectError.invalid("Art clip no longer exists.")
             }
+            project.overlays[index].materializeArtBoundaryFrames()
             project.overlays[index].artKeyframes?.removeAll { $0.id == frame.id }
+        }
+    }
+}
+
+private extension OverlayClip {
+    mutating func materializeArtBoundaryFrames() {
+        for frame in editableArtFrames where frame.time == 0 || frame.time == 1 {
+            if artKeyframes?.contains(where: { $0.time == frame.time }) != true {
+                setArtFrame(frame)
+            }
         }
     }
 }
