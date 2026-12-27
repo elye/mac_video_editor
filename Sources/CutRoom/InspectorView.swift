@@ -175,14 +175,6 @@ struct InspectorView: View {
                 numeric("Zoom", value: clipBinding(\.zoom, "Zoom"), range: 1...3, suffix: "x")
             }
         }
-        section("Title") {
-            TextField("Title text", text: Binding(get: { clip.title }, set: { editor.updateClip(\.title, String($0.prefix(160)), label: "Title") }), axis: .vertical)
-                .lineLimit(2...4).textFieldStyle(.roundedBorder)
-            Picker("Position", selection: clipBinding(\.titleAtBottom, "Title position")) {
-                Text("Lower third").tag(true)
-                Text("Center").tag(false)
-            }.pickerStyle(.segmented).labelsHidden()
-        }
         Button("Reset Adjustments") {
             editor.edit("Reset adjustments") { project in
                 guard let index = project.clips.firstIndex(where: { $0.id == clip.id }) else { return }

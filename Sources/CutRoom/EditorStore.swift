@@ -1356,8 +1356,16 @@ final class EditorStore: ObservableObject {
                 try await DemoMedia.create(at: url)
                 busy = nil
                 await importURLs([url])
-                if let item = project.media.last, item.path == url.path, add(item) {
-                    updateClip(\.title, "FIRST LIGHT", label: "Sample title")
+                if let item = project.media.last, item.path == url.path, add(item), let clip = selectedClip {
+                    var title = TextClip(start: project.start(of: clip.id), duration: clip.duration)
+                    title.text = "FIRST LIGHT"
+                    title.resetAppearance()
+                    title.keyframes = [
+                        TextKeyframe(time: 0, pose: TextPose(y: 0.85)),
+                        TextKeyframe(time: title.duration, pose: TextPose(y: 0.85))
+                    ]
+                    title.clipAnimation = .noEffects
+                    edit("Sample title") { $0.textClips.append(title) }
                     edit("Sample name") { $0.name = "First light" }
                 }
             } catch { self.error = error.localizedDescription; busy = nil }
