@@ -123,7 +123,10 @@ final class TimelineClickTests: XCTestCase {
                 XCTAssertEqual(fixture.editor.selectedArtKeyID, frame.id)
                 XCTAssertNil(fixture.editor.error)
                 XCTAssertTrue(fixture.editor.inspectingArtFrame, "Background clicks must not cancel art-dot inspection")
-                XCTAssertEqual(fixture.editor.playhead, min(keyTime, art.start + art.duration - 1.0 / 600), accuracy: 1e-9)
+                XCTAssertEqual(fixture.editor.playhead, keyTime, accuracy: 1e-9)
+                if frame.time == 1 {
+                    XCTAssertEqual(fixture.editor.previewPresentationTime, keyTime - 1.0 / 30, accuracy: 1e-9)
+                }
             }
         }
         try await MainActor.run {

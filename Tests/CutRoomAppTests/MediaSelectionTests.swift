@@ -264,8 +264,19 @@ final class MediaSelectionTests: XCTestCase {
     }
 
     @MainActor
+    func testArtLastDotUsesVisibleFrameAtFractionalClipEnd() async throws {
+        try await checkArtDragAtFirstDot(entrance: .none, start: 1.745673076923077, duration: 1.267, withVideo: true,
+                                        checkEndPresentation: true)
+        try await checkArtDragAtFirstDot(entrance: .none, start: 1.745673076923077, duration: 1.267,
+                                        checkEndPresentation: true)
+        try await checkArtDragAtFirstDot(entrance: .none, start: 6.1234, duration: 1.267, withVideo: true,
+                                        checkEndPresentation: true)
+    }
+
+    @MainActor
     private func checkArtDragAtFirstDot(entrance: GIFEdgeAnimation, fadeIn: Double = 0, start: Double = 0,
-                                      duration: Double = 4, withVideo: Bool = false) async throws {
+                                      duration: Double = 4, withVideo: Bool = false,
+                                      checkEndPresentation: Bool = false) async throws {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -358,6 +369,13 @@ final class MediaSelectionTests: XCTestCase {
         for frame in art.editableArtFrames.reversed() {
             editor.selectArtFrame(art, frame: frame)
             surface.update(editor)
+            if checkEndPresentation, frame.time == 1 {
+                let end = min(project.duration, art.start + art.duration)
+                XCTAssertEqual(editor.playhead, end, accuracy: 1e-9, "The end dot keeps its logical boundary time")
+                XCTAssertLessThanOrEqual(editor.previewPresentationTime, end - 1.0 / 30 + 1e-9,
+                                         "The preview must seek a visible video frame, not just one editing tick before the end")
+                XCTAssertEqual(editor.artPreviewPose, frame.pose)
+            }
             try await waitForPixels(moved: false)
         }
         try send(.leftMouseDown, x: 0.2)

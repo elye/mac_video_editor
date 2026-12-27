@@ -45,8 +45,8 @@ extension EditorStore {
         player.pause()
         isPlaying = false
         setTimelineSelection(.overlay(overlay.id), at: overlay.start + frame.time * overlay.duration)
-        seek(min(overlay.start + max(0, overlay.duration - 1.0 / 600),
-                 overlay.start + frame.time * overlay.duration))
+        // Keep the logical endpoint so previewPresentationTime chooses a visible final frame.
+        seek(overlay.start + frame.time * overlay.duration)
         selectedArtKeyID = frame.id
         inspectingArtFrame = true
         elementInspectorTab = .frame
