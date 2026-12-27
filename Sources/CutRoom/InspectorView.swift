@@ -365,9 +365,6 @@ struct InspectorView: View {
                 Picker("Blend", selection: overlayBinding(\.blend, "Overlay blend")) {
                     ForEach(OverlayBlend.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                numeric("Fade in", value: overlayBinding(\.clip.fadeIn, "Overlay fade in"), range: 0...max(0.01, min(5, overlay.duration / 2)), suffix: "s")
-                numeric("Fade out", value: overlayBinding(\.clip.fadeOut, "Overlay fade out"), range: 0...max(0.01, min(5, overlay.duration / 2)), suffix: "s")
-                Button { editor.openFramingEditor() } label: { Label("Edit Pan, Zoom & Rotation…", systemImage: "viewfinder") }
                 Text("GIFs loop; pictures stay visible for the item's duration. Content beyond the main video is not exported.")
                     .font(.caption).foregroundStyle(.secondary)
                 Picker("Look", selection: overlayBinding(\.clip.look, "Overlay look")) {
@@ -375,9 +372,6 @@ struct InspectorView: View {
                 }
                 numeric("Exposure", value: overlayBinding(\.clip.exposure, "Overlay exposure"), range: -2...2, suffix: "EV")
                 numeric("Saturation", value: overlayBinding(\.clip.saturation, "Overlay saturation"), range: 0...2, suffix: "x")
-                if (overlay.clip.framingKeyframes ?? []).isEmpty {
-                    numeric("Source zoom", value: overlayBinding(\.clip.zoom, "Overlay zoom"), range: 1...3, suffix: "x")
-                }
             }
             elementTimingSettings(start: overlayBinding(\.start, "Overlay start"),
                                   duration: Binding(get: { editor.selectedOverlay?.duration ?? overlay.duration }, set: {
@@ -391,9 +385,29 @@ struct InspectorView: View {
                 FramingLinkView(editor: editor, clipID: overlay.id, art: true).id(overlay.id)
             }
         case .animation:
+            if overlay.clip.fadeIn > 0 || overlay.clip.fadeOut > 0 {
+                section("Legacy fades") {
+                    Text("This Art has older fades that remain active in addition to its animations.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Clear Legacy Fades") { editor.clearLegacyArtFades(overlay.id) }
+                }
+            }
             animationSettings(current: { editor.selectedOverlay?.gifAnimation ?? animation }, duration: overlay.duration, prefix: "GIF") {
                 guard editor.selectedOverlayID == overlay.id, editor.selectedOverlay?.gifAnimation != nil else { return }
                 editor.updateOverlay(\.gifAnimation, Optional($0), label: $1)
+            }
+            section("Advanced Content Framing") {
+                Text("Pan, zoom and rotate the source inside the Art frame.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if (overlay.clip.framingKeyframes ?? []).isEmpty {
+                    numeric("Source zoom", value: overlayBinding(\.clip.zoom, "Overlay zoom"), range: 1...3, suffix: "x")
+                }
+                Button { editor.openFramingEditor() } label: { Label("Edit Pan, Zoom & Rotation…", systemImage: "viewfinder") }
+                    .background {
+                        if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
+                            FramingControlProbe { NativeSmoke.artContentFramingButton = $0 }.allowsHitTesting(false)
+                        }
+                    }
             }
         }
     }

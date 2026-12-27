@@ -2,6 +2,16 @@ import Foundation
 import CutRoomCore
 
 extension EditorStore {
+    func clearLegacyArtFades(_ id: UUID) {
+        atomicEdit("Clear legacy art fades") { project in
+            guard let index = project.overlays.firstIndex(where: { $0.id == id && $0.gifAnimation != nil }) else {
+                throw ProjectError.invalid("Art clip no longer exists.")
+            }
+            project.overlays[index].clip.fadeIn = 0
+            project.overlays[index].clip.fadeOut = 0
+        }
+    }
+
     var artPreviewPose: ArtPose? {
         guard !isPlaying, sourceName == nil else { return nil }
         let frame = inspectingArtFrame ? selectedOverlay?.editableArtFrames.first { $0.id == selectedArtKeyID } : nil

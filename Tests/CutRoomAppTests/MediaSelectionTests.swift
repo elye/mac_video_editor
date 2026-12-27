@@ -10,6 +10,44 @@ import XCTest
 
 final class MediaSelectionTests: XCTestCase {
     @MainActor
+    func testClearingLegacyArtFadesKeepsAnimationAndSupportsUndo() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("art.png")
+        try CIContext().writePNGRepresentation(of: CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16)),
+                                               to: url, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        let media = try StillImage.importMedia(from: url)
+        var art = OverlayClip(mediaID: media.id, sourceOut: 3)
+        var animation = GIFAnimation.noEffects
+        animation.entrance = .fade
+        animation.exit = .pop
+        art.gifAnimation = animation
+        art.clip.fadeIn = 0.5
+        art.clip.fadeOut = 1
+        var ordinary = OverlayClip(mediaID: media.id, sourceOut: 3)
+        ordinary.clip.fadeIn = 0.25
+        var project = Project()
+        project.media = [media]
+        project.overlays = [art, ordinary]
+        let editor = EditorStore(recoveryDirectory: directory)
+        defer { editor.reset(Project(), url: nil) }
+        editor.reset(project, url: nil)
+
+        editor.clearLegacyArtFades(art.id)
+        XCTAssertEqual(editor.project.overlays[0].clip.fadeIn, 0)
+        XCTAssertEqual(editor.project.overlays[0].clip.fadeOut, 0)
+        XCTAssertEqual(editor.project.overlays[0].gifAnimation, animation)
+        XCTAssertEqual(editor.project.overlays[1], ordinary)
+        editor.undo()
+        XCTAssertEqual(editor.project, project)
+        editor.redo()
+        XCTAssertEqual(editor.project.overlays[0].clip.fadeIn, 0)
+        XCTAssertEqual(editor.project.overlays[0].clip.fadeOut, 0)
+        XCTAssertNil(editor.error)
+    }
+
+    @MainActor
     func testLinkedArtFrameEditsAndSplitUndoTogether() throws {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

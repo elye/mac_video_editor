@@ -16,6 +16,7 @@ enum NativeSmoke {
     static weak var textMenuView: NSView?
     static var textFrameRails: [UUID: NSView] = [:]
     static weak var elementInspectorTabs: NSView?
+    static weak var artContentFramingButton: NSView?
     static var framingSliderViews: [String: NSView] = [:]
     static var framingPreviewImage: CGImage?
     static var framingPreviewPose: FramingTransform?
@@ -1257,6 +1258,27 @@ enum NativeSmoke {
             $0.textClips = [text]
             $0.lyrics = []
         }
+        try await ready(editor)
+        editor.selectOverlay(art.id)
+        editor.elementInspectorTab = .specific
+        try await Task.sleep(for: .milliseconds(150))
+        try require(artContentFramingButton?.window == nil, "Content framing is not in the Specific tab")
+        editor.elementInspectorTab = .animation
+        for _ in 0..<50 where artContentFramingButton?.window == nil { try await Task.sleep(for: .milliseconds(50)) }
+        guard let framingButton = artContentFramingButton, let inspectorWindow = framingButton.window else {
+            throw ProjectError.invalid("Advanced content framing is missing from Animation")
+        }
+        framingButton.scrollToVisible(framingButton.bounds)
+        try await Task.sleep(for: .milliseconds(150))
+        let beforeFraming = editor.project
+        let framingPoint = framingButton.convert(CGPoint(x: framingButton.bounds.midX, y: framingButton.bounds.midY), to: nil)
+        try await mouse(inspectorWindow, type: .leftMouseDown, at: framingPoint)
+        try await mouse(inspectorWindow, type: .leftMouseUp, at: framingPoint)
+        try require(editor.showFramingEditor && editor.framingClip?.id == art.id,
+                    "Advanced content framing opens the selected Art editor")
+        editor.showFramingEditor = false
+        editor.undo()
+        try require(editor.project == beforeFraming, "Opening content framing remains undoable")
         try await ready(editor)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 500),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
